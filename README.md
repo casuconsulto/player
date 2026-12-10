@@ -4,6 +4,13 @@ web media player for oz's own music. every play tracked, year-end recaps.
 
 - library seed: 626 soundcloud tracks (on ec2 at audio.casuconsulto.click)
   + 605 published suno tracks (also on ec2, split suno/v45-originals + suno/published)
+- suno seed album art: every public suno track shows its real cover,
+  served from the audio host (suno/covers/&lt;clip&gt;.jpg, 1024px, fetched
+  from the suno cdn's image_large_ variant). the urls come from
+  ~/workspace/suno/ozmos.db (cover_image_url); fetch-suno-covers.py
+  downloads what's missing from the committed suno-covers.json cache
+  and uploads it to ec2 — the build reads the manifest only, never
+  fetches art itself. a track with no art keeps the placeholder.
 - no videos, no unpublished suno, no drive files, no gemini descriptions
 - a play counts once you've listened for 30 seconds (or heard the whole
   track, for tracks under 30s) — seeking past 30 seconds does not count.
@@ -14,9 +21,10 @@ web media player for oz's own music. every play tracked, year-end recaps.
   the whole row is the tap target; track pages stay as permalinks and the
   no-js fallback, and taps during playback never navigate away.
 - tap settings (on the index, saved in localstorage on the device):
-  tap action — play here (queue = tapped track + visible list after it),
-  add to queue &amp; play (append to the end, jump to it, play now),
-  replace queue &amp; play (queue = just that song); plus a toggle to open
+  tap action — replace queue (tap clears the queue and plays the view
+  the track sits in, from the tapped track on) or add to queue (tap
+  appends just that track, nothing playing is interrupted); ctrl/cmd-
+  click on desktop always does the other action; plus a toggle to open
   the full-screen player whenever a song starts.
 - desktop layout: at >=1024px the player uses the screen instead of a
   narrow phone column — library rows flow into 2 columns (3 at
@@ -32,7 +40,9 @@ web media player for oz's own music. every play tracked, year-end recaps.
   current track first and shuffles the rest; repeat cycles off → all → one.
 - long-press a row (~500ms, or right-click on desktop) for a context
   menu: play now, play next, add to queue, add to playlist, share to
-  tacitus · remix on suno, copy track link, select.
+  tacitus · remix on suno, copy track link, select. when the tap
+  setting is add to queue, the menu also offers replace queue with
+  this view.
 - multi-select: the select button enters it; tap rows to pick several; a
   bottom bar offers play (queue = selection in order), add to queue
   (append the selection), add to playlist (all at once), cancel.
@@ -146,6 +156,36 @@ events + legacy no-identity events, excluding via:'share'; the visitor
 segment (via:'share' + fingerprint-only events) is under `shared` in
 /stats. env: PLAYER_OZ_PASSCODE_HASH (sha256 of the /add passcode) is
 needed for /api/player/auth — set at deploy time, never in the repo.
+
+## remote control (postMessage)
+
+an external page (e.g. a phone remote) can drive the player with
+`window.postMessage`. the player listens for `{type:'laplaya', cmd, ...args}`
+and posts `{type:'laplaya', event:'state', ...}` back to the last
+controller on play, pause, track change, and after every accepted
+command (200ms settle).
+
+- origin: this origin, `*.casuconsulto.click`, `*.vercel.app` — same
+  policy as the 343 embed. anything else is ignored. never `*`.
+- commands: `play` [{id}] (resume, or play a track id from the
+  library), `pause`, `toggle`, `stop` (pause + rewind to 0), `next`,
+  `prev`, `seek` {seconds} (relative) or {position} (absolute),
+  `volume` {level} 0–1, `mute` [{muted}] (toggle when omitted),
+  `shuffle` [{on}], `repeat` [{mode}] or cycle, `queue` [{open}],
+  `fullscreen` [{open}], `filter`, `getState` (reply only).
+  unknown commands are ignored, never throw.
+- state event: `{type:'laplaya', event:'state', track:{track_id,
+  title, artist, source, cover_url, listen_url, short_url} | null,
+  is_playing, position, duration, queue:{position,total}, shuffle,
+  repeat}` — built from the track registry, same shape as the
+  now-playing heartbeat; ids are never derived client-side.
+- note: `audio.play()` needs a user gesture somewhere on the
+  controller page first (browser autoplay rules) — a remote play
+  before anyone has interacted with the player may be blocked.
+- history: this replaced the old `demo-command` channel (phone ->
+  projector -> this demo), which was never used and was deleted
+  Dec 10, 2026, from both `assets/index-player.js` and the track-page
+  `assets/player.js`. don't go looking for it.
 
 ## known gaps
 

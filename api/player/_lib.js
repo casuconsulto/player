@@ -21,6 +21,11 @@
 //   player:now:<sid> — json now-playing state for one fingerprint
 //     session. now-playing values are { track_id, title, artist,
 //     source, is_playing, started_at, position, duration, last_seen }.
+//   player:cmd:oz — one pending remote-control command for oz's
+//     playing session (see api/player/command.js): { id, cmd, args,
+//     created_at }. a new command replaces the pending one; the
+//     playing session takes it once (GET deletes it) and a command
+//     older than ~60s is stale and never delivered.
 // identity (Dec 9, 2026): every browser carries a fingerprint `sid`
 // (random uuid, minted client-side, localstorage player:session) and
 // sends it with every play/listen/heartbeat event; a device logged in
@@ -38,6 +43,8 @@ const PLAYS_READ_CAP = 20000;
 const SESSIONS_PREFIX = 'player:sessions:';
 const NOW_OZ_KEY = 'player:now:oz';
 const NOW_PREFIX = 'player:now:';
+const CMD_OZ_KEY = 'player:cmd:oz';
+const CMD_MAX_AGE_MS = 60 * 1000; // a pending command older than ~60s is stale, never delivered
 const OZ_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
 const NOW_STALE_MS = 90 * 1000; // no heartbeat for ~90s: not playing
 
@@ -124,6 +131,7 @@ async function readJson(req, maxBytes = MAX_BODY_BYTES) {
 module.exports = {
   MAX_BODY_BYTES, PLAYS_KEY, PLAYS_READ_CAP,
   SESSIONS_PREFIX, NOW_OZ_KEY, NOW_PREFIX,
+  CMD_OZ_KEY, CMD_MAX_AGE_MS,
   OZ_TOKEN_TTL_SECONDS, NOW_STALE_MS,
   isSid, validateOzToken,
   kv, kvPipeline, kvConfigured,

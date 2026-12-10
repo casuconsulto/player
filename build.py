@@ -57,6 +57,14 @@ TUNES_ADD_UI_DIR = os.environ.get(
     os.path.join(HOME, "workspace/media-downloader/tunes-add-repo/ui"),
 )
 SUNO_DB = os.path.join(HOME, "workspace/suno/ozmos.db")
+# suno seed album art: committed cache manifest (clip -> {source_url,
+# file, sha256, bytes}), built by fetch-suno-covers.py. the art files
+# live on the audio host at suno/covers/<clip>.jpg (1024px, fetched
+# from the suno cdn's image_large_ variant). the build reads the
+# manifest only — it never fetches art itself, so rebuilds are cheap
+# and a new public track just keeps its placeholder until the fetch
+# script runs again.
+SUNO_COVERS = os.path.join(SRC, "suno-covers.json")
 
 UUID_RE = re.compile(r"\[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]\.mp3$")
 
@@ -117,6 +125,32 @@ def load_suno_lyrics():
         if lyrics and lyrics.strip():
             out[clip] = lyrics
     con.close()
+    return out
+
+
+def load_suno_covers():
+    """clip id -> audio-host cover path for seed suno tracks.
+
+    from the committed suno-covers.json manifest (built by
+    fetch-suno-covers.py). a missing manifest fails loudly — the art
+    is seed data now, like yung-innanet.json. a clip absent from the
+    manifest (new public track, or a cover that genuinely 404d) just
+    gets cover_url None and keeps its placeholder; the build prints
+    the count so a gap is visible, never silent.
+    """
+    if not os.path.exists(SUNO_COVERS):
+        raise SystemExit(
+            f"suno covers manifest missing: {SUNO_COVERS} not found "
+            "(run fetch-suno-covers.py)")
+    with open(SUNO_COVERS) as f:
+        data = json.load(f)
+    assert isinstance(data, dict), "suno-covers.json is not an object"
+    out = {}
+    for clip, e in data.items():
+        assert re.fullmatch(r"[0-9a-f-]{36}", clip), f"bad clip id in suno-covers.json: {clip}"
+        assert e.get("file") == f"suno/covers/{clip}.jpg", f"bad file in suno-covers.json for {clip}: {e.get('file')}"
+        assert e.get("sha256"), f"no sha256 in suno-covers.json for {clip}"
+        out[clip] = e["file"]
     return out
 
 
@@ -307,6 +341,13 @@ for t in music:
 suno_lyrics = load_suno_lyrics()
 print(f"suno lyrics: {len([c for c in suno_lyrics if c in {s['id'] for s in suno_pub}])} of {len(suno_pub)} public tracks have lyrics in ozmos.db")
 
+suno_covers = load_suno_covers()
+_missing_covers = [s["id"] for s in suno_pub if s["id"] not in suno_covers]
+print(f"suno covers: {len(suno_pub) - len(_missing_covers)} of {len(suno_pub)} public tracks have album art")
+if _missing_covers:
+    print(f"warn: {len(_missing_covers)} public suno track(s) without album art (placeholder kept): "
+          f"{', '.join(_missing_covers[:10])}{'...' if len(_missing_covers) > 10 else ''}", file=sys.stderr)
+
 v45_n = 0
 for s in suno_pub:
     clip = s["id"]
@@ -320,7 +361,7 @@ for s in suno_pub:
         "title": s["title"],
         "artist": "ozmos",
         "album": None,
-        "cover_url": None,
+        "cover_url": (f"{AUDIO_HOST}/{suno_covers[clip]}" if clip in suno_covers else None),
         "duration_ms": int(round(float(s["duration"]) * 1000)),
         "audio_url": f"{AUDIO_HOST}/suno/{group}/{urllib.parse.quote(base)}",
         "source": "suno",
@@ -613,7 +654,7 @@ table.stats td.n,table.stats th.n{text-align:right;color:#00e5d0}
 .empty{border:1px dashed #333;padding:24px;margin:24px 0;color:#9aa79f;max-width:640px}
 [hidden]{display:none!important}
 ul.tracks li.playing a.t{color:#00ff66}
-ul.tracks li.playing a.t::before{content:"▶ ";color:#00ff66}
+ul.tracks li.playing::before{content:"▶";color:#00ff66;flex:none}
 .add-btn{background:none;border:1px solid #222;color:#00e5d0;font:inherit;cursor:pointer;padding:0 10px;margin-left:8px;min-height:36px;border-radius:8px}
 .add-btn:hover{border-color:#00ff66;color:#00ff66}
 #playlists{margin:24px 0}
@@ -649,6 +690,7 @@ h1.wordmark{margin:0;font-size:28px}
 .menu-btn{flex:none;cursor:pointer;color:#00e5d0;font-size:22px;line-height:1;min-width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;border:1px solid #00e5d0;border-radius:10px;background:#0a0a0a;padding:0 10px;transition:border-color .15s,color .15s,background .15s;-webkit-tap-highlight-color:transparent}
 .menu-btn:hover{border-color:#00ff66;color:#00ff66}
 .menu-btn:active{background:#131a13}
+#filter-btn .ic{width:24px;height:24px;display:block}
 .drawer{position:fixed;top:0;left:0;bottom:0;width:min(320px,86vw);background:#0a0a0a;border-right:1px solid #00ff66;box-shadow:12px 0 32px rgba(0,0,0,.7);z-index:70;padding:8px;transform:translateX(-105%);transition:transform .25s ease;overflow-y:auto}
 #nav-toggle:checked ~ .drawer{transform:translateX(0)}
 .drawer-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:69;opacity:0;pointer-events:none;transition:opacity .25s ease}
@@ -707,6 +749,24 @@ ul.tracks li.pg-hidden{display:none}
 #settings input[type=radio],#settings input[type=checkbox]{accent-color:#00ff66;width:18px;height:18px}
 #settings button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
 #settings button:hover{border-color:#00ff66;color:#00ff66}
+/* custom keybinds editor (assets/keybinds.js renders the rows) */
+#keybinds{margin:24px 0;border:1px dashed #333;padding:12px 16px}
+#keybinds h2{margin:0 0 8px;border:0}
+.kb-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.kb-label{width:190px;color:#9aa79f}
+.kb-binds{display:flex;gap:6px;flex-wrap:wrap}
+.kb-chip{display:inline-flex}
+.kb-chip button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
+.kb-chip button:hover{border-color:#00ff66;color:#00ff66}
+.kb-chip .kb-del{border-left:0;color:#ff5d8f}
+.kb-chip.kb-capturing button{border-color:#ff5d8f;color:#ff5d8f}
+.kb-add,.kb-reset{background:transparent;color:#9aa79f;border:1px solid #333;font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
+.kb-add:hover,.kb-reset:hover{border-color:#00ff66;color:#00ff66}
+.kb-fixed-note{color:#9aa79f;font-size:12px}
+.kb-warn{color:#ff5d8f}
+.kb-warn button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:4px 10px;min-height:32px;margin-left:8px}
+.kb-reset-all{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:36px;margin-top:8px}
+.kb-reset-all:hover{border-color:#00ff66;color:#00ff66}
 /* full-screen player overlay — jetaudio-like: back nav on top, song
    info + art in the middle (scrolls), controls anchored to the bottom
    and always visible. the queue is NOT listed here: it lives in the
@@ -717,7 +777,7 @@ ul.tracks li.pg-hidden{display:none}
 #fs .fs-bottom{flex:none;border-top:1px solid #00e5d0;background:#0a0a0a;padding:12px 16px calc(12px + env(safe-area-inset-bottom));max-width:640px;width:100%;margin:0 auto}
 html.fs-open,html.fs-open body{overflow:hidden}
 #fs-close{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 16px;min-height:44px}
-.fs-art{border:1px solid #00ff66;margin:20px 0;padding:32px 16px;text-align:center;overflow:hidden}
+.fs-art{margin:20px 0;padding:32px 16px;text-align:center;overflow:hidden}
 .fs-art img{display:block;max-width:100%;max-height:38vh;margin:0 auto}
 .fs-art span{display:block;font-size:clamp(28px,7vw,44px);color:#00ff66;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;animation:flick 9s infinite}
 #fs h2{border:0;margin:8px 0 4px;font-size:clamp(20px,5vw,28px)}
@@ -783,6 +843,16 @@ ul.queue li.played a.t{color:#9aa79f}
 .now-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#555;vertical-align:1px;margin-right:6px}
 .now-dot.now-playing{background:#00ff66;animation:nowpulse 1.6s ease-in-out infinite}
 @keyframes nowpulse{0%,100%{opacity:1}50%{opacity:.3}}
+/* remote control page: same compact card as the now badge, plus big
+   touch targets — this page is driven from a phone, one thumb. */
+.remote{max-width:420px;margin:16px 0}
+.remote-controls{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}
+.remote-btn{background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;font:inherit;font-size:18px;cursor:pointer;padding:14px 8px;min-height:56px}
+.remote-btn[aria-pressed="true"]{background:#00ff66;color:#050505;border-color:#00ff66}
+#remote-volume{width:100%;margin:8px 0;min-height:44px}
+.remote-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0}
+.remote-row input{flex:1;min-width:160px;background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;padding:12px;font:inherit}
+.remote-row button{background:#00ff66;color:#050505;border:0;font:inherit;font-weight:700;cursor:pointer;padding:12px 18px;min-height:48px}
 /* add page: search + download queue + disk */
 #add-disk{border:1px dashed #333;padding:12px 16px;margin:16px 0;max-width:640px}
 #add-disk .bar{height:10px;background:#111;margin:8px 0}
@@ -889,8 +959,9 @@ ul.artist-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column
    the left column and spans all rows; title, artist, buttons and
    lyrics stack in the right one. controls stay anchored at the bottom. */
 #fs .fs-top,#fs .fs-mid,#fs .fs-bottom{max-width:1100px}
-#fs .fs-mid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:32px;align-items:start}
-#fs .fs-mid .fs-art{grid-row:1 / span 4;grid-column:1;margin:8px 0}
+#fs .fs-mid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:32px;align-items:center;align-content:safe center}
+#fs .fs-mid .fs-art{grid-row:1 / span 4;grid-column:1;margin:8px 0;aspect-ratio:1/1;min-height:56vh;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#fs .fs-mid .fs-art span{min-width:0;max-width:100%}
 .fs-art img{max-height:56vh}
 #fs-lyrics pre{max-height:56vh}
 /* queue: a right side panel instead of a bottom sheet. when it is open
@@ -1038,7 +1109,7 @@ for a, alb in album_keys:
 # ---- shared header -----------------------------------------------------
 # hamburger side drawer (all music-browsing nav: library, files,
 # artists, albums, queue, recaps, add, playlists) + la.playa wordmark
-# + optional 3-dot menu (filter, select all, settings). the drawer is
+# + optional filter button and 3-dot menu (select all, settings). the drawer is
 # a checkbox-driven side panel with plain links, so it works with no
 # javascript; the queue item points at /#queue: on pages with the
 # player it opens the queue sheet in place (index-player.js intercepts
@@ -1047,8 +1118,9 @@ for a, alb in album_keys:
 # it is a plain link and the page has its own h1 below.
 def site_header(with_more=False, wordmark_h1=False):
     wm = '<h1 class="wordmark"><a href="/">la.playa</a></h1>' if wordmark_h1 else '<a class="wordmark" href="/">la.playa</a>'
-    more = ('<details class="menu dots" id="more-menu"><summary aria-label="more options">&#8942;</summary>'
-            '<div class="drawer"><button id="more-filter" type="button">filter</button>'
+    more = ('<button id="filter-btn" class="menu-btn" type="button" aria-label="filter"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>'
+            '<details class="menu dots" id="more-menu"><summary aria-label="more options">&#8942;</summary>'
+            '<div class="drawer">'
             '<button id="more-select" type="button">select all</button>'
             '<a href="/settings/">settings</a></div></details>') if with_more else ''
     return (f'<header class="topbar">'
@@ -1065,7 +1137,7 @@ def site_header(with_more=False, wordmark_h1=False):
 
 
 def filter_input():
-    # hidden until the 3-dot menu's filter item reveals it (index-player.js).
+    # hidden until the header filter button reveals it (index-player.js).
     return ('<div id="filter-wrap" hidden><input id="filter" type="search" '
             'placeholder="filter tracks / artists &hellip;" aria-label="filter tracks" /></div>')
 
@@ -1075,11 +1147,22 @@ def settings_markup():
     return """<section id="settings">
 <h2>settings</h2>
 <div class="set-row"><span>tap a track:</span>
-<label><input type="radio" name="tap-action" value="here" checked /> play here</label>
-<label><input type="radio" name="tap-action" value="add" /> add to queue &amp; play</label>
-<label><input type="radio" name="tap-action" value="replace" /> replace queue &amp; play</label>
+<label><input type="radio" name="tap-action" value="replace" checked /> replace queue</label>
+<label><input type="radio" name="tap-action" value="add" /> add to queue</label>
 </div>
 <div class="set-row"><label><input type="checkbox" id="set-open-player" /> open the full-screen player when a song starts</label></div>
+</section>
+<section id="shortcuts">
+<h2>keyboard shortcuts</h2>
+<p class="sub">space or k — play / pause<br>j — previous track<br>l — next track<br>ctrl+shift+f — filter tracks / artists</p>
+<p class="sub">numpad: 5 — play / pause · 4 — previous · 6 — next<br>numpad 0 — stop · * — shuffle · + — repeat</p>
+<p class="sub">← / → — seek 5 seconds · ↑ / ↓ — volume<br>m — mute · q — queue · f — full-screen player</p>
+<p class="sub">shortcuts don't fire while you're typing in a text field.</p>
+</section>
+<section id="keybinds">
+<h2>custom keybinds</h2>
+<p class="sub">click a key to change it — press any key, esc cancels. + adds another key for the same thing. the list above shows the defaults; these are the keys in use right now. escape always closes things and can't be rebound.</p>
+<div id="keybind-list"></div>
 </section>
 <section id="oz-login">
 <h2>this device is oz</h2>
@@ -1155,6 +1238,7 @@ def player_chrome():
 <button id="sel-cancel" type="button">cancel</button>
 </div>
 <script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
+<script defer src="/assets/keybinds.js"></script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
 <script defer src="/assets/settings.js"></script>
@@ -1170,7 +1254,7 @@ def player_chrome():
 # split, not artists). the flat list of all tracks lives on /files/ now.
 sections = []
 sc_rows = "\n".join(
-    f'<li class="artist-row" data-artist="{esc(a)}" data-source="soundcloud" data-slug="{artist_slug[a]}" data-title="{esc(a.lower())}"><a href="/artist/{artist_slug[a]}/">{esc(a)} <span class="count">({plural(len(artist_tracks[a]))})</span></a></li>'
+    f'<li class="artist-row" data-artist="{esc(a)}" data-source="soundcloud" data-slug="{artist_slug[a]}" data-title="{esc(a.lower())}" data-tracks="{esc(" ".join(t["title"].lower() for t in artist_tracks[a] if t["source"] == "soundcloud"))}"><a href="/artist/{artist_slug[a]}/">{esc(a)} <span class="count">({plural(len(artist_tracks[a]))})</span></a></li>'
     for a in sc_artists
 )
 sections.append(
@@ -1207,7 +1291,7 @@ if su_added:
 # library right now, and the grouping only earns its keep with several.
 if yt:
     yt_rows = "\n".join(
-        f'<li class="artist-row" data-artist="{esc(a)}" data-source="youtube" data-slug="{artist_slug[a]}" data-title="{esc(a.lower())}"><a href="/artist/{artist_slug[a]}/">{esc(a)} <span class="count">({plural(len(artist_tracks[a]))})</span></a></li>'
+        f'<li class="artist-row" data-artist="{esc(a)}" data-source="youtube" data-slug="{artist_slug[a]}" data-title="{esc(a.lower())}" data-tracks="{esc(" ".join(t["title"].lower() for t in artist_tracks[a] if t["source"] == "youtube"))}"><a href="/artist/{artist_slug[a]}/">{esc(a)} <span class="count">({plural(len(artist_tracks[a]))})</span></a></li>'
         for a in yt_artists
     )
     sections.append(
@@ -1471,6 +1555,56 @@ os.makedirs(os.path.join(SRC, "now"), exist_ok=True)
 with open(os.path.join(SRC, "now/index.html"), "w") as f:
     f.write(now_html)
 print("now: page")
+
+# ---- remote control page ----------------------------------------------
+# /remote/ lets oz control a playing session from his phone,
+# cross-device. postMessage can't reach across devices, so the server
+# is the middleman: this page POSTs commands to /api/player/command
+# and the playing session polls for them (assets/index-player.js).
+# a compact page, not the full library shell: no audio element, no
+# index-player.js — this page is a remote, not a player. mobile-first,
+# big touch targets. oz-only: a passcode (same /api/player/auth as
+# /settings/) mints a token into localstorage player:ozToken; the
+# state poll (GET /api/player/now) is public and works without one,
+# only commands need the token. a section page like now/ — never
+# prune-touched. not an spa target: open it directly, bookmark it.
+remote_html = head("remote — la.playa", "control what's playing from your phone.", SITE + "/remote/", OG) + f"""<body>
+<main class="remote">
+<h1>remote<span class="accent">_</span></h1>
+<p class="sub">control the playing session from your phone. <a href="/">back to the library</a></p>
+<div id="remote-auth">
+<p class="sub">log in as oz to send commands.</p>
+<div class="remote-row"><input id="remote-passcode" type="password" placeholder="passcode" autocomplete="current-password" /><button id="remote-login-btn" type="button">log in</button></div>
+<p class="sub" id="remote-auth-msg"></p>
+</div>
+<div id="remote-main" hidden>
+<div id="remote-state"><p class="sub">loading&hellip;</p></div>
+<div class="remote-controls">
+<button class="remote-btn" id="remote-seek-back" type="button" aria-label="back 10 seconds">&minus;10s</button>
+<button class="remote-btn" id="remote-play" type="button">&#9654; play</button>
+<button class="remote-btn" id="remote-seek-fwd" type="button" aria-label="forward 10 seconds">+10s</button>
+<button class="remote-btn" id="remote-prev" type="button" aria-label="previous">&laquo; prev</button>
+<button class="remote-btn" id="remote-stop" type="button" aria-label="stop">stop</button>
+<button class="remote-btn" id="remote-next" type="button" aria-label="next">next &raquo;</button>
+<button class="remote-btn" id="remote-shuffle" type="button" aria-pressed="false">shuffle: off</button>
+<button class="remote-btn" id="remote-repeat" type="button" aria-pressed="false">repeat: off</button>
+<button class="remote-btn" id="remote-mute" type="button">mute</button>
+</div>
+<p class="sub">volume</p>
+<input id="remote-volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="volume" />
+<p class="sub" id="remote-status"></p>
+<p class="sub"><button id="remote-logout" type="button">log out</button></p>
+</div>
+<noscript><p class="sub">the remote needs javascript — the controls post commands to the playing session.</p></noscript>
+</main>
+<script defer src="/assets/remote.js"></script>
+</body>
+</html>
+"""
+os.makedirs(os.path.join(SRC, "remote"), exist_ok=True)
+with open(os.path.join(SRC, "remote/index.html"), "w") as f:
+    f.write(remote_html)
+print("remote: page")
 
 # ---- add page (from the tunes-add ui/ source) --------------------------
 # the interface fragment comes from ui/add.html (synced above); this
@@ -1747,6 +1881,21 @@ print(f"listen: {len(tracks)} share pages x 2 forms + {len(tracks)} legacy uuid 
 # and index pages (artists/, albums/, files/, settings/, recaps/, now/,
 # playlists/, add/, root) are never touched, and a dir without an
 # index.html is not a generated page, so it is left alone.
+def _is_hollow(path):
+    """a dir with no real content: empty, or only empty dirs.
+
+    symlinks and files count as content and are never removed — a dir
+    holding anything at all is not hollow, even without an index.html.
+    """
+    for name in os.listdir(path):
+        p = os.path.join(path, name)
+        if os.path.islink(p) or not os.path.isdir(p):
+            return False
+        if not _is_hollow(p):
+            return False
+    return True
+
+
 def prune_generated(subdir, live_slugs):
     base = os.path.join(SRC, subdir)
     removed = []
@@ -1757,6 +1906,16 @@ def prune_generated(subdir, live_slugs):
         if not os.path.isdir(path) or name in live_slugs:
             continue
         if not os.path.exists(os.path.join(path, "index.html")):
+            # a dir with no page and no content is a hollow leftover
+            # (e.g. a deleted track whose page was removed by hand) —
+            # it used to survive every build because prune skipped any
+            # dir without an index.html. remove it; a dir holding real
+            # files still stays alone, as before.
+            if _is_hollow(path):
+                print(f"prune: removing hollow {subdir}/{name}/ (no index.html, no content)", file=sys.stderr)
+                shutil.rmtree(path)
+                removed.append(f"{subdir}/{name}/")
+                continue
             print(f"prune: leaving {subdir}/{name}/ alone (no index.html)", file=sys.stderr)
             continue
         shutil.rmtree(path)

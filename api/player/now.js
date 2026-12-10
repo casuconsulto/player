@@ -85,6 +85,11 @@ async function handleGet(req, res) {
   // (see handlePost).
   const meta = META[state.track_id] || {};
   const shortId = meta.short_id || null;
+  // queue/shuffle/repeat ride along for the /remote/ page (Dec 10,
+  // 2026): the heartbeat sends them, the state stores them, the
+  // reader renders them. additive only — old stored states lack
+  // them and read back as null/false/'off'. the /np bouncer command
+  // reads track/is_playing/position/duration and is unaffected.
   return lib.sendJson(res, 200, {
     ok: true,
     track: {
@@ -102,6 +107,10 @@ async function handleGet(req, res) {
     duration: clampNum(state.duration, 0),
     last_seen: state.last_seen || null,
     stale,
+    queue_position: (typeof state.queue_position === 'number' && state.queue_position >= 1) ? Math.floor(state.queue_position) : null,
+    queue_total: (typeof state.queue_total === 'number' && state.queue_total >= 0) ? Math.floor(state.queue_total) : null,
+    shuffle: state.shuffle === true,
+    repeat: (state.repeat === 'all' || state.repeat === 'one') ? state.repeat : 'off',
   });
 }
 
@@ -160,6 +169,13 @@ async function handlePost(req, res) {
     position: clampNum(body.position, 0),
     duration: clampNum(body.duration, 0),
     last_seen: now.toISOString(),
+    // queue/shuffle/repeat for the /remote/ page: the client sends
+    // them, the server stores what it gets and nothing else — a
+    // bad value is dropped, never stored.
+    queue_position: (typeof body.queue_position === 'number' && Number.isFinite(body.queue_position) && body.queue_position >= 1) ? Math.floor(body.queue_position) : null,
+    queue_total: (typeof body.queue_total === 'number' && Number.isFinite(body.queue_total) && body.queue_total >= 0) ? Math.floor(body.queue_total) : null,
+    shuffle: body.shuffle === true,
+    repeat: (body.repeat === 'all' || body.repeat === 'one') ? body.repeat : 'off',
   };
   // cover art: _meta carries it when the build provides it (added
   // Dec 9, 2026 for the /np bouncer command — the reader needs the

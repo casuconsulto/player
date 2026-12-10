@@ -41,11 +41,13 @@
   }
 
   function init() {
-    var tap = 'here';
+    var tap = 'replace';
     var openPlayer = false;
     try {
       var st = window.localStorage.getItem(LS_TAP);
-      if (st === 'here' || st === 'add' || st === 'replace') tap = st;
+      // 'here' and the old single-song 'replace' both mean 'replace'
+      // now; only a stored 'add' stays 'add'.
+      tap = (st === 'add') ? 'add' : 'replace';
       openPlayer = window.localStorage.getItem(LS_OPEN) === '1';
     } catch (e) { /* private mode: settings just don't persist */ }
     function save() {
@@ -112,6 +114,10 @@
         refreshOzUI();
       });
     }
+    // custom keybinds editor (assets/keybinds.js): renders the op
+    // list into #keybind-list when this page has it. guarded — the
+    // editor is a no-op anywhere the section doesn't exist.
+    if (window.__keybindsEditor) window.__keybindsEditor.init();
     refreshOzUI();
   }
 

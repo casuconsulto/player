@@ -18,10 +18,14 @@
 // track page, and with js off the links work exactly as before. taps
 // during playback never navigate away: the now-bar opens the full-screen
 // player, track pages are share targets only.
-// tap action (settings, localstorage, per device): play here (queue =
-// tapped track + visible list after it), add to queue & play (append to
-// the end, jump to it, play now), replace queue & play (queue = just that
-// song). a second setting opens the full-screen player on tap.
+// tap action (settings, localstorage, per device): replace queue (tap
+// clears the queue and plays the view the track sits in, from the
+// tapped track on — the view is the list, not the whole page: a section
+// group, an artist page, the files list, a playlist, an expanded
+// artist row) or add to queue (tap appends just that track, nothing
+// playing is interrupted). ctrl/cmd-click on desktop always does the
+// other action. a second setting opens the full-screen player on tap
+// when a song starts.
 // tracking follows the same rules as assets/player.js: a play counts once
 // 30 seconds of actual listening have accumulated (or the whole track,
 // for tracks under 30 seconds); listened time is raw seconds actually
@@ -92,10 +96,15 @@
   // read-only here: the controls live on /settings/ (assets/settings.js).
   var LS_TAP = 'player:tapAction';
   var LS_OPEN = 'player:openPlayer';
-  var settings = { tap: 'here', openPlayer: false };
+  // tap mode: 'replace' (tap clears the queue and plays the view from
+  // the tapped track on) or 'add' (tap appends just that track, nothing
+  // playing is interrupted). the old 'here' value means the same as
+  // 'replace' now, and the old single-song 'replace' is gone — both
+  // migrate to 'replace', so no device is left on a dead value.
+  var settings = { tap: 'replace', openPlayer: false };
   try {
     var st = window.localStorage.getItem(LS_TAP);
-    if (st === 'here' || st === 'add' || st === 'replace') settings.tap = st;
+    settings.tap = (st === 'add') ? 'add' : 'replace';
     settings.openPlayer = window.localStorage.getItem(LS_OPEN) === '1';
   } catch (e) { /* private mode: settings just don't persist */ }
 
@@ -237,7 +246,7 @@
   var toastEl = document.getElementById('toast');
   var filterInput = document.getElementById('filter');
   var filterWrap = document.getElementById('filter-wrap');
-  var moreFilter = document.getElementById('more-filter');
+  var filterBtn = document.getElementById('filter-btn');
   var moreSelect = document.getElementById('more-select');
   var moreMenu = document.getElementById('more-menu');
   // (no nav-menu element any more: the hamburger is the #nav-toggle
@@ -518,6 +527,13 @@
       started_at: nowStartedAt,
       cover_url: (t && t.cover) ? t.cover : null,
       listen_url: '/listen/' + currentId + '/',
+      // queue/shuffle/repeat ride along for the /remote/ page (the
+      // state it renders): 1-based position, total, shuffle on/off,
+      // repeat mode. additive — the /np reader ignores them.
+      queue_position: queuePos >= 0 ? queuePos + 1 : null,
+      queue_total: queue.length,
+      shuffle: shuffleOn,
+      repeat: repeatMode,
     };
     var idf = identityFields();
     payload.sid = idf.sid;
@@ -563,9 +579,10 @@
   function updateMediaSession(t) {
     if (!('mediaSession' in navigator) || !t) return;
     try {
-      // artwork: the track's cover when it has one (an /add download),
-      // else the app icon — seed tracks have no cover art. without
-      // artwork the lock screen / control center shows a blank tile.
+      // artwork: the track's cover when it has one (an /add download
+      // or a suno seed track — soundcloud seeds have no art), else the
+      // app icon. without artwork the lock screen / control center
+      // shows a blank tile.
       var artwork = t.cover
         ? [{ src: t.cover }]
         : [{ src: '/assets/icon-512.png', sizes: '512x512' }];
@@ -636,10 +653,28 @@
     updateMediaSession(t);
     renderFS();
     postNowPlaying(false);
+    postLaPlayaState();
     if (autoplay) audio.play().catch(function () {});
   }
+  // the "view" a tapped track sits in: the list its row belongs to —
+  // a section group, an artist page, the files list, a playlist, or an
+  // expanded artist row (its own nested ul). visibleIds() is page-wide,
+  // so tapping a suno track with the yung innanet group open would
+  // queue the suno remainder plus the whole yung section after it.
+  // scoping to the row's own ul keeps the queue inside the view.
+  function visibleIdsInView(id) {
+    var t = tracks[id];
+    var ul = t && t.link ? t.link.closest('ul') : null;
+    if (!ul) return visibleIds();
+    return order.filter(function (oid) {
+      var ot = tracks[oid];
+      if (!ot || !ot.link || !ot.link.isConnected) return false;
+      if (ot.link.closest('ul') !== ul) return false;
+      return rowInContext(ot.link.closest('li'));
+    });
+  }
   function playFromList(id) {
-    var vis = visibleIds();
+    var vis = visibleIdsInView(id);
     var i = vis.indexOf(id);
     queue = i < 0 ? [id] : vis.slice(i);
     queuePos = 0;
@@ -647,16 +682,17 @@
     shuffleOn = false;
     loadTrack(id, true);
   }
-  function addToQueueAndPlay(id) {
-    if (!currentId) {
-      queue = [id];
-      queuePos = 0;
-      loadTrack(id, true);
-      return;
+  function handleTap(id, alt) {
+    // alt (ctrl/cmd-click on desktop) always does the other action.
+    var mode = alt ? (settings.tap === 'add' ? 'replace' : 'add') : settings.tap;
+    if (mode === 'add') {
+      addToQueue(id);
+      var t = tracks[id];
+      showToast('added "' + (t && t.title ? t.title : id) + '" to the queue.');
+    } else {
+      playFromList(id);
+      if (settings.openPlayer) openFS();
     }
-    queue.push(id);
-    queuePos = queue.length - 1;
-    loadTrack(id, true);
   }
   function playNextItem(id) {
     // context menu "play next": right after the current track.
@@ -673,19 +709,6 @@
     }
     queue.push(id);
     renderFS();
-  }
-  function handleTap(id) {
-    if (settings.tap === 'add') addToQueueAndPlay(id);
-    else if (settings.tap === 'replace') {
-      queue = [id];
-      queuePos = 0;
-      baseQueue = null;
-      shuffleOn = false;
-      loadTrack(id, true);
-    } else {
-      playFromList(id);
-    }
-    if (settings.openPlayer) openFS();
   }
   function playNext() {
     if (queuePos < 0) return;
@@ -715,6 +738,19 @@
       lastTime = audio.currentTime;
     }
   }
+  function stopTrack() {
+    // stop is new: there was no stop concept before. pause AND rewind
+    // to the start of the track. currentTime goes first so the pause
+    // event posts the stopped position (0); the position display is
+    // reset directly so it reads 0:00 at once instead of waiting for
+    // the next timeupdate. the pause event flips the play icons.
+    if (!currentId) return;
+    audio.currentTime = 0;
+    lastTime = 0;
+    if (!fsScrubbing && fsSeek) fsSeek.value = 0;
+    if (fsElapsed) fsElapsed.textContent = fmt(0);
+    audio.pause();
+  }
   function toggleShuffle() {
     if (!shuffleOn) {
       if (queue.length < 2) return;
@@ -742,6 +778,147 @@
   function cycleRepeat() {
     repeatMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
     renderFS();
+  }
+
+  // ---- keybind actions ------------------------------------------------
+  // seek/volume/mute/queue/player toggles, shared by the keybind
+  // dispatcher below (and the buttons that already call some of them).
+  // seek mirrors the seek-bar handler: currentTime moves, lastTime
+  // follows (so the listen delta doesn't count the jump), and the
+  // position display updates at once.
+  function seekBy(sec) {
+    if (!currentId) return;
+    var nt = (audio.currentTime || 0) + sec;
+    if (nt < 0) nt = 0;
+    if (audio.duration && nt > audio.duration) nt = audio.duration;
+    audio.currentTime = nt;
+    lastTime = nt;
+    if (!fsScrubbing && fsSeek) fsSeek.value = nt;
+    if (fsElapsed) fsElapsed.textContent = fmt(nt);
+  }
+  function volumeStep(d) {
+    var v = Math.min(1, Math.max(0, (audio.volume || 0) + d));
+    audio.volume = v;
+    showToast('volume ' + Math.round(v * 100) + '%');
+  }
+  function toggleMute() {
+    audio.muted = !audio.muted;
+    showToast(audio.muted ? 'muted' : 'sound on');
+  }
+  function toggleQueue() {
+    if (sheetOpen()) closeSheet();
+    else openSheet();
+  }
+  function toggleFS() {
+    if (fsEl && !fsEl.hidden) closeFS();
+    else openFS();
+  }
+  // dispatch a keybind action id (from the stored map in
+  // assets/keybinds.js). 'openFilter' joins when the filter branch
+  // lands; the visualizer op joins with the lyrics-stage wiring.
+  function runKeybindAction(a) {
+    if (a === 'toggle') toggle();
+    else if (a === 'stop') stopTrack();
+    else if (a === 'prev') playPrev();
+    else if (a === 'next') playNext();
+    else if (a === 'shuffle') toggleShuffle();
+    else if (a === 'repeat') cycleRepeat();
+    else if (a === 'seekBack') seekBy(-5);
+    else if (a === 'seekFwd') seekBy(5);
+    else if (a === 'volDown') volumeStep(-0.1);
+    else if (a === 'volUp') volumeStep(0.1);
+    else if (a === 'mute') toggleMute();
+    else if (a === 'toggleQueue') toggleQueue();
+    else if (a === 'toggleFS') toggleFS();
+  }
+
+  // ---- remote control (/remote/ page -> this session) ---------------
+  // postMessage can't reach across devices, so the server is the
+  // middleman: /remote/ POSTs a command to /api/player/command, this
+  // session polls for it and obeys. same command set as the laplaya
+  // postMessage channel (which lives on its own branch, not merged
+  // yet — this dispatcher is standalone against the internal
+  // functions, it does not depend on laplaya). oz-only: the poll
+  // runs only while this device holds an oz token (localstorage
+  // player:ozToken); a visitor session never polls, so it can never
+  // receive a command. the token rides in the query string over
+  // https, same as ?session= on the now endpoint.
+  // a command older than ~60s is stale and the server never delivers
+  // it; a delivered command is taken once (GET deletes it), so a
+  // tap can't land twice. unknown commands are ignored, never throw.
+  var REMOTE_POLL_MS = 5000;
+  var remoteTimer = null;
+  function seekTo(pos) {
+    if (!currentId) return;
+    var nt = pos;
+    if (nt < 0) nt = 0;
+    if (audio.duration && nt > audio.duration) nt = audio.duration;
+    audio.currentTime = nt;
+    lastTime = nt;
+    if (!fsScrubbing && fsSeek) fsSeek.value = nt;
+    if (fsElapsed) fsElapsed.textContent = fmt(nt);
+  }
+  function setShuffle(on) {
+    if (!!on !== shuffleOn) toggleShuffle();
+  }
+  function setRepeat(mode) {
+    if (mode !== 'off' && mode !== 'all' && mode !== 'one') return;
+    repeatMode = mode;
+    renderFS();
+  }
+  function runRemoteCommand(cmd, args) {
+    args = args || {};
+    try {
+      if (cmd === 'play') {
+        if (currentId) { audio.play().catch(function () {}); }
+        else {
+          var first = firstPlayableId();
+          if (first) playFromList(first);
+        }
+      }
+      else if (cmd === 'pause') audio.pause();
+      else if (cmd === 'toggle') toggle();
+      else if (cmd === 'stop') stopTrack();
+      else if (cmd === 'next') playNext();
+      else if (cmd === 'prev') playPrev();
+      else if (cmd === 'seek') {
+        if (typeof args.seconds === 'number') seekBy(args.seconds);
+        else if (typeof args.position === 'number') seekTo(args.position);
+      }
+      else if (cmd === 'volume') {
+        if (typeof args.level === 'number') audio.volume = Math.min(1, Math.max(0, args.level));
+      }
+      else if (cmd === 'mute') {
+        if (typeof args.muted === 'boolean') audio.muted = args.muted;
+        else toggleMute();
+      }
+      else if (cmd === 'shuffle') {
+        if (typeof args.on === 'boolean') setShuffle(args.on);
+        else toggleShuffle();
+      }
+      else if (cmd === 'repeat') {
+        if (typeof args.mode === 'string') setRepeat(args.mode);
+        else cycleRepeat();
+      }
+      // unknown command: ignored, never throws.
+    } catch (e) { /* a bad remote command must never break playback */ }
+  }
+  function pollRemoteCommands() {
+    var tok = ozToken();
+    if (!tok) return;
+    fetch('/api/player/command?oztoken=' + encodeURIComponent(tok))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.ok && d.cmd && typeof d.cmd.cmd === 'string') {
+          runRemoteCommand(d.cmd.cmd, d.cmd.args || {});
+        }
+      })
+      .catch(function () { /* offline: next poll retries */ });
+  }
+  function startRemotePoll() {
+    if (remoteTimer) return;
+    pollRemoteCommands();
+    remoteTimer = setInterval(pollRemoteCommands, REMOTE_POLL_MS);
   }
 
   // ---- queue: the slide-up sheet ----------------------------------------
@@ -835,8 +1012,8 @@
     if (fsTitle) fsTitle.textContent = t ? t.title : 'nothing playing';
     if (fsArtist) fsArtist.textContent = t ? t.artist + (t.album ? ' · ' + t.album : '') + ' · ' + fmt(t.durationMs / 1000) : '';
     if (fsArtImg) {
-      // real cover art when the track has it (an /add download); the
-      // typographic panel otherwise.
+      // real cover art when the track has it (an /add download or a
+      // suno seed track); the typographic panel otherwise.
       if (t && t.cover) {
         fsArtImg.src = t.cover;
         fsArtImg.hidden = false;
@@ -1379,6 +1556,14 @@
       ['copy short link', function () { closeCtx(); copyShortLink(id); }],
       ['select', function () { closeCtx(); enterSelect(id); }],
     ];
+    // when the tap setting is "add", a plain tap never replaces the
+    // queue — so the menu offers the replace path explicitly, right
+    // after "play now". with the default "replace" the existing "add
+    // to queue" item below is already the non-default option, so
+    // nothing is added.
+    if (settings.tap === 'add') {
+      items.splice(1, 0, ['replace queue with this view', function () { closeCtx(); playFromList(id); }]);
+    }
     // delete is offered only for downloaded tracks and only while this
     // browser holds a live /add passcode session — visitors never see
     // the entry at all, not even a disabled one.
@@ -1597,8 +1782,53 @@
   }
 
   // ---- filter (moved here from the inline script, so artist pages get it) --
+  function currentQuery() {
+    return filterInput ? filterInput.value.trim().toLowerCase() : '';
+  }
+  // clearing the query restores the group open states from the
+  // snapshot taken when the query started — the row pass below
+  // would otherwise close every group on clear, which is not the
+  // user's prior state. the snapshot is per page: after a
+  // navigation the view-state restore owns the open states instead.
+  var filterPrevQ = '';
+  var filterGroupSnapshot = null; // {path, groups:{data-group:bool}}
   function applyFilter() {
-    var q = filterInput ? filterInput.value.trim().toLowerCase() : '';
+    var q = currentQuery();
+    if (q && !filterPrevQ) {
+      filterGroupSnapshot = { path: window.location.pathname, groups: {} };
+      document.querySelectorAll('details.group[data-group]').forEach(function (sec) {
+        filterGroupSnapshot.groups[sec.getAttribute('data-group')] = !!sec.open;
+      });
+    }
+    if (!q) {
+      // query cleared: collapse any rows the filter expanded, and
+      // forget per-query "the user collapsed this" marks.
+      document.querySelectorAll('ul.artist-rows li.artist-row[data-filter-expanded]').forEach(function (li) {
+        expandArtistRow(li, { fromFilter: true });
+      });
+      document.querySelectorAll('ul.artist-rows li.artist-row[data-filter-collapsed]').forEach(function (li) {
+        delete li.dataset.filterCollapsed;
+      });
+    } else {
+      // expand artist rows whose TRACKS match (data-tracks), so the
+      // matching track rows exist to be filtered — a track title has
+      // to find the track itself, not just its artist's row.
+      // artist-name-only matches show the row as before, without
+      // expanding. expansions are async (one shared registry fetch);
+      // the rows get filtered again once they land (see the .then()
+      // in expandArtistRow).
+      document.querySelectorAll('ul.artist-rows li.artist-row').forEach(function (li) {
+        if ((li.getAttribute('data-tracks') || '').indexOf(q) === -1) return;
+        if (li.querySelector(':scope > ul.artist-tracks')) return;
+        if (li.dataset.filterCollapsed === q) return;
+        expandArtistRow(li, { fromFilter: true });
+      });
+    }
+    filterPrevQ = q;
+    applyFilterRows();
+  }
+  function applyFilterRows() {
+    var q = currentQuery();
     document.querySelectorAll('ul.tracks').forEach(function (ul) {
       var sec = ul.closest('details.group');
       var hit = false;
@@ -1614,7 +1844,8 @@
       if (q) clearPaging(ul); // filtered: show every match
       else if (!sec || sec.open) applyPaging(ul);
     });
-    // artist rows on the index (ul.artist-rows): filter by artist name.
+    // artist rows on the index (ul.artist-rows): filter by artist name
+    // or by any of the artist's track titles (data-tracks).
     // the soundcloud section is a details.group like the rest now, so
     // the filter opens it on a match and hides it on a miss — the same
     // as the track groups above. with no query the open state is the
@@ -1622,7 +1853,7 @@
     document.querySelectorAll('ul.artist-rows').forEach(function (ul) {
       var hit = false;
       ulRows(ul).forEach(function (li) {
-        var show = !q || (li.getAttribute('data-title') || '').indexOf(q) > -1;
+        var show = !q || (li.getAttribute('data-title') || '').indexOf(q) > -1 || (li.getAttribute('data-tracks') || '').indexOf(q) > -1;
         li.style.display = show ? '' : 'none';
         if (show) hit = true;
       });
@@ -1634,6 +1865,15 @@
         if (q) sec.open = hit;
       }
     });
+    // clearing the query restores the group open states from the
+    // snapshot taken when the query started (above) — the track
+    // loop would otherwise close every group on clear.
+    if (!q && filterGroupSnapshot && filterGroupSnapshot.path === window.location.pathname) {
+      document.querySelectorAll('details.group[data-group]').forEach(function (sec) {
+        var g = sec.getAttribute('data-group');
+        if (Object.prototype.hasOwnProperty.call(filterGroupSnapshot.groups, g)) sec.open = filterGroupSnapshot.groups[g];
+      });
+    }
   }
   // the filter listener is attached by refreshPageEls (controls section
   // below, and again after every content swap) — one place owns it, so
@@ -1664,10 +1904,13 @@
       if (!a) return;
       var id = a.getAttribute('data-id');
       if (!id) return;
-      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      if (ev.defaultPrevented || ev.button !== 0 || ev.shiftKey || ev.altKey) return;
+      // ctrl/cmd-click does the other queue action instead of opening
+      // the track page; shift/alt/middle click still open the page.
+      var alt = ev.metaKey || ev.ctrlKey;
       ev.preventDefault();
       if (selecting) { toggleSelect(id); return; }
-      handleTap(id);
+      handleTap(id, alt);
     });
     ul.addEventListener('pointerdown', function (ev) {
       if (selecting) return;
@@ -1768,7 +2011,7 @@
     st.artists = [];
     document.querySelectorAll('ul.artist-rows li.artist-row').forEach(function (li) {
       var btn = li.querySelector('.artist-expand');
-      if (btn && btn.getAttribute('aria-expanded') === 'true') st.artists.push(artistRowKey(li));
+      if (btn && btn.getAttribute('aria-expanded') === 'true' && !li.dataset.filterExpanded) st.artists.push(artistRowKey(li));
     });
     st.scroll = window.scrollY || 0;
     try { window.sessionStorage.setItem(VIEW_KEY, JSON.stringify(viewState)); } catch (e) { /* private mode */ }
@@ -1815,7 +2058,8 @@
       head.appendChild(a);
     });
   }
-  function expandArtistRow(li) {
+  function expandArtistRow(li, opts) {
+    opts = opts || {};
     var btn = li.querySelector('.artist-expand');
     var artist = li.getAttribute('data-artist') || '';
     var source = li.getAttribute('data-source') || '';
@@ -1830,6 +2074,12 @@
         btn.setAttribute('aria-label', 'show tracks by ' + artist);
       }
       li.classList.remove('artist-open');
+      // a row the filter expanded stops being a filter expansion
+      // when it closes; a row the user closed by hand while a query
+      // is active stays closed for that query — the filter won't
+      // pop it back open until the query changes.
+      delete li.dataset.filterExpanded;
+      if (!opts.fromFilter && currentQuery()) li.dataset.filterCollapsed = currentQuery();
       saveViewState();
       return Promise.resolve();
     }
@@ -1845,6 +2095,10 @@
       btn.setAttribute('aria-label', 'hide tracks by ' + artist);
     }
     li.classList.add('artist-open');
+    // filter-driven expansions are not the user's view state: they
+    // are never saved (saveViewState skips them) and clearing the
+    // query collapses exactly these rows again.
+    if (opts.fromFilter) li.dataset.filterExpanded = '1';
     saveViewState();
     return ensureFullRegistry().then(function () {
       // the row may have been collapsed or left while loading.
@@ -1866,6 +2120,12 @@
       reorderRegistry();
       applyPaging(ul);
       markPlayingRow();
+      // a query may be active (filter-driven expansion, or the user
+      // expanding by hand mid-search): filter the rows that just
+      // landed, instead of showing them unfiltered until the next
+      // keystroke. skipped with no query, so view-state restore
+      // (which expands saved artists) is untouched.
+      if (currentQuery()) applyFilterRows();
     }).catch(function () {
       if (!ul.isConnected) return;
       ul.innerHTML = '<li><span class="sub">couldn’t load these tracks.</span></li>';
@@ -1932,6 +2192,7 @@
     setPlaybackState();
     startNowHeartbeat();
     postNowPlaying(false);
+    postLaPlayaState();
   });
   audio.addEventListener('pause', function () {
     lastTime = null;
@@ -1940,6 +2201,7 @@
     postListen(false);
     stopNowHeartbeat();
     postNowPlaying(false);
+    postLaPlayaState();
   });
   audio.addEventListener('ended', function () {
     finishTrack();
@@ -2047,12 +2309,10 @@
     if (selecting) exitSelect();
     else enterSelect();
   });
-  // 3-dot menu: filter reveals the (hidden) filter input and focuses
-  // it; tapping filter again hides it and clears the query. select all
-  // enters multi-select mode with every visible track selected.
-  // (select-all is the menu path; the long-press / right-click menu's
-  // "select" still enters multi-select with one track, as before.)
-  if (moreFilter) moreFilter.addEventListener('click', function () {
+  // header filter button: reveal the (hidden) filter input and focus
+  // it; tapping again hides it and clears the query. (ctrl/cmd+shift+f
+  // in the keydown listener below calls this too.)
+  function toggleFilter() {
     closeMenus();
     if (!filterWrap || !filterInput) return;
     if (filterWrap.hidden) {
@@ -2063,7 +2323,12 @@
       filterInput.value = '';
       applyFilter();
     }
-  });
+  }
+  if (filterBtn) filterBtn.addEventListener('click', toggleFilter);
+  // select all enters multi-select mode with every visible track
+  // selected. (select-all is the menu path; the long-press /
+  // right-click menu's "select" still enters multi-select with one
+  // track, as before.)
   if (moreSelect) moreSelect.addEventListener('click', function () {
     closeMenus();
     if (!selecting) enterSelect();
@@ -2114,6 +2379,16 @@
     if (ev.target.closest && !ev.target.closest('#more-menu, .drawer, label[for="nav-toggle"], #nav-toggle')) closeMenus();
   });
   document.addEventListener('keydown', function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === 'f' || ev.key === 'F')) {
+      // ctrl/cmd+shift+f opens the filter; plain ctrl/cmd+f stays
+      // the browser's find bar.
+      // inert while typing anywhere (including the filter input itself).
+      var t = ev.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      ev.preventDefault();
+      toggleFilter();
+      return;
+    }
     if (ev.key === 'Escape') {
       closeMenus();
       if (sheetOpen()) { closeSheet(); return; }
@@ -2121,6 +2396,47 @@
       closeCtx();
       closeChooser();
     }
+    // desktop keyboard shortcuts: space/k play-pause, j previous,
+    // l next, numpad, arrows, m/q/f — global across the app, not
+    // just in the full-screen player — but never while typing: a
+    // keypress in a text field, the filter, a select, a
+    // checkbox/radio, or a contenteditable region is text or a
+    // control, not a command. modifier combos (ctrl/cmd/alt) are
+    // the browser's. a matched bind preventDefaults so space and
+    // the arrows don't scroll the page or double-trigger a focused
+    // button (a space keydown on a focused play button would both
+    // fire this handler and click the button).
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    var kt = ev.target;
+    if (kt && (kt.tagName === 'TEXTAREA' || kt.tagName === 'SELECT' || kt.isContentEditable ||
+        (kt.closest && kt.closest('[contenteditable]:not([contenteditable="false"])')) ||
+        (kt.tagName === 'INPUT' && kt.type !== 'range'))) return;
+    // custom keybinds (assets/keybinds.js): the stored map decides
+    // what a key does — rebinds, extra binds, the arrow/m/q/f
+    // defaults. with no stored map the registry returns the same
+    // defaults; only if keybinds.js failed to load does the
+    // hardcoded chain below run, exactly as before this change.
+    if (window.__keybinds && window.__keybinds.actionFor) {
+      var act = window.__keybinds.actionFor(ev);
+      if (act) { ev.preventDefault(); runKeybindAction(act); }
+      return;
+    }
+    var k = ev.key && ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
+    if (k === ' ' || k === 'k') { ev.preventDefault(); toggle(); }
+    else if (k === 'j') { playPrev(); }
+    else if (k === 'l') { playNext(); }
+    // numpad binds, by physical key: event.code doesn't change with
+    // numlock, unlike event.key (numpad4 is '4' with numlock on and
+    // 'arrowleft' with it off). same typing/modifier guards as the
+    // letter keys above. 5 play-pause, 4 previous, 6 next, 0 stop,
+    // * shuffle, + repeat.
+    var c = ev.code || '';
+    if (c === 'Numpad5') { toggle(); }
+    else if (c === 'Numpad4') { playPrev(); }
+    else if (c === 'Numpad6') { playNext(); }
+    else if (c === 'Numpad0') { stopTrack(); }
+    else if (c === 'NumpadMultiply') { toggleShuffle(); }
+    else if (c === 'NumpadAdd') { cycleRepeat(); }
   });
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) postListen(true);
@@ -2257,41 +2573,35 @@
   });
   window.__spa = { navigate: spaNavigate, isSpaPath: isSpaPath, afterSwap: afterSwap };
 
-  // ---- remote control (phone -> projector -> this demo) --------------
-  // a postMessage listener so a presentation page can drive this player
-  // from a phone remote. allow-list only: named commands, no eval, no
-  // generic code. origin-checked: the presentation page on
-  // casuconsulto.click, plus localhost (your own machine, for local
-  // testing only). the projector page is the middleman — the phone never
-  // talks to this demo directly, and demo commands travel on their own
-  // channel, never mixed into the slide-state channel.
-  // commands: play, pause, toggle, next, prev, queue, open-player,
-  //   close, status (no action, just the state reply), play <track-id>
-  //   (arg = a track id from this library).
-  // every accepted command gets a best-effort reply to the sender:
-  //   {type:'demo-state', demo:'tunes', ok, cmd, state, track, queuePos,
-  //    queueLen} — state is 'playing' | 'paused' | 'idle'.
-  // note: audio.play() needs a user gesture somewhere on the projector
-  // page first (browser autoplay rules) — a remote play before anyone
-  // has interacted with the player may be blocked, and the reply will
-  // say 'paused' in that case. once a track has been started once,
-  // remote play/pause/next/prev work.
-  var REMOTE_ORIGINS = ['https://casuconsulto.click'];
-  var REMOTE_LOCALHOST = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
-  function remoteAllowed(origin) {
-    if (REMOTE_ORIGINS.indexOf(origin) > -1) return true;
-    return REMOTE_LOCALHOST.test(origin || '');
-  }
-  function remoteState() {
-    var t = currentId && tracks[currentId];
-    return {
-      type: 'demo-state',
-      demo: 'tunes',
-      state: !currentId ? 'idle' : (audio.paused ? 'paused' : 'playing'),
-      track: t ? { id: t.id, title: t.title, artist: t.artist } : null,
-      queuePos: queuePos,
-      queueLen: queue.length,
-    };
+  // ---- remote control: the laplaya channel ---------------------------
+  // a postMessage listener so an external page (e.g. a phone remote)
+  // can drive this player. this REPLACES the old demo channel
+  // (phone -> projector -> this demo), which was never used — deleted
+  // Dec 10, 2026, and its track-page twin in assets/player.js went
+  // with it. nothing else references the old channel.
+  // origin-checked, same policy as the 343 embed (engine.js): this
+  // origin, *.casuconsulto.click, *.vercel.app. anything else ignored.
+  // commands (msg = {type:'laplaya', cmd, ...args}):
+  //   play [{id}] — resume, or play a track id from this library
+  //   pause, toggle, stop (pause + rewind to 0), next, prev
+  //   seek {seconds} (relative) or {position} (absolute seconds)
+  //   volume {level} 0-1, mute [{muted}] (toggle when omitted)
+  //   shuffle [{on}] (toggle when omitted), repeat [{mode}] or cycle
+  //   queue [{open}], fullscreen [{open}] (toggle when omitted)
+  //   filter — reveal/focus the filter input
+  //   getState — reply with the current state (no other action)
+  // the player remembers the last controller ({source, origin}) and
+  // posts {type:'laplaya', event:'state', ...} to it on play, pause,
+  // track change, and after every accepted command (200ms settle).
+  // note: audio.play() needs a user gesture somewhere on the
+  // controller page first (browser autoplay rules) — a remote play
+  // before anyone has interacted with the player may be blocked.
+  var laplayaController = null;
+  function laplayaAllowed(origin) {
+    var o = origin || '';
+    return o === window.location.origin
+      || o.endsWith('.casuconsulto.click')
+      || o.endsWith('.vercel.app');
   }
   function firstPlayableId() {
     // a remote play with nothing loaded yet needs a track to start from,
@@ -2305,11 +2615,72 @@
     vis = visibleIds();
     return vis.length ? vis[0] : (order.length ? order[0] : null);
   }
-  function handleRemoteCommand(cmd, arg) {
-    switch (cmd) {
+  function laplayaState() {
+    var t = currentId && tracks[currentId];
+    var duration = (audio.duration && isFinite(audio.duration)) ? audio.duration
+      : (t && t.durationMs ? t.durationMs / 1000 : 0);
+    return {
+      type: 'laplaya',
+      event: 'state',
+      track: t ? {
+        track_id: t.id,
+        title: t.title,
+        artist: t.artist,
+        source: t.source,
+        cover_url: t.cover || null,
+        listen_url: SITE_ORIGIN + '/listen/' + t.id + '/',
+        short_url: t.shortId ? SITE_ORIGIN + '/listen/' + t.shortId + '/' : null,
+      } : null,
+      is_playing: !!currentId && !audio.paused,
+      position: Math.round(audio.currentTime * 10) / 10,
+      duration: Math.round(duration * 10) / 10,
+      queue: { position: queuePos, total: queue.length },
+      shuffle: shuffleOn,
+      repeat: repeatMode,
+    };
+  }
+  function postLaPlayaState(source, origin) {
+    var src = source || (laplayaController && laplayaController.source);
+    var org = origin || (laplayaController && laplayaController.origin);
+    if (!src || !src.postMessage || !org) return;
+    try { src.postMessage(laplayaState(), org); } catch (e) { /* gone */ }
+  }
+  function setShuffle(on) {
+    // toggleShuffle() is toggle-only and refuses to turn on when the
+    // queue is under 2 tracks; only toggle when the state differs.
+    if (typeof on === 'boolean') {
+      if (on !== shuffleOn) toggleShuffle();
+    } else {
+      toggleShuffle();
+    }
+  }
+  function setRepeat(mode) {
+    if (mode === 'off' || mode === 'all' || mode === 'one') {
+      repeatMode = mode;
+      renderFS();
+    } else {
+      cycleRepeat();
+    }
+  }
+  function laplayaSeek(msg) {
+    var dur = (audio.duration && isFinite(audio.duration)) ? audio.duration : null;
+    var target;
+    if (typeof msg.position === 'number') target = msg.position;
+    else if (typeof msg.seconds === 'number') target = audio.currentTime + msg.seconds;
+    else return false;
+    if (dur !== null) target = Math.max(0, Math.min(dur, target));
+    else target = Math.max(0, target);
+    audio.currentTime = target;
+    lastTime = audio.currentTime;
+    if (!fsScrubbing && fsSeek) fsSeek.value = audio.currentTime;
+    if (fsElapsed) fsElapsed.textContent = fmt(audio.currentTime);
+    return true;
+  }
+  function handleLaPlayaCommand(msg) {
+    switch (msg.cmd) {
       case 'play':
-        if (arg && tracks[arg]) { playFromList(arg); return true; }
-        if (arg) return false; // unknown track id: do nothing, say so
+        if (msg.id && tracks[msg.id]) { playFromList(msg.id); return true; }
+        if (msg.id) return false; // unknown track id: do nothing
         if (currentId) { audio.play().catch(function () {}); return true; }
         var first = firstPlayableId();
         if (first) { playFromList(first); return true; }
@@ -2320,46 +2691,65 @@
       case 'toggle':
         toggle();
         return true;
+      case 'stop':
+        stopTrack();
+        return true;
       case 'next':
         playNext();
         return true;
       case 'prev':
         playPrev();
         return true;
-      case 'queue':
-        openSheet();
-        return true;
-      case 'open-player':
-        openFS();
-        return true;
-      case 'close':
-        if (sheetOpen()) { closeSheet(); return true; }
-        if (fsEl && !fsEl.hidden) { closeFS(); return true; }
+      case 'seek':
+        return laplayaSeek(msg);
+      case 'volume':
+        if (typeof msg.level === 'number') {
+          audio.volume = Math.max(0, Math.min(1, msg.level));
+          return true;
+        }
         return false;
-      case 'status':
+      case 'mute':
+        audio.muted = (typeof msg.muted === 'boolean') ? msg.muted : !audio.muted;
+        return true;
+      case 'shuffle':
+        setShuffle(msg.on);
+        return true;
+      case 'repeat':
+        setRepeat(msg.mode);
+        return true;
+      case 'queue':
+        if (typeof msg.open === 'boolean') { if (msg.open) openSheet(); else closeSheet(); }
+        else if (sheetOpen()) closeSheet(); else openSheet();
+        return true;
+      case 'fullscreen':
+        if (typeof msg.open === 'boolean') { if (msg.open) openFS(); else closeFS(); }
+        else if (fsEl && !fsEl.hidden) closeFS(); else openFS();
+        return true;
+      case 'filter':
+        toggleFilter();
+        return true;
+      case 'getState':
         return true;
       default:
         return false;
     }
   }
   window.addEventListener('message', function (ev) {
-    if (!remoteAllowed(ev.origin)) return;
+    if (!laplayaAllowed(ev.origin)) return;
     var msg = ev.data || {};
-    if (msg.type !== 'demo-command') return;
-    var ok = handleRemoteCommand(msg.cmd, msg.arg);
-    // let audio.play()/pause() settle before reporting state.
+    if (msg.type !== 'laplaya') return;
+    var ok = handleLaPlayaCommand(msg);
+    if (!ok) return;
+    // remember the controller; state goes back to it on every change.
+    laplayaController = { source: ev.source, origin: ev.origin };
+    // let audio.play()/pause()/seek settle before reporting state.
     var src = ev.source;
     var origin = ev.origin;
-    setTimeout(function () {
-      if (!src || !src.postMessage) return;
-      var st = remoteState();
-      st.ok = ok;
-      st.cmd = msg.cmd;
-      try { src.postMessage(st, origin); } catch (e) { /* gone */ }
-    }, 200);
+    setTimeout(function () { postLaPlayaState(src, origin); }, 200);
   });
 
   setupMediaSession();
+  startRemotePoll(); // oz-only command poll (no-op without a token)
   refreshPageEls();
   renderFS();
   // the per-page module (add / settings / recaps) auto-ran its own

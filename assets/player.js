@@ -276,38 +276,6 @@
   });
   window.addEventListener('pagehide', function () { postListen(true); });
 
-  // remote control (phone -> projector -> this demo) — same protocol
-  // as the index player (assets/index-player.js), but track pages only
-  // need play / pause / toggle: one track, no queue. origin-checked,
-  // allow-list only, and every accepted command gets a best-effort
-  // {type:'demo-state', demo:'tunes-track', ...} reply to the sender.
-  // note: audio.play() needs a user gesture somewhere on the projector
-  // page first (browser autoplay rules).
-  window.addEventListener('message', function (ev) {
-    if (ev.origin !== 'https://casuconsulto.click'
-      && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(ev.origin || '')) return;
-    var msg = ev.data || {};
-    if (msg.type !== 'demo-command') return;
-    var ok = true;
-    if (msg.cmd === 'play') audio.play().catch(function () {});
-    else if (msg.cmd === 'pause') audio.pause();
-    else if (msg.cmd === 'toggle') toggle();
-    else if (msg.cmd === 'status') { /* no action, just the reply */ }
-    else ok = false;
-    var src = ev.source;
-    var origin = ev.origin;
-    setTimeout(function () {
-      if (!src || !src.postMessage) return;
-      try {
-        src.postMessage({
-          type: 'demo-state', demo: 'tunes-track', ok: ok, cmd: msg.cmd,
-          state: audio.paused ? 'paused' : 'playing',
-          track: trackId ? { id: trackId } : null,
-        }, origin);
-      } catch (e) { /* gone */ }
-    }, 200);
-  });
-
   // ?autoplay=1 — best effort continuous play; browsers may block it
   // without a gesture, in which case the direct mp3 link is right there.
   if (window.location.search.indexOf('autoplay=1') > -1) {
