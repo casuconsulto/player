@@ -189,22 +189,15 @@ print(f"add ui: synced from {TUNES_ADD_UI_DIR}")
 
 
 # ---- combined index ----------------------------------------------------
-# seed counts are derived from the loaded data, never literals: the
-# build used to assert 626 / 606 / 71 / 1232 and broke (correctly but
-# confusingly) whenever the seed changed. the counts below are the
-# lengths of the inputs themselves; the asserts that stay are the
-# structural ones (no duplicate ids, every public clip has an mp3).
 music = json.load(open(MUSIC_DATA))
-SC_SEED_N = len(music)
-assert SC_SEED_N > 0, "no soundcloud seed tracks"
+assert len(music) == 626, len(music)
 
 suno_raw = json.load(open(SUNO_DATA))["songs"]
 suno_pub = [s for s in suno_raw if s.get("visibility") == "public"]
-SUNO_PUB_N = len(suno_pub)
-assert SUNO_PUB_N > 0, "no public suno tracks"
+assert len(suno_pub) == 606, len(suno_pub)
 
 suno_files = load_suno_files()
-assert len(suno_files) == SUNO_PUB_N, len(suno_files)
+assert len(suno_files) == 606, len(suno_files)
 
 added = load_added()
 print(f"added: {len(added)} tracks from {ADD_SERVICE_URL} "
@@ -256,10 +249,7 @@ for s in suno_pub:
         "lyrics": suno_lyrics.get(clip),
         "synced_lyrics": None,
     })
-# v45 count, derived two ways — the loop above and the group split
-# below must agree; that is the check now, not a literal.
-V45_N = v45_n
-print(f"seed: {SC_SEED_N} soundcloud + {SUNO_PUB_N} public suno ({V45_N} v45 originals)")
+assert v45_n == 71, v45_n
 
 # added tracks (from /add): youtube gets its own section, suno gets its
 # own "suno — added" section; soundcloud downloads join the soundcloud
@@ -292,7 +282,7 @@ for e in added:
         "lyrics": (e.get("lyrics") or "").strip() or None,
         "synced_lyrics": (e.get("synced_lyrics") or "").strip() or None,
     })
-assert len(tracks) == SC_SEED_N + SUNO_PUB_N + len(added), len(tracks)
+assert len(tracks) == 1232 + len(added), len(tracks)
 
 # counts (dynamic now — the added tracks move the totals).
 SC_N = len([t for t in tracks if t["source"] == "soundcloud"])
@@ -312,7 +302,6 @@ su_v45 = sorted(sorted([t for t in tracks if t.get("suno_group") == "v45-origina
 su_pub = sorted(sorted([t for t in tracks if t.get("suno_group") == "published"],
                        key=lambda t: t["title"].lower()),
                 key=lambda t: t.get("created_at") or "", reverse=True)
-assert V45_N == len(su_v45), (V45_N, len(su_v45))
 yt = sorted([t for t in tracks if t["source"] == "youtube"],
             key=lambda t: t.get("created_at") or "", reverse=True)
 su_added = sorted([t for t in tracks if t["source"] == "suno" and t.get("added")],
@@ -437,33 +426,25 @@ ul.tracks li a.t:hover{color:#00ff66}
 .jp-play:hover{background:#00e5d0}
 .jp-time{color:#9aa79f;white-space:nowrap}
 .jp-seek{width:100%;max-width:640px;accent-color:#00ff66;height:36px;margin:8px 0 0;cursor:pointer}
-#jp-copy{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:44px}
-#jp-copy:hover{border-color:#00ff66;color:#00ff66}
 .meta{color:#9aa79f}
 .meta b{color:#d8ffe9}
 .tag{display:inline-block;border:1px solid #ff00c8;color:#ff00c8;padding:1px 8px;font-size:12px;margin-right:8px}
 .tag.cyan{border-color:#00e5d0;color:#00e5d0}
-#nowbar{position:fixed;left:0;right:0;bottom:0;background:#0a0a0a;border-top:1px solid #00e5d0;border-radius:14px 14px 0 0;box-shadow:0 -8px 28px rgba(0,0,0,.65);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:12px;align-items:center;z-index:60}
-#nowbar .np-art{flex:none;width:56px;height:56px;border-radius:10px;overflow:hidden}
-#nowbar .np-art img{width:100%;height:100%;object-fit:cover;display:block}
-#nowbar .np-art .np-art-ph{width:100%;height:100%;display:block}
-#nowbar .np-art .np-art-ph[hidden]{display:none}
-#nowbar .np-info{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:2px}
-#nowbar .np-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d8ffe9;font-size:17px}
-#nowbar .np-sub{display:flex;gap:8px;align-items:center;min-width:0;color:#9aa79f;font-size:14px}
-#nowbar .np-artist{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-#nowbar .np-qpos{flex:none;background:#262626;color:#d8ffe9;border-radius:6px;padding:2px 8px;font-size:13px;white-space:nowrap}
-#nowbar button{background:transparent;color:#d8ffe9;border:0;cursor:pointer;min-width:48px;min-height:48px;padding:6px;display:flex;align-items:center;justify-content:center}
-#nowbar button:hover{color:#00ff66}
-#nowbar button .ic{width:28px;height:28px;display:block}
-#nowbar #nb-play .ic{width:36px;height:36px}
-#nowbar #nb-play .ic[hidden]{display:none}
+#nowbar{position:fixed;left:0;right:0;bottom:0;background:#0a0a0a;border-top:1px solid #00e5d0;border-radius:14px 14px 0 0;box-shadow:0 -8px 28px rgba(0,0,0,.65);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:16px;align-items:center;z-index:60}
+#nowbar .np-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d8ffe9}
+#nowbar button{background:#00ff66;color:#050505;border:0;padding:6px 14px;font:inherit;font-weight:700;cursor:pointer;min-height:48px;border-radius:8px}
+#nowbar button:hover{background:#00e5d0}
+#nowbar a{color:#00e5d0}
 select,input[type=number]{background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;padding:8px 10px;font:inherit}
 table.stats{border-collapse:collapse;margin:16px 0;max-width:640px;width:100%}
 table.stats td,table.stats th{border-bottom:1px solid #222;padding:6px 8px;text-align:left}
 table.stats td.n,table.stats th.n{text-align:right;color:#00e5d0}
 .empty{border:1px dashed #333;padding:24px;margin:24px 0;color:#9aa79f;max-width:640px}
 [hidden]{display:none!important}
+#nowbar{flex-wrap:wrap;row-gap:8px}
+#nowbar .jp-seek{flex:1 1 100%;max-width:none;margin:0}
+#nowbar .jp-time{color:#9aa79f;white-space:nowrap}
+#nowbar .np-title a{color:#d8ffe9}
 ul.tracks li.playing a.t{color:#00ff66}
 ul.tracks li.playing a.t::before{content:"▶ ";color:#00ff66}
 .add-btn{background:none;border:1px solid #222;color:#00e5d0;font:inherit;cursor:pointer;padding:0 10px;margin-left:8px;min-height:36px;border-radius:8px}
@@ -562,34 +543,23 @@ ul.tracks li.pg-hidden{display:none}
    info + art in the middle (scrolls), controls anchored to the bottom
    and always visible. the queue is NOT listed here: it lives in the
    slide-up sheet, opened from the queue button in the bottom bar. */
-#fs{position:fixed;inset:0;background:#050505;z-index:80;display:flex;flex-direction:column;overscroll-behavior:contain}
+#fs{position:fixed;inset:0;background:#050505;z-index:80;display:flex;flex-direction:column}
 #fs .fs-top{padding:calc(16px + env(safe-area-inset-top)) 16px 0;max-width:640px;width:100%;margin:0 auto}
-#fs .fs-mid{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:0 16px;max-width:640px;width:100%;margin:0 auto}
+#fs .fs-mid{flex:1;overflow-y:auto;padding:0 16px;max-width:640px;width:100%;margin:0 auto}
 #fs .fs-bottom{flex:none;border-top:1px solid #00e5d0;background:#0a0a0a;padding:12px 16px calc(12px + env(safe-area-inset-bottom));max-width:640px;width:100%;margin:0 auto}
-html.fs-open,html.fs-open body{overflow:hidden}
 #fs-close{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 16px;min-height:44px}
 .fs-art{border:1px solid #00ff66;margin:20px 0;padding:32px 16px;text-align:center;overflow:hidden}
 .fs-art img{display:block;max-width:100%;max-height:38vh;margin:0 auto}
 .fs-art span{display:block;font-size:clamp(28px,7vw,44px);color:#00ff66;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;animation:flick 9s infinite}
 #fs h2{border:0;margin:8px 0 4px;font-size:clamp(20px,5vw,28px)}
-.fs-controls{display:flex;gap:4px;align-items:center;justify-content:space-between;margin:12px 0}
-.fs-controls button{background:transparent;color:#00e5d0;border:0;cursor:pointer;min-width:52px;min-height:52px;padding:6px;display:flex;align-items:center;justify-content:center}
-.fs-controls button:hover{color:#00ff66}
-.fs-controls button.on{color:#050505;background:#00e5d0}
-.fs-controls .ic{width:28px;height:28px;display:block}
-#fs-play{min-width:72px;min-height:72px;background:#00ff66;color:#050505}
-#fs-play:hover{background:#00e5d0;color:#050505}
-#fs-play .ic{width:38px;height:38px}
-#fs-play .ic[hidden]{display:none}
-#fs-repeat{position:relative}
-#fs-repeat .rep-one{position:absolute;top:2px;right:8px;font-size:12px;line-height:1;font-weight:700}
+.fs-controls{display:flex;gap:10px;align-items:center;margin:12px 0;flex-wrap:wrap}
+.fs-controls button{background:#00ff66;color:#050505;border:0;font:inherit;font-weight:700;cursor:pointer;min-height:64px;padding:0 16px;font-size:17px}
+.fs-controls button:hover{background:#00e5d0}
+.fs-controls button.small{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;min-height:48px;font-size:14px}
+.fs-controls button.small.on{color:#050505;background:#00e5d0}
 .fs-seek{height:44px}
-#fs-share,#fs-copy{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:10px 16px;min-height:48px}
-#fs-share:hover,#fs-copy:hover{border-color:#00ff66;color:#00ff66}
-#fs .fs-top{display:flex;justify-content:space-between;align-items:center}
-#fs-queue-btn{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;cursor:pointer;min-width:48px;min-height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;padding:0}
-#fs-queue-btn:hover{border-color:#00ff66;color:#00ff66}
-#fs-queue-btn .ic{width:24px;height:24px;display:block}
+#fs-share,#fs-queue-btn{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:10px 16px;min-height:48px}
+#fs-share:hover,#fs-queue-btn:hover{border-color:#00ff66;color:#00ff66}
 #fs .fs-bottom .jp-time{margin:0 0 4px}
 /* queue sheet: a bottom sheet, hidden unless engaged. slides up from
    the bottom, sits above the full-screen player so it can open from
@@ -605,6 +575,7 @@ html.fs-open,html.fs-open body{overflow:hidden}
 #qs-open-player{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
 #qs-open-player:hover{border-color:#00ff66;color:#00ff66}
 #qs-list{flex:1;overflow-y:auto;max-width:640px;width:100%;margin:0 auto;padding:0 16px 16px}
+#nowbar button#nb-queue{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0}
 /* queue rows: the same table as the track lists */
 ul.queue{list-style:none;margin:0;padding:0}
 ul.queue li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid #111;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
@@ -653,16 +624,6 @@ ul.queue li.played a.t{color:#9aa79f}
 #add-queue-list .st.done{border-color:#00ff66;color:#00ff66}
 #add-queue-list .st.downloading{border-color:#ffb000;color:#ffb000}
 #add-queue-list .st.tagging{border-color:#00e5d0;color:#00e5d0}
-#add-queue-list .st.cancelling{border-color:#ffb000;color:#ffb000}
-#add-queue-list button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
-#add-queue-list button:disabled{color:#555;border-color:#333;cursor:default}
-ul.tracks li button.r-del{background:#0a0a0a;color:#ff00c8;border:1px solid #ff00c8;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
-ul.tracks li button.r-del:disabled{color:#555;border-color:#333;cursor:default}
-#add-clear-done{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
-#add-clear-done:disabled{color:#555;border-color:#333;cursor:default}
-#add-history-list{list-style:none;margin:0;padding:0;max-width:640px}
-#add-history-list li{padding:8px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-#add-history-list .st{font-size:12px;padding:1px 8px;border:1px solid #00ff66;color:#00ff66;white-space:nowrap}
 #add-pass{border:1px dashed #ff00c8;padding:16px;margin:16px 0;max-width:640px}
 #add-pass input{background:#0a0a0a;color:#d8ffe9;border:1px solid #ff00c8;padding:10px 12px;font:inherit;margin-right:8px}
 #add-pass button{background:#ff00c8;color:#050505;border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
@@ -798,10 +759,6 @@ for a in artist_names:
 # soundcloud section on the index: seeded accounts + /add uploaders.
 sc_artists = sorted({t["artist"] for t in tracks if t["source"] == "soundcloud"})
 
-# youtube section on the index: /add uploaders, grouped by artist like
-# the soundcloud section — the flat list hid the artists.
-yt_artists = sorted({t["artist"] for t in tracks if t["source"] == "youtube"})
-
 # albums: keyed by (artist, album). no album tag -> "Unknown Album",
 # like any other media player — the track still sits under its artist.
 UNKNOWN_ALBUM = "Unknown Album"
@@ -880,41 +837,42 @@ def settings_markup():
 # per-page scripts (add / settings / recaps) load here too, once, and
 # re-init through their window.__spa* hooks after a content swap.
 # the queue is a bottom sheet (#qsheet), hidden by default and revealed
-# only when engaged — tap the nav queue item, or the queue button in
-# the full-screen player. tapping the mini player opens the
-# full-screen player instead; the queue lives there only. it is never
-# on screen uninvited: no inline queue list in the full-screen player,
-# no queue section on browsing pages. a separate page would stop
-# playback and lose the in-memory queue, so the sheet is an overlay
-# like the player.
+# only when engaged — tap the now-bar / its chevron, the nav queue item,
+# or the queue button in the full-screen player. it is never on screen
+# uninvited: no inline queue list in the full-screen player, no queue
+# section on browsing pages. a separate page would stop playback and
+# lose the in-memory queue, so the sheet is an overlay like the player.
 def player_chrome():
     return f"""<div id="nowbar" hidden>
-<span class="np-art" id="nb-art"><img id="nb-art-img" alt="" hidden><svg class="np-art-ph" id="nb-art-ph" viewBox="0 0 64 64" aria-hidden="true"><rect x="1.5" y="1.5" width="61" height="61" rx="12" fill="#222" stroke="#3a3a3a"/><circle cx="27" cy="31" r="14" fill="#5a5a5a"/><circle cx="27" cy="31" r="5" fill="#222"/><rect x="43" y="16" width="3" height="24" fill="#9a9a9a"/><path d="M46 16l9 4-9 4z" fill="#9a9a9a"/><ellipse cx="40" cy="42" rx="5.5" ry="4.5" fill="#9a9a9a"/></svg></span>
-<span class="np-info" id="nb-info"><span class="np-title" id="nb-title">nothing playing</span><span class="np-sub"><span class="np-artist" id="nb-artist"></span><span class="np-qpos" id="nb-qpos" hidden></span></span></span>
-<button id="nb-prev" type="button" aria-label="previous"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="5" width="2.5" height="14"/></svg></button>
-<button id="nb-play" type="button" aria-label="play"><svg class="ic ic-play" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="7 4 20 12 7 20 7 4"/></svg><svg class="ic ic-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" hidden><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg></button>
-<button id="nb-next" type="button" aria-label="next"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="5 20 15 12 5 4 5 20"/><rect x="16.5" y="5" width="2.5" height="14"/></svg></button>
+<button id="nb-prev" type="button" aria-label="previous">&larr;</button>
+<button id="nb-play" type="button">play</button>
+<button id="nb-next" type="button" aria-label="next">&rarr;</button>
+<span class="np-title" id="nb-title">nothing playing</span>
+<span class="jp-time"><span id="nb-elapsed">0:00</span> / <span id="nb-total">0:00</span></span>
+<input id="nb-seek" class="jp-seek" type="range" min="0" max="0" step="1" value="0" aria-label="seek" />
+<button id="nb-queue" type="button" aria-label="show queue">&uarr;</button>
 </div>
 <audio id="player" preload="metadata"></audio>
 <div id="fs" hidden role="dialog" aria-label="now playing">
-<div class="fs-top"><button id="fs-close" type="button">&larr; back</button><button id="fs-queue-btn" type="button" aria-label="show queue"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="6" x2="20" y2="6"/><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="12" x2="20" y2="12"/><circle cx="5" cy="18" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="18" x2="20" y2="18"/></svg></button></div>
+<div class="fs-top"><button id="fs-close" type="button">&larr; back</button></div>
 <div class="fs-mid">
 <div class="fs-art" aria-hidden="true"><img id="fs-art-img" alt="" hidden /><span id="fs-art-title">la.playa</span></div>
 <h2 id="fs-title">nothing playing</h2>
 <p class="sub" id="fs-artist"></p>
-<p><button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">copy link</button></p>
+<p><button id="fs-share" type="button">share to tacitus &middot; remix on suno</button></p>
 <section id="fs-lyrics" hidden><h2>lyrics</h2><pre id="fs-lyrics-text"></pre></section>
 </div>
 <div class="fs-bottom">
 <p class="jp-time"><span id="fs-elapsed">0:00</span> / <span id="fs-total">0:00</span></p>
 <input id="fs-seek" class="jp-seek fs-seek" type="range" min="0" max="0" step="1" value="0" aria-label="seek" />
 <div class="fs-controls">
-<button id="fs-shuffle" type="button" aria-label="shuffle off"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
-<button id="fs-prev" type="button" aria-label="previous"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="5" width="2.5" height="14"/></svg></button>
-<button id="fs-play" type="button" aria-label="play"><svg class="ic ic-play" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="7 4 20 12 7 20 7 4"/></svg><svg class="ic ic-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" hidden><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg></button>
-<button id="fs-next" type="button" aria-label="next"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="5 20 15 12 5 4 5 20"/><rect x="16.5" y="5" width="2.5" height="14"/></svg></button>
-<button id="fs-repeat" type="button" aria-label="repeat off"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg><span class="rep-one" hidden>1</span></button>
+<button id="fs-shuffle" class="small" type="button">shuffle off</button>
+<button id="fs-prev" type="button" aria-label="previous">&larr;</button>
+<button id="fs-play" type="button">play</button>
+<button id="fs-next" type="button" aria-label="next">&rarr;</button>
+<button id="fs-repeat" class="small" type="button">repeat off</button>
 </div>
+<p><button id="fs-queue-btn" type="button">queue &uarr;</button></p>
 </div>
 </div>
 <div id="qs-backdrop" hidden></div>
@@ -977,19 +935,14 @@ if su_added:
         f'<ul class="tracks">\n{su_added_items}\n</ul>\n</details>'
     )
 
-# youtube downloads from /add: their own group, grouped by artist like
-# the soundcloud section — tap an artist row to visit their page.
-# the suno-added section stays a flat list: it has no artists in the
-# library right now, and the grouping only earns its keep with several.
+# youtube downloads from /add: their own group, newest first, artist in
+# the row (the group is mixed artists, unlike the suno groups).
 if yt:
-    yt_rows = "\n".join(
-        f'<li data-title="{esc(a.lower())}"><a href="/artist/{artist_slug[a]}/">{esc(a)} <span class="count">({plural(len(artist_tracks[a]))})</span></a></li>'
-        for a in yt_artists
-    )
+    yt_items = "\n".join(track_li(t, t["artist"], show_artist=True) for t in yt)
     sections.append(
         f'<details class="group" data-group="youtube" id="youtube">\n'
         f'<summary class="ghead">youtube <span class="count">({plural(len(yt))})</span></summary>\n'
-        f'<div id="yt-artists">\n<ul class="artist-rows">\n{yt_rows}\n</ul>\n</div>\n</details>'
+        f'<ul class="tracks">\n{yt_items}\n</ul>\n</details>'
     )
 
 
@@ -1301,7 +1254,7 @@ for t in tracks:
 <div class="jp-row"><button id="jp-play" type="button">play</button><span class="jp-time"><span id="jp-elapsed">0:00</span> / <span id="jp-total">{dur(t['duration_ms'])}</span></span></div>
 <input id="jp-seek" type="range" min="0" max="{t['duration_ms'] // 1000}" step="1" value="0" aria-label="seek" />
 </div>
-<p class="meta"><button id="jp-copy" type="button">copy link</button> &middot; <a href="{esc(t['audio_url'])}">download / open the mp3 directly</a></p>
+<p class="meta"><a href="{esc(t['audio_url'])}">download / open the mp3 directly</a></p>
 {lyrics_html}
 <div id="nowbar">
 <button id="pp" type="button">play</button>
@@ -1315,52 +1268,6 @@ for t in tracks:
 """
     with open(os.path.join(d, "index.html"), "w") as f:
         f.write(page)
-
-# ---- shareable per-song pages ---------------------------------------
-# /listen/<id>/ is the link you send someone: the id is the track id
-# (sc:<id> / suno:<clip-uuid> / yt:<video-id>), the page opens the
-# full-screen player for just that track and nothing else — the queue
-# is just that track (assets/index-player.js reads window.__listenId
-# on load). unknown ids get no page, so the host 404s instead of
-# serving a broken player. no-js fallback: the track info plus a
-# native <audio controls> element; the track row also feeds the js
-# registry, so the shell works the same as on any other page. the
-# og image is the track cover when it has one, so a shared link
-# unfurls with the song's art.
-for t in tracks:
-    d = os.path.join(SRC, "listen", t["id"])
-    os.makedirs(d, exist_ok=True)
-    src_tag = {"soundcloud": "soundcloud", "youtube": "youtube"}.get(t["source"]) or (
-        f"suno / {t['suno_group']}" if t.get("suno_group") else ("suno / added" if t.get("added") else "suno"))
-    cover_img = f'<p><img class="album-cover" src="{esc(t["cover_url"])}" alt="" /></p>' if t.get("cover_url") else ""
-    desc = f"{t['title']} — {t['artist']}. {dur(t['duration_ms'])}. {src_tag}."
-    page = head(
-        f"{t['title']} — {t['artist']} | la.playa",
-        desc,
-        f"{SITE}/listen/{t['id']}/",
-        t.get("cover_url") or OG,
-    ) + f"""<body>
-{site_header()}
-{filter_input()}
-<main id="spa-content">
-<p><a href="/">&larr; library</a></p>
-<h1>{esc(t['title'])}</h1>
-<p class="sub">{esc(t['artist'])} &middot; {dur(t['duration_ms'])} &middot; {esc(src_tag)}</p>
-{cover_img}
-<ul class="tracks">
-{track_li(t, "", show_artist=True)}
-</ul>
-<p><audio controls preload="metadata" src="{esc(t['audio_url'])}"></audio></p>
-<p class="meta"><a href="/">back to the library</a></p>
-</main>
-<script>window.__listenId = {json.dumps(t["id"])};</script>
-{player_chrome()}
-</body>
-</html>
-"""
-    with open(os.path.join(d, "index.html"), "w") as f:
-        f.write(page)
-print(f"listen: {len(tracks)} share pages")
 
 # ---- prune stale generated pages --------------------------------------
 # a deleted library entry leaves its generated page behind: build.py
@@ -1392,7 +1299,6 @@ def prune_generated(subdir, live_slugs):
 
 pruned = []
 pruned += prune_generated("track", {t["slug"] for t in tracks})
-pruned += prune_generated("listen", {t["id"] for t in tracks})
 pruned += prune_generated("artist", set(artist_slug.values()))
 pruned += prune_generated("album", set(album_slug.values()))
 if pruned:

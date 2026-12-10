@@ -2,10 +2,7 @@
 // the <audio> element is the streaming engine (progressive playback,
 // seeking works, fine on ios safari); js owns the controls and the
 // tracking. there are no native controls on the page — the direct mp3
-// link under the player is the fallback. the copy link button copies
-// the /listen/<id> share url for this track (same target as the
-// long-press copy action on track rows); the button label flips to
-// "copied" for two seconds as the confirmation.
+// link under the player is the fallback.
 // a play counts once 30 seconds of actual listening have accumulated
 // (or the whole track, for tracks under 30 seconds) — seeking past 30
 // seconds does not count; only seconds really played do. logged once per
@@ -141,37 +138,42 @@
   }
   if (bigPlay) bigPlay.addEventListener('click', toggle);
   if (pp) pp.addEventListener('click', toggle);
-  // visible copy link: the /listen/<id> share url for this track.
-  var copyBtn = document.getElementById('jp-copy');
-  if (copyBtn) copyBtn.addEventListener('click', function () {
-    if (!trackId) return;
-    var url = window.location.origin + '/listen/' + trackId + '/';
-    var reset = function (label) {
-      setTimeout(function () { copyBtn.textContent = 'copy link'; }, 2000);
-      copyBtn.textContent = label;
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(url).then(
-        function () { reset('copied'); },
-        function () { reset('copy failed'); }
-      );
-    } else {
-      // old browsers: select-all + execCommand fallback.
-      var ta = document.createElement('textarea');
-      ta.value = url;
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        if (document.execCommand('copy')) reset('copied');
-        else reset('copy failed');
-      } catch (e) { reset('copy failed'); }
-      document.body.removeChild(ta);
-    }
-  });
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) postListen(true);
   });
   window.addEventListener('pagehide', function () { postListen(true); });
+
+  // remote control (phone -> projector -> this demo) — same protocol
+  // as the index player (assets/index-player.js), but track pages only
+  // need play / pause / toggle: one track, no queue. origin-checked,
+  // allow-list only, and every accepted command gets a best-effort
+  // {type:'demo-state', demo:'tunes-track', ...} reply to the sender.
+  // note: audio.play() needs a user gesture somewhere on the projector
+  // page first (browser autoplay rules).
+  window.addEventListener('message', function (ev) {
+    if (ev.origin !== 'https://casuconsulto.click'
+      && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(ev.origin || '')) return;
+    var msg = ev.data || {};
+    if (msg.type !== 'demo-command') return;
+    var ok = true;
+    if (msg.cmd === 'play') audio.play().catch(function () {});
+    else if (msg.cmd === 'pause') audio.pause();
+    else if (msg.cmd === 'toggle') toggle();
+    else if (msg.cmd === 'status') { /* no action, just the reply */ }
+    else ok = false;
+    var src = ev.source;
+    var origin = ev.origin;
+    setTimeout(function () {
+      if (!src || !src.postMessage) return;
+      try {
+        src.postMessage({
+          type: 'demo-state', demo: 'tunes-track', ok: ok, cmd: msg.cmd,
+          state: audio.paused ? 'paused' : 'playing',
+          track: trackId ? { id: trackId } : null,
+        }, origin);
+      } catch (e) { /* gone */ }
+    }, 200);
+  });
 
   // ?autoplay=1 — best effort continuous play; browsers may block it
   // without a gesture, in which case the direct mp3 link is right there.
