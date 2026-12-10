@@ -18,6 +18,11 @@ web media player for oz's own music. every play tracked, year-end recaps.
   add to queue &amp; play (append to the end, jump to it, play now),
   replace queue &amp; play (queue = just that song); plus a toggle to open
   the full-screen player whenever a song starts.
+- desktop layout: at >=1024px the player uses the screen instead of a
+  narrow phone column — library rows flow into 2 columns (3 at
+  >=1440px), the full-screen player puts art and info side by side
+  with bigger art, and the queue becomes a right side panel instead of
+  a bottom sheet. below 1024px the mobile layout is exactly as-is.
 - full-screen player: an overlay, not a page — big title and glitch art
   panel, big seek bar, prev/play/next plus shuffle and repeat, the queue
   listed below (tap to jump), share button. opens by tapping the
@@ -77,7 +82,10 @@ python3 build.py
 ```
 
 regenerates `data.json`, `index.html`, `recaps/index.html`, all
-`track/<slug>/` pages, all `artist/<slug>/` pages and `artists/index.html`
+`track/<slug>/` pages, all `listen/<id>/` share pages (semantic id
+plus an 8-character short id per track, `/listen/<short>/` — the
+36-char uuid form that shipped Dec 10 00:08 redirects to it),
+all `artist/<slug>/` pages and `artists/index.html`
 from the two source indexes, plus the suno db match (see above).
 api/player/_meta.js and api/player/_ids.js are generated too — do not
 hand-edit them.
@@ -99,11 +107,12 @@ hand-edit them.
 ## deploy
 
 real vercel cli from a clean temp dir (index.html + data.json + assets/ +
-api/ + track/ + recaps/ + artist/ + artists/ + settings/ + files/ +
+api/ + track/ + listen/ + recaps/ + artist/ + artists/ + settings/ + files/ +
 manifest.json + apple-touch-icon.png + add/ + albums/ + album/ +
-playlists/ + .vercel/),
+playlists/ + playlist/ + now/ + vercel.json + .vercel/),
 always with --archive=tgz (the plain multi-file upload hit vercel's
-free-tier api-upload-free rate limit in Dec 2026):
+free-tier api-upload-free rate limit in Dec 2026). vercel.json holds the
+/playlist/<id>/ and /now/<sid>/ rewrites — without it the share urls 404.
 
 ```
 ~/workspace/vercel-cli/node_modules/.bin/vercel deploy --prod --yes --scope ozmos --archive=tgz
@@ -114,6 +123,10 @@ free-tier api-upload-free rate limit in Dec 2026):
 - POST /api/player/play { track_id, listened_seconds } — log a play
 - POST /api/player/listen { track_id, listened_seconds } — log a listen-time delta
 - GET /api/player/stats?year=2026|all — totals, top tracks/artists, by day
+- POST /api/player/auth { passcode } — log a device in as oz (returns a 30-day token)
+- POST /api/player/now { track_id, is_playing, position, duration, started_at, cover_url, listen_url } — now-playing heartbeat
+- GET /api/player/now — oz's now-playing (track incl. cover_url + listen_url, is_playing, started_at, position, duration, last_seen, stale)
+- GET /api/player/now?session=<sid> — one fingerprint session's now-playing, same shape
 - GET /api/player/playlists — list playlists (id, name, track count)
 - POST /api/player/playlists { name } — create a playlist
 - GET /api/player/playlist?id= — full playlist (track ids in order)
@@ -122,7 +135,17 @@ free-tier api-upload-free rate limit in Dec 2026):
 
 kv keys (shared hardchats-kv store, `player:` prefix): `player:plays`
 (play + listen events, newest first), `player:playlist_ids` (playlist
-ids, newest first), `player:playlist:<id>` (json playlist).
+ids, newest first), `player:playlist:<id>` (json playlist),
+`player:sessions:<token>` (oz login token, ex 30 days), `player:now:oz`
+(oz's now-playing state), `player:now:<sid>` (one fingerprint
+session's now-playing state). identity: every browser sends a
+fingerprint `sid` (localstorage player:session) with every
+play/listen/heartbeat event; a device logged in as oz also sends its
+token (`oztoken`, localstorage player:ozToken). personal = oz-token
+events + legacy no-identity events, excluding via:'share'; the visitor
+segment (via:'share' + fingerprint-only events) is under `shared` in
+/stats. env: PLAYER_OZ_PASSCODE_HASH (sha256 of the /add passcode) is
+needed for /api/player/auth — set at deploy time, never in the repo.
 
 ## known gaps
 

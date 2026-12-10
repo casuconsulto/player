@@ -14,10 +14,55 @@
 //   delta of seconds played since the last send; they add minutes, not plays.
 //   player:playlist_ids — list of playlist ids, newest first.
 //   player:playlist:<id> — json { id, name, created_at, updated_at, tracks: [track_id] }.
+//   player:sessions:<token> — json { created_at, expires_at } for an oz
+//     login token (see api/player/auth.js), ex 30 days.
+//   player:now:oz — json now-playing state for oz (oz-token heartbeats
+//     only — a fingerprint heartbeat must never overwrite it).
+//   player:now:<sid> — json now-playing state for one fingerprint
+//     session. now-playing values are { track_id, title, artist,
+//     source, is_playing, started_at, position, duration, last_seen }.
+// identity (Dec 9, 2026): every browser carries a fingerprint `sid`
+// (random uuid, minted client-side, localstorage player:session) and
+// sends it with every play/listen/heartbeat event; a device logged in
+// as oz also sends its token (`oztoken`, localstorage player:ozToken).
+// an event is oz-personal when it carries a valid oz token, or when it
+// has no identity fields at all (legacy pre-identity events — all oz,
+// from before sharing/identity existed). an event with a fingerprint
+// sid and no valid oz token is a visitor event; via:'share' also marks
+// a visitor session. the token itself is never stored on an event —
+// only the boolean `oz: true` marker, for auditability.
 
 const MAX_BODY_BYTES = 256 * 1024;
 const PLAYS_KEY = 'player:plays';
 const PLAYS_READ_CAP = 20000;
+const SESSIONS_PREFIX = 'player:sessions:';
+const NOW_OZ_KEY = 'player:now:oz';
+const NOW_PREFIX = 'player:now:';
+const OZ_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
+const NOW_STALE_MS = 90 * 1000; // no heartbeat for ~90s: not playing
+
+function isSid(value) {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 128;
+}
+
+async function validateOzToken(token) {
+  if (typeof token !== 'string' || token.length < 16 || token.length > 128) return false;
+  if (!/^[0-9a-f]+$/.test(token)) return false;
+  let raw;
+  try {
+    raw = await kv('GET', SESSIONS_PREFIX + token);
+  } catch (e) {
+    return false;
+  }
+  if (!raw) return false;
+  try {
+    const sess = JSON.parse(raw);
+    if (!sess || typeof sess.expires_at !== 'string') return false;
+    return Date.parse(sess.expires_at) > Date.now();
+  } catch (e) {
+    return false;
+  }
+}
 
 function kvConfig() {
   const url = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/$/, '');
@@ -78,6 +123,9 @@ async function readJson(req, maxBytes = MAX_BODY_BYTES) {
 
 module.exports = {
   MAX_BODY_BYTES, PLAYS_KEY, PLAYS_READ_CAP,
+  SESSIONS_PREFIX, NOW_OZ_KEY, NOW_PREFIX,
+  OZ_TOKEN_TTL_SECONDS, NOW_STALE_MS,
+  isSid, validateOzToken,
   kv, kvPipeline, kvConfigured,
   sendJson, sendError, readJson,
 };

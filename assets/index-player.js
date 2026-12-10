@@ -7,9 +7,10 @@
 // READS them from localstorage. there is no up-next section on browsing
 // pages and no queue list in the full-screen player: the queue lives
 // in a bottom sheet (#qsheet) that is hidden unless engaged — tap the
-// now-bar / its chevron, the nav queue item, or the queue button in
-// the full-screen player. the sheet shows the FULL queue — played
-// tracks stay visible above the current one, clickable to jump back.
+// nav queue item, or the queue button in the full-screen player. the
+// sheet shows the FULL queue — played tracks stay visible above the
+// current one, clickable to jump back. tapping the mini player opens
+// the full-screen player; there is no queue button on the mini player.
 // the <audio> element is the streaming engine (progressive playback,
 // seeking works, fine on ios safari); js owns the controls and the
 // tracking. tapping a track row plays it here instead of opening its
@@ -48,13 +49,44 @@
 // double-counted. multi-select is cleared on navigation (a selection
 // belongs to the page it was made on). the filter input lives in the
 // shell and is cleared + hidden on navigation, so a filter typed on
-// one page never carries to the next. /add, /settings/ and /recaps/
-// re-init through their window.__spa* hooks (see afterSwap); /add's
-// polling is torn down on leaving, so it never leaks.
+// one page never carries to the next. /add, /settings/, /recaps/ and
+// /now/ re-init through their window.__spa* hooks (see afterSwap);
+// /add's polling is torn down on leaving, so it never leaks.
+// identity: every browser carries a fingerprint sid (localstorage
+// player:session) sent with every play/listen/heartbeat event; a
+// device logged in as oz (passcode in /settings/) also sends its
+// oz token. the server splits personal from visitor on that basis
+// (see api/player/stats.js). the now-playing heartbeat
+// (postNowPlaying, every 30s while playing + on play/pause/track
+// change/pagehide) reports the current track, cover and share url to
+// /api/player/now, stored per identity — an oz-token beat writes
+// player:now:oz, anything else writes that fingerprint's own key, so
+// a visitor can never overwrite oz's now-playing state.
 (function () {
   var audio = document.getElementById('player');
   if (!audio) return;
   var SITE_ORIGIN = window.location.origin;
+
+  // ---- /add service: delete downloaded tracks -------------------------
+  // the service url is baked into the shell by build.py
+  // (window.__addService, in player_chrome). auth is the /add passcode
+  // session cookie — the same session the /add page itself uses, and
+  // the same probe it uses: GET /api/queue with credentials; 200 means
+  // this browser holds a live session, anything else means it doesn't.
+  // one probe at load, no retry loop. the delete entry is offered only
+  // when authed, and only for downloaded tracks (data-added) — seed
+  // tracks are never in the service library, so the service would 404
+  // them anyway. when the session dies mid-visit (401 on delete) the
+  // flag flips off, so the entry stops being offered.
+  var ADD_SERVICE = (window.__addService || '').replace(/\/+$/, '');
+  var addAuthed = false;
+  function checkAddAuth() {
+    if (!ADD_SERVICE) return;
+    fetch(ADD_SERVICE + '/api/queue', { credentials: 'include' })
+      .then(function (r) { addAuthed = !!r.ok; })
+      .catch(function () { addAuthed = false; });
+  }
+  checkAddAuth();
 
   // ---- settings (localstorage, per device — a ui preference, not data) --
   // read-only here: the controls live on /settings/ (assets/settings.js).
@@ -107,12 +139,26 @@
       source: src,
       sunoClip: clip,
       onSuno: src === 'suno' || !!clip,
+      // downloaded via /add (data-added, baked by build.py from the
+      // build-time "added" flag): the only tracks the service library
+      // holds, so the only ones deletable from the library ui.
+      added: a.getAttribute('data-added') === '1',
+      // opaque short id (data-short, 8-char base62 of the semantic
+      // id): the compact /listen/<short>/ link. the client never
+      // derives it — build.py bakes it into the row.
+      shortId: a.getAttribute('data-short') || '',
       link: a,
     };
     if (!t.id || !t.audioUrl) return;
     var existing = tracks[t.id];
     if (existing) {
-      existing.link = a;
+      // a re-render re-points the entry at the new row — but only when
+      // the new anchor is actually in the page. the full-registry
+      // preload (ensureFullRegistry) registers every track on detached
+      // anchors; letting those steal the link would drop the real rows
+      // from visibleIds() (it requires link.isConnected) and break
+      // queue building on any page that already had rows.
+      if (a.isConnected) existing.link = a;
       existing.title = t.title;
       existing.artist = t.artist;
       existing.album = t.album;
@@ -123,6 +169,8 @@
       existing.source = t.source;
       existing.sunoClip = t.sunoClip;
       existing.onSuno = t.onSuno;
+      existing.added = t.added;
+      existing.shortId = t.shortId;
       addPlusButton(a, t.id);
       return;
     }
@@ -142,10 +190,10 @@
   var nbPrev = document.getElementById('nb-prev');
   var nbNext = document.getElementById('nb-next');
   var nbTitle = document.getElementById('nb-title');
-  var nbSeek = document.getElementById('nb-seek');
-  var nbElapsed = document.getElementById('nb-elapsed');
-  var nbTotal = document.getElementById('nb-total');
-  var nbQueue = document.getElementById('nb-queue');
+  var nbArtist = document.getElementById('nb-artist');
+  var nbQpos = document.getElementById('nb-qpos');
+  var nbArtImg = document.getElementById('nb-art-img');
+  var nbArtPh = document.getElementById('nb-art-ph');
   var plSec = document.getElementById('playlists');
   var plList = document.getElementById('playlist-list');
   var plEmpty = document.getElementById('pl-empty');
@@ -173,6 +221,7 @@
   var fsShuffle = document.getElementById('fs-shuffle');
   var fsRepeat = document.getElementById('fs-repeat');
   var fsShare = document.getElementById('fs-share');
+  var fsCopy = document.getElementById('fs-copy');
   var fsLyrics = document.getElementById('fs-lyrics');
   var fsLyricsText = document.getElementById('fs-lyrics-text');
   var fsQueueBtn = document.getElementById('fs-queue-btn');
@@ -216,7 +265,6 @@
   var reported = 0;    // seconds already sent to the server
   var logged = false;  // play event sent for this load
   var lastTime = null; // currenttime at the last timeupdate while playing
-  var scrubbing = false;
   var fsScrubbing = false;
   var shuffleOn = false;
   var baseQueue = null; // queue order before shuffle, restored on toggle-off
@@ -232,10 +280,61 @@
     s = Math.max(0, Math.floor(s || 0));
     return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
   }
+  // play/pause is icons in both places now — the now-bar and the
+  // full-screen player — so one shared swap keeps the two in sync;
+  // there is no second state to drift. shuffle/repeat live only in
+  // the full-screen player: the bar is a compact strip and prev /
+  // play / next is all it carries.
+  // <svg> elements have no `hidden` IDL attribute: assigning `.hidden`
+  // only sets a JS expando and never touches the content attribute, so
+  // the CSS `[hidden]{display:none!important}` never matches. the play/
+  // pause glyphs (and the mini-player art placeholder) are SVGs, so set
+  // or remove the attribute instead. HTML elements keep using `.hidden`.
+  function setSvgHidden(el, val) {
+    if (val) el.setAttribute('hidden', '');
+    else el.removeAttribute('hidden');
+  }
+  function updatePlayIcons() {
+    var playing = !audio.paused;
+    var icPlay, icPause;
+    if (nbPlay) {
+      icPlay = nbPlay.querySelector('.ic-play');
+      icPause = nbPlay.querySelector('.ic-pause');
+      if (icPlay) setSvgHidden(icPlay, playing);
+      if (icPause) setSvgHidden(icPause, !playing);
+      nbPlay.setAttribute('aria-label', playing ? 'pause' : 'play');
+    }
+    if (fsPlay) {
+      icPlay = fsPlay.querySelector('.ic-play');
+      icPause = fsPlay.querySelector('.ic-pause');
+      if (icPlay) setSvgHidden(icPlay, playing);
+      if (icPause) setSvgHidden(icPause, !playing);
+      fsPlay.setAttribute('aria-label', playing ? 'pause' : 'play');
+    }
+  }
   function setButtons(state) {
-    var label = state === 'playing' ? 'pause' : 'play';
-    if (nbPlay) nbPlay.textContent = label;
-    if (fsPlay) fsPlay.textContent = label;
+    updatePlayIcons();
+  }
+  // the mini-player art: the track's cover when it has one, the disc
+  // placeholder otherwise — the same rule as the full-screen art panel.
+  function updateNbArt() {
+    var t = currentId && tracks[currentId];
+    if (!nbArtImg && !nbArtPh) return;
+    if (t && t.cover) {
+      if (nbArtImg) { nbArtImg.src = t.cover; nbArtImg.hidden = false; }
+      if (nbArtPh) setSvgHidden(nbArtPh, true);
+    } else {
+      if (nbArtImg) { nbArtImg.hidden = true; nbArtImg.removeAttribute('src'); }
+      if (nbArtPh) setSvgHidden(nbArtPh, false);
+    }
+  }
+  // queue position chip: current spot / total in the queue (1-based).
+  // hidden when there is no queue to be in.
+  function updateNbQpos() {
+    if (!nbQpos) return;
+    if (queuePos < 0 || !queue || !queue.length) { nbQpos.hidden = true; return; }
+    nbQpos.textContent = (queuePos + 1) + ' / ' + queue.length;
+    nbQpos.hidden = false;
   }
   function toggle() {
     if (!currentId) return;
@@ -250,6 +349,81 @@
     toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2500);
   }
 
+  // ---- shared-session flag -------------------------------------------
+  // entry-based: there is no login on play events, so the url you came
+  // in on is the only honest signal. a session that starts on a direct
+  // link (/listen/, /playlist/, /track/, or ?playing=<id>) is a visitor
+  // session: its play events and listen deltas carry via:'share' and
+  // stay out of oz's personal stats (the server splits them into a
+  // separate `shared` segment). the flag lives in memory for the
+  // session — it survives spa navigation from a share page into the
+  // library — and in sessionStorage as belt-and-braces for a refresh.
+  // a session never flips from shared to personal mid-way; a fresh
+  // load of / in a new tab starts personal.
+  // tradeoff, by design: if oz himself opens his own share link and
+  // listens, that listen lands in the shared bucket, not his personal
+  // stats. listening via the library always counts as personal.
+  var SHARED_KEY = 'player:viaShare';
+  var viaShare = false;
+  try {
+    if (window.sessionStorage.getItem(SHARED_KEY) === '1') viaShare = true;
+  } catch (e) { /* private mode: memory only */ }
+  if (!viaShare) {
+    var entryPath = window.location.pathname || '';
+    var playingParam = '';
+    try { playingParam = new URLSearchParams(window.location.search).get('playing') || ''; } catch (e) { playingParam = ''; }
+    if (/^\/(listen|playlist|track)\//.test(entryPath) || playingParam) viaShare = true;
+    if (viaShare) {
+      try { window.sessionStorage.setItem(SHARED_KEY, '1'); } catch (e) { /* private mode */ }
+    }
+  }
+
+  // ---- identity (fingerprint + oz login) ---------------------------
+  // every browser gets a fingerprint session: a random uuid minted
+  // once client-side, stored in localstorage (player:session), sent
+  // with every play/listen/heartbeat event as `sid`. it identifies a
+  // browser, not a person — no server registration needed for it.
+  // a device logged in as oz (passcode in /settings/, see
+  // assets/settings.js) also carries a token (localstorage
+  // player:ozToken), sent as `oztoken`. the server decides what an
+  // event is: a valid oz token (or no identity fields at all — legacy
+  // pre-identity events, all oz) is personal; a fingerprint sid with
+  // no valid token is a visitor. the token itself is never logged.
+  var SID_KEY = 'player:session';
+  var OZ_TOKEN_KEY = 'player:ozToken';
+  function mintSid() {
+    try {
+      if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+    } catch (e) { /* fall through */ }
+    var hex = '0123456789abcdef';
+    var s = '';
+    for (var i = 0; i < 32; i++) s += hex[Math.floor(Math.random() * 16)];
+    return s.slice(0, 8) + '-' + s.slice(8, 12) + '-' + s.slice(12, 16) + '-' + s.slice(16, 20) + '-' + s.slice(20, 32);
+  }
+  var sessionId = '';
+  try {
+    sessionId = window.localStorage.getItem(SID_KEY) || '';
+    if (!sessionId) {
+      sessionId = mintSid();
+      window.localStorage.setItem(SID_KEY, sessionId);
+    }
+  } catch (e) {
+    // private mode: no persistence — mint a per-load id instead.
+    if (!sessionId) sessionId = mintSid();
+  }
+  function ozToken() {
+    try { return window.localStorage.getItem(OZ_TOKEN_KEY) || ''; }
+    catch (e) { return ''; }
+  }
+  // identity fields for an event payload: always the fingerprint;
+  // the oz token only when this device holds one.
+  function identityFields() {
+    var f = { sid: sessionId };
+    var tok = ozToken();
+    if (tok) f.oztoken = tok;
+    return f;
+  }
+
   // ---- tracking (same semantics as assets/player.js) -----------------
   function playThreshold() {
     var t = currentId && tracks[currentId];
@@ -261,7 +435,12 @@
     var delta = Math.round(listened) - reported;
     if (delta < 1 || !currentId) return;
     reported += delta;
-    var body = JSON.stringify({ track_id: currentId, listened_seconds: delta });
+    var payload = { track_id: currentId, listened_seconds: delta };
+    if (viaShare) payload.via = 'share';
+    var idf = identityFields();
+    payload.sid = idf.sid;
+    if (idf.oztoken) payload.oztoken = idf.oztoken;
+    var body = JSON.stringify(payload);
     if (beacon && navigator.sendBeacon) {
       navigator.sendBeacon('/api/player/listen', new Blob([body], { type: 'application/json' }));
     } else {
@@ -279,10 +458,15 @@
     // play event never double-counts time the server already has.
     var delta = Math.round(listened) - reported;
     reported = Math.round(listened);
+    var payload = { track_id: currentId, listened_seconds: delta };
+    if (viaShare) payload.via = 'share';
+    var idf = identityFields();
+    payload.sid = idf.sid;
+    if (idf.oztoken) payload.oztoken = idf.oztoken;
     fetch('/api/player/play', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ track_id: currentId, listened_seconds: delta }),
+      body: JSON.stringify(payload),
     }).catch(function () {});
   }
   function maybeLogPlay() {
@@ -299,6 +483,62 @@
     lastTime = null;
     maybeLogPlay();
     postListen(false);
+  }
+
+  // ---- now-playing heartbeat -----------------------------------------
+  // what oz is playing right now, for external readers (the /np irc
+  // command): the player reports its state to /api/player/now on
+  // play, on pause, on track change, and every 30s while playing. the
+  // heartbeat carries the same identity as play/listen events — the
+  // fingerprint sid, plus the oz token when this device holds one —
+  // and the server stores the state per identity: an oz-token beat
+  // writes player:now:oz, anything else writes that fingerprint's own
+  // player:now:<sid> key. a fingerprint heartbeat can never overwrite
+  // oz's state, so a visitor browsing the library (or a share link)
+  // can never look like oz. the track's cover art rides along
+  // (cover_url, null when the track has none) and its share url
+  // (/listen/<id>/), so a reader can show the art and link the track.
+  // a final paused beat goes out on pagehide (sendbeacon) so a closed
+  // tab flips to paused at once instead of waiting out the ~90s
+  // staleness window on the read side.
+  var NOW_BEAT_MS = 30000;
+  var nowStartedAt = null; // iso, when the current track started
+  var nowTimer = null;
+  function postNowPlaying(beacon, playingOverride) {
+    if (!currentId) return;
+    var t = tracks[currentId];
+    var playing = (typeof playingOverride === 'boolean') ? playingOverride : !audio.paused;
+    var duration = (audio.duration && isFinite(audio.duration)) ? audio.duration
+      : (t && t.durationMs ? t.durationMs / 1000 : 0);
+    var payload = {
+      track_id: currentId,
+      is_playing: playing,
+      position: Math.round(audio.currentTime * 10) / 10,
+      duration: Math.round(duration * 10) / 10,
+      started_at: nowStartedAt,
+      cover_url: (t && t.cover) ? t.cover : null,
+      listen_url: '/listen/' + currentId + '/',
+    };
+    var idf = identityFields();
+    payload.sid = idf.sid;
+    if (idf.oztoken) payload.oztoken = idf.oztoken;
+    var body = JSON.stringify(payload);
+    if (beacon && navigator.sendBeacon) {
+      navigator.sendBeacon('/api/player/now', new Blob([body], { type: 'application/json' }));
+    } else {
+      fetch('/api/player/now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body,
+      }).catch(function () {});
+    }
+  }
+  function stopNowHeartbeat() {
+    if (nowTimer) { clearInterval(nowTimer); nowTimer = null; }
+  }
+  function startNowHeartbeat() {
+    stopNowHeartbeat();
+    nowTimer = setInterval(function () { postNowPlaying(false); }, NOW_BEAT_MS);
   }
 
   // ---- media session (ios control center / lock screen) --------------
@@ -381,18 +621,21 @@
     var t = tracks[id];
     if (!t) return;
     finishTrack();
+    stopNowHeartbeat();
     currentId = id;
+    nowStartedAt = new Date().toISOString();
     listened = 0; reported = 0; logged = false; lastTime = null;
     audio.src = t.audioUrl;
     audio.load();
-    if (nbTitle) nbTitle.textContent = t.title + ' — ' + t.artist;
-    if (nbTotal) nbTotal.textContent = fmt(t.durationMs / 1000);
-    if (nbSeek) { nbSeek.max = Math.floor(t.durationMs / 1000); nbSeek.value = 0; }
-    if (nbElapsed) nbElapsed.textContent = '0:00';
+    if (nbTitle) nbTitle.textContent = t.title;
+    if (nbArtist) nbArtist.textContent = t.artist;
+    updateNbArt();
+    updateNbQpos();
     if (nowbar) nowbar.hidden = false;
     markPlayingRow();
     updateMediaSession(t);
     renderFS();
+    postNowPlaying(false);
     if (autoplay) audio.play().catch(function () {});
   }
   function playFromList(id) {
@@ -551,6 +794,7 @@
       })(i);
     }
     qsList.scrollTop = top;
+    updateNbQpos();
   }
 
   // ---- queue sheet (bottom sheet, hidden unless engaged) -----------------
@@ -562,6 +806,11 @@
     if (!qsEl) return;
     renderQueueSheet();
     qsEl.hidden = false;
+    // layout-only hook: at desktop widths the queue is a side panel,
+    // and html.qs-open narrows the player + now-playing bar beside it.
+    // below the desktop breakpoint no rule reads this class, so the
+    // mobile layout is untouched.
+    document.documentElement.classList.add('qs-open');
     if (qsBackdrop) qsBackdrop.hidden = false;
     // rAF so the translateY transition runs from the hidden position.
     requestAnimationFrame(function () {
@@ -571,6 +820,7 @@
   function closeSheet() {
     if (!qsEl) return;
     qsEl.classList.remove('open');
+    document.documentElement.classList.remove('qs-open');
     qsEl.hidden = true;
     if (qsBackdrop) qsBackdrop.hidden = true;
   }
@@ -608,14 +858,16 @@
       fsSeek.max = t ? Math.floor(t.durationMs / 1000) : 0;
       if (!fsScrubbing) fsSeek.value = audio.currentTime || 0;
     }
-    if (fsPlay) fsPlay.textContent = audio.paused ? 'play' : 'pause';
+    updatePlayIcons();
     if (fsShuffle) {
-      fsShuffle.textContent = shuffleOn ? 'shuffle on' : 'shuffle off';
+      fsShuffle.setAttribute('aria-label', shuffleOn ? 'shuffle on' : 'shuffle off');
       fsShuffle.classList.toggle('on', shuffleOn);
     }
     if (fsRepeat) {
-      fsRepeat.textContent = 'repeat ' + repeatMode;
+      fsRepeat.setAttribute('aria-label', 'repeat ' + repeatMode);
       fsRepeat.classList.toggle('on', repeatMode !== 'off');
+      var repOne = fsRepeat.querySelector('.rep-one');
+      if (repOne) repOne.hidden = repeatMode !== 'one';
     }
     renderFSLyrics();
     renderQueueSheet();
@@ -626,12 +878,22 @@
   // (data-* attributes) is the wrong place for it. fetched once, lazily,
   // and cached; the panel shows only when the current track has lyrics,
   // and stays hidden while the fetch is in flight or the track has none.
+  // the fetch itself is shared with the full registry (below): one
+  // /data.json fetch per session for the whole shell, not one per
+  // consumer. each consumer handles its own failure.
+  var dataJsonPromise = null;
+  function fetchDataJson() {
+    if (!dataJsonPromise) {
+      dataJsonPromise = fetch('/data.json').then(function (r) { return r.json(); });
+    }
+    return dataJsonPromise;
+  }
   var lyricsById = null; // id -> lyrics string, once /data.json loads
   var lyricsFetching = false;
   function fetchLyrics() {
     if (lyricsById || lyricsFetching) return;
     lyricsFetching = true;
-    fetch('/data.json').then(function (r) { return r.json(); }).then(function (list) {
+    fetchDataJson().then(function (list) {
       lyricsById = {};
       (Array.isArray(list) ? list : []).forEach(function (t) {
         if (t && t.id && t.lyrics) lyricsById[t.id] = t.lyrics;
@@ -653,10 +915,25 @@
   function openFS() {
     if (!fsEl) return;
     fsEl.hidden = false;
+    // lock the page behind the player: a drag on the overlay must not
+    // scroll content that isn't in view. the lyrics/art panel inside
+    // (.fs-mid) keeps its own scrolling; overscroll-behavior stops it
+    // chaining to the body at the top/bottom. released in closeFS.
+    document.documentElement.classList.add('fs-open');
     renderFS();
   }
   function closeFS() {
     if (fsEl) fsEl.hidden = true;
+    document.documentElement.classList.remove('fs-open');
+    // /listen/<id>/ pages are one song, not the library: closing the
+    // player goes back to the library home instead of revealing the
+    // bare listen page. the pathname check (not a flag) stays right
+    // after in-app navigation away from the listen page.
+    if (window.location.pathname.indexOf('/listen/') === 0) window.location.href = '/';
+    // same for /playlist/<id>/ pages: one playlist, not the library.
+    // ('/playlists/' does not match '/playlist/' — the char after
+    // 'playlist' is 's' — so the index is unaffected.)
+    if (window.location.pathname.indexOf('/playlist/') === 0) window.location.href = '/';
   }
 
   // ---- share to tacitus · remix on suno --------------------------------
@@ -693,10 +970,41 @@
   function copyLink(id) {
     var t = tracks[id];
     if (!t) return;
-    var url = SITE_ORIGIN + t.href;
+    // the share target is the /listen/<id> page: one song, full-screen
+    // player, no library browsing needed. never the track page.
+    var url = SITE_ORIGIN + '/listen/' + t.id + '/';
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(url).then(
         function () { showToast('track link copied'); },
+        function () { showToast('copy failed'); }
+      );
+    } else {
+      showToast('copy not available here');
+    }
+  }
+  function copyShortLink(id) {
+    var t = tracks[id];
+    if (!t || !t.shortId) return;
+    // the compact alternative: /listen/<short>/, same page and same
+    // behavior as the semantic link, just opaque. the semantic link
+    // stays the default copy target — this is the opt-in short form.
+    var url = SITE_ORIGIN + '/listen/' + t.shortId + '/';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(
+        function () { showToast('short link copied'); },
+        function () { showToast('copy failed'); }
+      );
+    } else {
+      showToast('copy not available here');
+    }
+  }
+  function copyPlaylistLink(id) {
+    // the share target is the /playlist/<id> page: the playlist,
+    // full-screen player, no library browsing needed.
+    var url = SITE_ORIGIN + '/playlist/' + id + '/';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(
+        function () { showToast('playlist link copied'); },
         function () { showToast('copy failed'); }
       );
     } else {
@@ -716,7 +1024,7 @@
   var fullRegistryPromise = null;
   function ensureFullRegistry() {
     if (fullRegistryPromise) return fullRegistryPromise;
-    fullRegistryPromise = fetch('/data.json').then(function (r) { return r.json(); }).then(function (list) {
+    fullRegistryPromise = fetchDataJson().then(function (list) {
       (Array.isArray(list) ? list : []).forEach(function (t) {
         if (!t || !t.id || !t.audio_url) return;
         var a = document.createElement('a');
@@ -731,6 +1039,8 @@
         else if (t.source === 'suno') a.setAttribute('data-suno-clip', t.id.slice(5));
         if (t.album) a.setAttribute('data-album', t.album);
         if (t.cover_url) a.setAttribute('data-cover', t.cover_url);
+        if (t.added) a.setAttribute('data-added', '1');
+        if (t.short_id) a.setAttribute('data-short', t.short_id);
         var titleEl = document.createElement('span');
         titleEl.className = 't-title';
         titleEl.textContent = t.title || '';
@@ -757,6 +1067,8 @@
     if (t.sunoClip) a.setAttribute('data-suno-clip', t.sunoClip);
     if (t.album) a.setAttribute('data-album', t.album);
     if (t.cover) a.setAttribute('data-cover', t.cover);
+    if (t.added) a.setAttribute('data-added', '1');
+    if (t.shortId) a.setAttribute('data-short', t.shortId);
     var title = document.createElement('span');
     title.className = 't-title';
     title.textContent = t.title;
@@ -787,13 +1099,20 @@
       if (plEmpty) plEmpty.style.display = lists.length ? 'none' : '';
       lists.forEach(function (p) {
         var li = document.createElement('li');
-        var name = document.createElement('span');
+        // the name is a link to the share page, so the row opens
+        // exactly what a recipient sees.
+        var name = document.createElement('a');
         name.className = 'pl-name';
+        name.href = '/playlist/' + p.id + '/';
         name.textContent = p.name + ' (' + p.track_count + ' track' + (p.track_count === 1 ? '' : 's') + ')';
         var playBtn = document.createElement('button');
         playBtn.type = 'button';
         playBtn.textContent = 'play';
         playBtn.addEventListener('click', function () { playPlaylist(p.id); });
+        var copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.textContent = 'copy link';
+        copyBtn.addEventListener('click', function () { copyPlaylistLink(p.id); });
         var delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.textContent = 'delete';
@@ -818,6 +1137,7 @@
         });
         li.appendChild(name);
         li.appendChild(playBtn);
+        li.appendChild(copyBtn);
         li.appendChild(delBtn);
         // the playlist's tracks, behind an expander — loaded once, on
         // first open, from the playlist detail + the full registry.
@@ -867,6 +1187,75 @@
       baseQueue = null;
       shuffleOn = false;
       loadTrack(queue[0], true);
+    });
+  }
+  // ---- shared playlist page ------------------------------------------
+  // /playlist/<id>/ is one static shell (build.py); the playlist itself
+  // lives on the server, so the id comes from the pathname (or null
+  // for the bare /playlist/ url) and the playlist loads by fetch.
+  // unknown ids and deleted playlists show a clean "playlist not
+  // found" state, never a broken player. an empty playlist shows its
+  // name and no player. playback still needs the tap on the big play
+  // button (autoplay needs a gesture); media session is wired by
+  // loadTrack, like any other track.
+  var PL_SHARE_ID_RE = /^pl_[a-z0-9]+$/;
+  function initPlaylistShare(id) {
+    var nameEl = document.getElementById('pl-share-name');
+    var metaEl = document.getElementById('pl-share-meta');
+    var copyBtn = document.getElementById('pl-share-copy');
+    var listEl = document.getElementById('pl-share-list');
+    function notFound() {
+      if (nameEl) nameEl.textContent = 'playlist not found';
+      if (metaEl) metaEl.textContent = 'no playlist with this id — it may have been deleted.';
+      if (copyBtn) copyBtn.hidden = true;
+    }
+    if (!id) {
+      if (nameEl) nameEl.textContent = 'playlists';
+      if (metaEl) metaEl.textContent = 'pick one from the list.';
+      if (copyBtn) copyBtn.hidden = true;
+      return;
+    }
+    if (!PL_SHARE_ID_RE.test(id)) { notFound(); return; }
+    if (copyBtn) copyBtn.addEventListener('click', function () {
+      // the label flips to 'copied', like the copy link button on
+      // track pages (assets/player.js).
+      var reset = function (label) {
+        setTimeout(function () { copyBtn.textContent = 'copy link'; }, 2000);
+        copyBtn.textContent = label;
+      };
+      var url = SITE_ORIGIN + '/playlist/' + id + '/';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(
+          function () { reset('copied'); },
+          function () { reset('copy failed'); }
+        );
+      } else {
+        reset('copy not available');
+      }
+    });
+    // the share page has no track list at load, so the registry is
+    // empty until the full library loads — same as /playlists/.
+    ensureFullRegistry().then(function () {
+      api('/api/player/playlist?id=' + encodeURIComponent(id)).then(function (d) {
+        var pl = (d && d.playlist) || null;
+        if (!pl) { notFound(); return; }
+        if (nameEl) nameEl.textContent = pl.name || 'playlist';
+        document.title = (pl.name || 'playlist') + ' | la.playa';
+        var ids = (pl.tracks || []).filter(function (tid) { return tracks[tid]; });
+        if (metaEl) metaEl.textContent = ids.length + ' track' + (ids.length === 1 ? '' : 's');
+        if (!ids.length) return; // empty playlist: name and no player.
+        if (listEl) {
+          ids.forEach(function (tid) { listEl.appendChild(playlistTrackRow(tracks[tid])); });
+          window.__playerRegisterRows(listEl);
+          wireTrackList(listEl);
+          applyPaging(listEl);
+        }
+        queue = ids.slice();
+        queuePos = 0;
+        baseQueue = null;
+        loadTrack(queue[0], false);
+        openFS();
+      }).catch(function () { notFound(); });
     });
   }
   function createPlaylist(name, done) {
@@ -987,8 +1376,15 @@
         : 'share to tacitus · remix on suno (not on suno yet)',
        function () { closeCtx(); shareTrack(id); }],
       ['copy track link', function () { closeCtx(); copyLink(id); }],
+      ['copy short link', function () { closeCtx(); copyShortLink(id); }],
       ['select', function () { closeCtx(); enterSelect(id); }],
     ];
+    // delete is offered only for downloaded tracks and only while this
+    // browser holds a live /add passcode session — visitors never see
+    // the entry at all, not even a disabled one.
+    if (t.added && addAuthed) {
+      items.push(['delete from library', function () { closeCtx(); deleteLibraryTrack(id); }]);
+    }
     items.forEach(function (it) {
       var b = document.createElement('button');
       b.type = 'button';
@@ -1002,6 +1398,69 @@
     var top = Math.max(8, Math.min(y || 8, window.innerHeight - hgt - 8));
     ctxEl.style.left = left + 'px';
     ctxEl.style.top = top + 'px';
+  }
+
+  // ---- delete a downloaded track --------------------------------------
+  // the same call as /add's delete button (assets/add.js): a native
+  // confirm showing the title — the row under the finger shifts after
+  // a delete, so the title in the dialog is the check against a
+  // mis-tap — then POST /api/delete with the session cookie. the row
+  // comes out of the dom only after the service confirms, and the
+  // group count drops by one. the track is gone from the built library
+  // on the next rebuild; the client never rewrites the index. the
+  // registry entry stays (detached link): visibleIds() already drops
+  // it via isConnected, and a queued or playing reference still
+  // resolves instead of breaking lookups.
+  function bumpGroupCount(li) {
+    var d = li && li.closest('details.group');
+    var c = d && d.querySelector('summary .count');
+    if (!c) return; // flat lists (artist / album / files) show no count
+    var m = c.textContent.match(/(\d+)/);
+    if (!m) return;
+    var n = Math.max(0, parseInt(m[1], 10) - 1);
+    c.textContent = '(' + n + (n === 1 ? ' track)' : ' tracks)');
+  }
+  function deleteLibraryTrack(id) {
+    var t = tracks[id];
+    if (!t || !t.added || !ADD_SERVICE) return;
+    if (!window.confirm('delete "' + (t.title || id) + '" from the library? the mp3 and cover are removed from the disk.')) return;
+    fetch(ADD_SERVICE + '/api/delete', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: id }),
+    }).then(function (r) {
+      return r.json().then(function (d) { return { status: r.status, body: d }; });
+    }).then(function (res) {
+      var d = res.body || {};
+      if (d.error) {
+        // the service error, verbatim. a 401 also means the session is
+        // gone, so the entry stops being offered until a fresh login.
+        if (res.status === 401) addAuthed = false;
+        showToast(d.error);
+        return;
+      }
+      var li = t.link && t.link.closest('li');
+      if (li) {
+        bumpGroupCount(li);
+        if (li.parentNode) li.parentNode.removeChild(li);
+      }
+      if (selected[id]) { delete selected[id]; updateSelbar(); }
+      // drop it from the in-memory queue so next never loads a deleted
+      // file; the playing track itself is left alone if it was this one.
+      var qi = queue.indexOf(id);
+      if (qi > -1) {
+        queue.splice(qi, 1);
+        if (qi <= queuePos) queuePos -= 1;
+        if (baseQueue) {
+          var bi = baseQueue.indexOf(id);
+          if (bi > -1) baseQueue.splice(bi, 1);
+        }
+        updateNbQpos();
+        renderQueueSheet();
+      }
+      showToast('deleted ' + (t.title || id) + '.');
+    }).catch(function () { showToast('could not delete it — try again.'); });
   }
 
   // ---- multi-select --------------------------------------------------------
@@ -1254,6 +1713,7 @@
       sec.dataset.pgWired = '1';
       sec.addEventListener('toggle', function () {
         if (sec.open) applyPaging(sec.querySelector('ul.tracks'));
+        saveViewState();
       });
     });
   }
@@ -1266,11 +1726,188 @@
   }
   pageFlatLists();
 
+  // ---- expandable artist rows (home page) + view state ------------
+  // artist rows on the index (ul.artist-rows) link to the artist page
+  // — and also expand inline: the chevron (added by wireArtistRows,
+  // so no-js clients never see a dead button) shows that artist's
+  // tracks under the row, from the full registry (ensureFullRegistry —
+  // its /data.json fetch is shared with the lyrics preload, so one
+  // fetch per session). the tracks render with
+  // playlistTrackRow, exactly like build-time rows, so tap-to-play,
+  // long-press, the + button and paging all behave the same. the name
+  // itself still goes to the artist page; only the chevron expands.
+  // the expanded list is scoped to the row's section (a soundcloud
+  // row shows that artist's soundcloud tracks, a youtube row their
+  // youtube tracks) — the artist page still shows everything.
+  // view state: which groups are open, which artist rows are
+  // expanded, and the scroll position, per pathname — in memory in
+  // this shell, plus sessionStorage so a refresh keeps it. groups
+  // stay collapsed by default; the restore only reopens what the user
+  // opened, it never opens anything on its own. saved on every toggle
+  // / expand and on leaving the page; restored after every content
+  // swap and on load.
+  var VIEW_KEY = 'player:viewState';
+  var viewState = {};
+  try {
+    var storedView = window.sessionStorage.getItem(VIEW_KEY);
+    if (storedView) viewState = JSON.parse(storedView) || {};
+  } catch (e) { viewState = {}; }
+  var lastSpaPath = window.location.pathname;
+  function artistRowKey(li) {
+    var sec = li.closest ? li.closest('details.group') : null;
+    var group = sec ? (sec.getAttribute('data-group') || '') : '';
+    return group + ':' + (li.getAttribute('data-slug') || '');
+  }
+  function saveViewState(path) {
+    path = path || window.location.pathname;
+    var st = viewState[path] || (viewState[path] = { groups: [], artists: [], scroll: 0 });
+    st.groups = [];
+    document.querySelectorAll('details.group[data-group]').forEach(function (sec) {
+      if (sec.open) st.groups.push(sec.getAttribute('data-group'));
+    });
+    st.artists = [];
+    document.querySelectorAll('ul.artist-rows li.artist-row').forEach(function (li) {
+      var btn = li.querySelector('.artist-expand');
+      if (btn && btn.getAttribute('aria-expanded') === 'true') st.artists.push(artistRowKey(li));
+    });
+    st.scroll = window.scrollY || 0;
+    try { window.sessionStorage.setItem(VIEW_KEY, JSON.stringify(viewState)); } catch (e) { /* private mode */ }
+  }
+  function reorderRegistry() {
+    // keep `order` in document order so queue building (playFromList
+    // -> visibleIds) follows the page, not registration history:
+    // expanded artist tracks register after load and would otherwise
+    // sort after every seed track regardless of where they sit.
+    var seen = {};
+    var next = [];
+    document.querySelectorAll('a.t').forEach(function (a) {
+      var id = a.getAttribute('data-id');
+      if (id && tracks[id] && !seen[id]) { seen[id] = true; next.push(id); }
+    });
+    // registry-only ids (detached preload anchors with no row on this
+    // page) stay at the end in their existing order — visibleIds()
+    // only counts connected rows, so they never enter a queue.
+    order.forEach(function (id) { if (!seen[id]) next.push(id); });
+    order.length = 0;
+    Array.prototype.push.apply(order, next);
+  }
+  function wireArtistRows() {
+    document.querySelectorAll('ul.artist-rows li.artist-row').forEach(function (li) {
+      if (li.dataset.expandWired) return;
+      li.dataset.expandWired = '1';
+      var a = li.querySelector(':scope > a');
+      if (!a) return;
+      var head = document.createElement('div');
+      head.className = 'artist-row-head';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'artist-expand';
+      btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute('aria-label', 'show tracks by ' + (li.getAttribute('data-artist') || 'this artist'));
+      btn.textContent = '▸';
+      btn.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        expandArtistRow(li);
+      });
+      li.insertBefore(head, a);
+      head.appendChild(btn);
+      head.appendChild(a);
+    });
+  }
+  function expandArtistRow(li) {
+    var btn = li.querySelector('.artist-expand');
+    var artist = li.getAttribute('data-artist') || '';
+    var source = li.getAttribute('data-source') || '';
+    var existing = li.querySelector(':scope > ul.artist-tracks');
+    if (existing) {
+      // collapse: drop the rendered tracks (the registry keeps the
+      // metadata; re-expanding re-renders from it).
+      existing.parentNode.removeChild(existing);
+      if (btn) {
+        btn.setAttribute('aria-expanded', 'false');
+        btn.textContent = '▸';
+        btn.setAttribute('aria-label', 'show tracks by ' + artist);
+      }
+      li.classList.remove('artist-open');
+      saveViewState();
+      return Promise.resolve();
+    }
+    var ul = document.createElement('ul');
+    ul.className = 'tracks artist-tracks';
+    var loading = document.createElement('li');
+    loading.innerHTML = '<span class="sub">loading…</span>';
+    ul.appendChild(loading);
+    li.appendChild(ul);
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'true');
+      btn.textContent = '▾';
+      btn.setAttribute('aria-label', 'hide tracks by ' + artist);
+    }
+    li.classList.add('artist-open');
+    saveViewState();
+    return ensureFullRegistry().then(function () {
+      // the row may have been collapsed or left while loading.
+      if (!ul.isConnected) return;
+      ul.innerHTML = '';
+      var ids = order.filter(function (id) {
+        var t = tracks[id];
+        return t && t.artist === artist && t.source === source;
+      });
+      if (!ids.length) {
+        ul.innerHTML = '<li><span class="sub">no tracks here.</span></li>';
+        return;
+      }
+      ids.forEach(function (id) {
+        ul.appendChild(playlistTrackRow(tracks[id]));
+      });
+      window.__playerRegisterRows(ul);
+      wireTrackList(ul);
+      reorderRegistry();
+      applyPaging(ul);
+      markPlayingRow();
+    }).catch(function () {
+      if (!ul.isConnected) return;
+      ul.innerHTML = '<li><span class="sub">couldn’t load these tracks.</span></li>';
+    });
+  }
+  function restoreViewState(scrollTopIfEmpty) {
+    var path = window.location.pathname;
+    var st = viewState[path];
+    if (!st) {
+      if (scrollTopIfEmpty && window.scrollTo) window.scrollTo(0, 0);
+      return;
+    }
+    var noScroll = window.location.hash === '#queue';
+    (st.groups || []).forEach(function (g) {
+      var sec = document.querySelector('details.group[data-group="' + g + '"]');
+      if (sec) sec.open = true;
+    });
+    var userMoved = false;
+    function onUserScroll() { userMoved = true; }
+    window.addEventListener('wheel', onUserScroll, { passive: true });
+    window.addEventListener('touchmove', onUserScroll, { passive: true });
+    // land close right away (the groups are open now, so the heights
+    // are nearly right), then refine once the artist tracks load.
+    if (!noScroll && typeof st.scroll === 'number' && st.scroll > 0 && window.scrollTo) window.scrollTo(0, st.scroll);
+    var jobs = (st.artists || []).map(function (key) {
+      var parts = key.split(':');
+      var sec = document.querySelector('details.group[data-group="' + parts[0] + '"]');
+      var li = sec ? sec.querySelector('li.artist-row[data-slug="' + parts[1] + '"]') : null;
+      if (!li || li.querySelector(':scope > ul.artist-tracks')) return null;
+      return expandArtistRow(li);
+    }).filter(Boolean);
+    var done = jobs.length ? Promise.all(jobs) : Promise.resolve();
+    done.then(function () {
+      window.removeEventListener('wheel', onUserScroll);
+      window.removeEventListener('touchmove', onUserScroll);
+      if (!userMoved && !noScroll && typeof st.scroll === 'number' && st.scroll > 0 && window.scrollTo) window.scrollTo(0, st.scroll);
+    });
+  }
+
   // ---- audio events --------------------------------------------------------
   audio.addEventListener('loadedmetadata', function () {
     if (audio.duration && isFinite(audio.duration)) {
-      if (nbSeek) nbSeek.max = audio.duration;
-      if (nbTotal) nbTotal.textContent = fmt(audio.duration);
       if (fsSeek) fsSeek.max = audio.duration;
       if (fsTotal) fsTotal.textContent = fmt(audio.duration);
     }
@@ -1285,8 +1922,6 @@
       }
       lastTime = audio.currentTime;
     }
-    if (!scrubbing && nbSeek) nbSeek.value = audio.currentTime;
-    if (nbElapsed) nbElapsed.textContent = fmt(audio.currentTime);
     if (!fsScrubbing && fsSeek) fsSeek.value = audio.currentTime;
     if (fsElapsed) fsElapsed.textContent = fmt(audio.currentTime);
     maybeLogPlay();
@@ -1295,12 +1930,16 @@
     lastTime = audio.currentTime;
     setButtons('playing');
     setPlaybackState();
+    startNowHeartbeat();
+    postNowPlaying(false);
   });
   audio.addEventListener('pause', function () {
     lastTime = null;
     setButtons('paused');
     setPlaybackState();
     postListen(false);
+    stopNowHeartbeat();
+    postNowPlaying(false);
   });
   audio.addEventListener('ended', function () {
     finishTrack();
@@ -1316,15 +1955,6 @@
   });
 
   // ---- controls --------------------------------------------------------------
-  if (nbSeek) {
-    nbSeek.addEventListener('input', function () {
-      scrubbing = true;
-      audio.currentTime = parseFloat(nbSeek.value) || 0;
-      lastTime = audio.currentTime;
-      if (nbElapsed) nbElapsed.textContent = fmt(audio.currentTime);
-    });
-    nbSeek.addEventListener('change', function () { scrubbing = false; });
-  }
   if (fsSeek) {
     fsSeek.addEventListener('input', function () {
       fsScrubbing = true;
@@ -1343,6 +1973,7 @@
   if (fsShuffle) fsShuffle.addEventListener('click', toggleShuffle);
   if (fsRepeat) fsRepeat.addEventListener('click', cycleRepeat);
   if (fsShare) fsShare.addEventListener('click', function () { if (currentId) shareTrack(currentId); });
+  if (fsCopy) fsCopy.addEventListener('click', function () { if (currentId) copyLink(currentId); });
   if (fsQueueBtn) fsQueueBtn.addEventListener('click', openSheet);
   if (qsClose) qsClose.addEventListener('click', closeSheet);
   if (qsBackdrop) qsBackdrop.addEventListener('click', closeSheet);
@@ -1370,18 +2001,15 @@
     openSheet();
   });
   if (fsClose) fsClose.addEventListener('click', closeFS);
-  // tapping the now-bar (not a button or the seek bar) slides the queue
-  // sheet up; the chevron button does the same. the full-screen player
-  // opens from the sheet, or on tap when the setting says so.
-  if (nbQueue) nbQueue.addEventListener('click', function (ev) {
-    ev.stopPropagation();
-    if (!currentId) return;
-    openSheet();
-  });
+  // tapping the mini player (the art / title / artist area — anything
+  // that isn't a control button) opens the full-screen player. the
+  // queue lives in the full-screen player only: the q button there
+  // opens the sheet. there is no queue button on the mini player and
+  // no tap-destination setting — full-screen is the destination.
   if (nowbar) nowbar.addEventListener('click', function (ev) {
     if (ev.target.closest('button, input, a')) return;
     if (!currentId) return;
-    openSheet();
+    openFS();
   });
   // ---- page elements that live inside #spa-content -------------------
   // the playlists section, the create button and the filter input are
@@ -1497,22 +2125,31 @@
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) postListen(true);
   });
-  window.addEventListener('pagehide', function () { postListen(true); });
+  window.addEventListener('pagehide', function () {
+    postListen(true);
+    // closing the tab ends playback: one last paused beat, so the
+    // now-playing state flips at once instead of going stale.
+    stopNowHeartbeat();
+    postNowPlaying(true, false);
+  });
 
   // ---- single-page navigation -----------------------------------------
   // the shell (header, filter, now-bar, <audio>, full-screen player,
   // queue sheet) sits outside #spa-content, so it survives a swap:
   // the audio element is never re-created, the queue array and the
   // counters live on in this closure, and playback continues across
-  // the navigation. what resets: the content itself (groups start
-  // collapsed, as on a fresh load), the filter (cleared + hidden),
-  // any multi-select (cleared — a selection belongs to its page),
-  // the /add polling (torn down, re-started on return), and the
-  // scroll position (top, unless the destination is #queue). what
-  // does not reset: the track, the play position, the queue, the
-  // now-bar, the full-screen player, shuffle/repeat, the tap settings.
-  // a refresh still reloads everything (the player resets, as before)
-  // and the refreshed page is the right page, server-rendered.
+  // the navigation. what resets: the filter (cleared + hidden), any
+  // multi-select (cleared — a selection belongs to its page), and the
+  // /add polling (torn down, re-started on return). what does not
+  // reset: the track, the play position, the queue, the now-bar, the
+  // full-screen player, shuffle/repeat, the tap settings — and the
+  // view itself: open groups, expanded artist rows and the scroll
+  // position are remembered per page (in memory + sessionStorage)
+  // and restored on return, so going to an artist page and back
+  // leaves the home page as it was. a page with no saved state
+  // starts collapsed at the top, as on a fresh load. a refresh still
+  // reloads everything (the player resets, as before) and the
+  // refreshed page is the right page, server-rendered.
   // track pages are NOT spa targets: they carry their own player.js
   // and no shell, so their links fall through to a full load — row
   // taps never navigate there anyway (they play inline).
@@ -1521,12 +2158,14 @@
     if (document.getElementById('add')) return 'add';
     if (document.getElementById('settings')) return 'settings';
     if (document.getElementById('stats')) return 'recaps';
+    if (document.getElementById('now-state')) return 'now';
     return null;
   }
   function teardownPageModule() {
     if (activePageModule === 'add' && window.__spaAdd) window.__spaAdd.destroy();
     else if (activePageModule === 'settings' && window.__spaSettings) window.__spaSettings.destroy();
     else if (activePageModule === 'recaps' && window.__spaRecaps) window.__spaRecaps.destroy();
+    else if (activePageModule === 'now' && window.__spaNow) window.__spaNow.destroy();
     activePageModule = null;
   }
   function initPageModule() {
@@ -1535,9 +2174,10 @@
     if (activePageModule === 'add' && window.__spaAdd) window.__spaAdd.init();
     else if (activePageModule === 'settings' && window.__spaSettings) window.__spaSettings.init();
     else if (activePageModule === 'recaps' && window.__spaRecaps) window.__spaRecaps.init();
+    else if (activePageModule === 'now' && window.__spaNow) window.__spaNow.init();
   }
   function isSpaPath(path) {
-    return /^\/(?:files\/|artists\/|albums\/|artist\/[^/]+\/|album\/[^/]+\/|playlists\/|settings\/|recaps\/|add\/)?$/.test(path);
+    return /^\/(?:files\/|artists\/|albums\/|artist\/[^/]+\/|album\/[^/]+\/|playlists\/|settings\/|recaps\/|add\/|now\/|now\/[^/]+\/)?$/.test(path);
   }
   function afterSwap() {
     exitSelect();
@@ -1552,16 +2192,24 @@
     document.querySelectorAll('a.t').forEach(registerRow);
     document.querySelectorAll('ul.tracks').forEach(wireTrackList);
     wireGroups();
+    wireArtistRows();
     pageFlatLists();
     refreshPageEls();
     applyFilter();
     markPlayingRow();
     renderFS();
     initPageModule();
+    lastSpaPath = window.location.pathname;
     if (window.location.hash === '#queue') openSheet();
-    else if (window.scrollTo) window.scrollTo(0, 0);
+    restoreViewState(true);
   }
-  function spaNavigate(url, push) {
+  function spaNavigate(url, push, fromPath) {
+    // remember where we were — groups, expanded artists, scroll —
+    // before the swap replaces the content. fromPath is the page
+    // being left; it defaults to the current url, which is right for
+    // link clicks, but popstate has already moved the url by the time
+    // it calls us, so it passes the departing path explicitly.
+    saveViewState(fromPath || window.location.pathname);
     fetch(url).then(function (r) {
       if (!r.ok) throw new Error('fetch failed: ' + r.status);
       return r.text();
@@ -1604,7 +2252,7 @@
     // back/forward: re-fetch the url the bar now shows. a popstate to
     // a non-spa url (back to a track page, which was a full load)
     // reloads it instead.
-    if (isSpaPath(window.location.pathname)) spaNavigate(window.location.href, false);
+    if (isSpaPath(window.location.pathname)) spaNavigate(window.location.href, false, lastSpaPath);
     else window.location.href = window.location.href;
   });
   window.__spa = { navigate: spaNavigate, isSpaPath: isSpaPath, afterSwap: afterSwap };
@@ -1721,4 +2369,35 @@
   // deep link: /#queue opens the queue sheet on load (the nav queue
   // item on pages without the player lands here).
   if (window.location.hash === '#queue') openSheet();
+  // artist rows get their chevrons, and a load with saved view state
+  // (a refresh after opening groups/artists) reopens what was open.
+  // scrollTopIfEmpty is false here: on a full load the browser owns
+  // scroll restoration, so no saved state means leave it alone.
+  wireArtistRows();
+  restoreViewState(false);
+  // /listen/<id>/ pages: the queue is just that track, and the
+  // full-screen player opens on load — playback itself still needs
+  // the tap on the big play button (autoplay needs a gesture).
+  // media session is wired by loadTrack, like any other track.
+  var listenId = window.__listenId || null;
+  if (listenId && tracks[listenId]) {
+    queue = [listenId];
+    queuePos = 0;
+    baseQueue = null;
+    loadTrack(listenId, false);
+    openFS();
+  }
+  // the listen page body shows both link forms: copy link (semantic,
+  // the default) and copy short link (the 8-char opaque form).
+  var listenCopy = document.getElementById('listen-copy');
+  if (listenCopy && listenId) listenCopy.addEventListener('click', function () { copyLink(listenId); });
+  var listenShortCopy = document.getElementById('listen-short-copy');
+  if (listenShortCopy && listenId) listenShortCopy.addEventListener('click', function () { copyShortLink(listenId); });
+  // /playlist/<id>/ pages: the queue is the playlist's tracks, and the
+  // full-screen player opens on load. the id comes from the pathname;
+  // the playlist loads by fetch (see initPlaylistShare). the bare
+  // /playlist/ url gets the pick-one state instead.
+  var playlistShareMatch = window.location.pathname.match(/^\/playlist\/([^/]+)\/?$/);
+  if (playlistShareMatch) initPlaylistShare(playlistShareMatch[1]);
+  else if (/^\/playlist\/?$/.test(window.location.pathname)) initPlaylistShare(null);
 })();

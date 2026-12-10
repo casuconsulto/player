@@ -1,0 +1,188 @@
+// /api/player/now — what's playing right now, per identity.
+// public, no auth (external services read it without a login).
+//
+// POST — heartbeat from the player. body { track_id, is_playing,
+//   position, duration, started_at, sid?, oztoken? }. the server
+//   validates the track id and stores one json value, overwritten
+//   each heartbeat, under a per-identity key:
+//     a valid oz token  -> player:now:oz
+//     otherwise, a sid  -> player:now:<sid>
+//   a fingerprint heartbeat must never overwrite player:now:oz — the
+//   key is chosen from the validated token, never from the client.
+//   response: 200 { ok, oz } — oz says whether the token validated.
+//   a heartbeat with neither a valid token nor a sid is malformed (400).
+// GET — read the state. no query param -> oz's now-playing
+//   (player:now:oz). ?session=<sid> -> that fingerprint's state.
+//   response shape, both ways:
+//     { ok, track: { track_id, title, artist, source, cover_url,
+//       listen_url, short_url } | null,
+//       is_playing, started_at, position, duration, last_seen, stale }
+//   cover_url is the track's cover art (null when the track has none
+//   — seed suno tracks have no art; the reader decides how to render
+//   that, not this endpoint). listen_url is the track's share url,
+//   /listen/<id>/, so a reader can link the track; short_url is the
+//   compact /listen/<short>/ form next to it (listen_url is unchanged
+//   — the bouncer's :np.link reads it). both are stored with the
+//   state: listen_url is derived server-side from the track id;
+//   short_url from _meta's short_id; cover_url comes from _meta when
+//   the build provides it, else from a client-sent value validated as
+//   an https url.
+//   staleness: no heartbeat for ~90s means not playing — the last
+//   track is kept with is_playing:false and stale:true, so a reader
+//   can tell a pause from a dead tab. nothing ever stored -> track
+//   null, is_playing false, stale false.
+
+const lib = require('./_lib');
+const META = require('./_meta');
+
+function emptyState() {
+  return {
+    ok: true,
+    track: null,
+    is_playing: false,
+    started_at: null,
+    position: 0,
+    duration: 0,
+    last_seen: null,
+    stale: false,
+  };
+}
+
+function clampNum(v, fallback) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 86400) return fallback;
+  return Math.round(n * 10) / 10;
+}
+
+async function handleGet(req, res) {
+  if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
+  const session = req.query.session;
+  let key = lib.NOW_OZ_KEY;
+  if (session !== undefined) {
+    if (!lib.isSid(String(session))) return lib.sendError(res, 400, 'bad session');
+    key = lib.NOW_PREFIX + String(session);
+  }
+  let raw;
+  try {
+    raw = await lib.kv('GET', key);
+  } catch (e) {
+    return lib.sendError(res, e.status || 502, 'kv unavailable');
+  }
+  if (!raw) return lib.sendJson(res, 200, emptyState());
+  let state;
+  try {
+    state = JSON.parse(raw);
+  } catch (e) {
+    return lib.sendJson(res, 200, emptyState());
+  }
+  if (!state || typeof state.track_id !== 'string') return lib.sendJson(res, 200, emptyState());
+  const lastSeen = Date.parse(state.last_seen || '');
+  const stale = !Number.isFinite(lastSeen) || (Date.now() - lastSeen) > lib.NOW_STALE_MS;
+  // short_url is the compact /listen/<short>/ form, next to the
+  // semantic listen_url — additive, listen_url is unchanged (the
+  // bouncer's :np.link reads it). derived from _meta at read time so
+  // an old stored state still resolves; stored states also carry it
+  // (see handlePost).
+  const meta = META[state.track_id] || {};
+  const shortId = meta.short_id || null;
+  return lib.sendJson(res, 200, {
+    ok: true,
+    track: {
+      track_id: state.track_id,
+      title: state.title || state.track_id,
+      artist: state.artist || '',
+      source: state.source || '',
+      cover_url: state.cover_url || null,
+      listen_url: state.listen_url || ('/listen/' + state.track_id + '/'),
+      short_url: state.short_url || (shortId ? ('/listen/' + shortId + '/') : null),
+    },
+    is_playing: stale ? false : !!state.is_playing,
+    started_at: state.started_at || null,
+    position: clampNum(state.position, 0),
+    duration: clampNum(state.duration, 0),
+    last_seen: state.last_seen || null,
+    stale,
+  });
+}
+
+async function handlePost(req, res) {
+  let body;
+  try {
+    body = await lib.readJson(req);
+  } catch (e) {
+    return lib.sendError(res, e.status || 400, 'invalid json');
+  }
+  const trackId = String(body.track_id || '');
+  const meta = META[trackId];
+  if (!meta) return lib.sendError(res, 400, 'unknown track');
+  if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
+  // identity decides the key: a valid oz token writes player:now:oz,
+  // anything else writes that fingerprint's own key. a heartbeat with
+  // neither is malformed.
+  const ozValid = await lib.validateOzToken(body.oztoken);
+  let key = null;
+  if (ozValid) key = lib.NOW_OZ_KEY;
+  else if (lib.isSid(body.sid)) key = lib.NOW_PREFIX + body.sid;
+  if (!key) return lib.sendError(res, 400, 'sid required');
+  // started_at is when this track started in this session (the client
+  // sets it on loadTrack). trust it when it parses and isn't from the
+  // future; otherwise keep the stored value for the same track, or now.
+  const now = new Date();
+  let startedAt = null;
+  if (typeof body.started_at === 'string') {
+    const parsed = Date.parse(body.started_at);
+    if (Number.isFinite(parsed) && parsed <= now.getTime() + 3600000) {
+      startedAt = new Date(parsed).toISOString();
+    }
+  }
+  if (!startedAt) {
+    try {
+      const prevRaw = await lib.kv('GET', key);
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw);
+        if (prev && prev.track_id === trackId && typeof prev.started_at === 'string') {
+          startedAt = prev.started_at;
+        }
+      }
+    } catch (e) { /* fall through to now */ }
+  }
+  if (!startedAt) startedAt = now.toISOString();
+  const state = {
+    track_id: trackId,
+    title: meta.title,
+    artist: meta.artist,
+    source: meta.source,
+    cover_url: null,
+    listen_url: '/listen/' + trackId + '/',
+    short_url: (typeof meta.short_id === 'string' && meta.short_id !== '') ? ('/listen/' + meta.short_id + '/') : null,
+    is_playing: body.is_playing === true,
+    started_at: startedAt,
+    position: clampNum(body.position, 0),
+    duration: clampNum(body.duration, 0),
+    last_seen: now.toISOString(),
+  };
+  // cover art: _meta carries it when the build provides it (added
+  // Dec 9, 2026 for the /np bouncer command — the reader needs the
+  // art with the track). otherwise take a client-sent value, but
+  // only a plain https url — never trust an arbitrary string into
+  // the state an external service renders. null when the track has
+  // no art (seed suno tracks): the reader decides how to render that.
+  if (typeof meta.cover_url === 'string' && meta.cover_url !== '') {
+    state.cover_url = meta.cover_url;
+  } else if (typeof body.cover_url === 'string' && /^https:\/\/[^/ ]+/.test(body.cover_url)) {
+    state.cover_url = body.cover_url;
+  }
+  try {
+    await lib.kv('SET', key, JSON.stringify(state));
+    return lib.sendJson(res, 200, { ok: true, oz: ozValid });
+  } catch (e) {
+    return lib.sendError(res, e.status || 502, 'kv unavailable');
+  }
+}
+
+module.exports = async (req, res) => {
+  if (req.method === 'GET') return handleGet(req, res);
+  if (req.method === 'POST') return handlePost(req, res);
+  res.setHeader('Allow', 'GET, POST');
+  return lib.sendError(res, 405, 'method not allowed');
+};

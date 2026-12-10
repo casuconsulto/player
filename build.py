@@ -4,6 +4,8 @@
 Seed (nothing else):
 - 626 SoundCloud downloads (~/workspace/vercel-apps/music/data.json)
 - 606 published Suno tracks (suno-explorer data.json + uploaded file lists)
+- 193 Yung Innanet tracks (yung-innanet.json, committed seed data —
+  the manifest's track data plus the fetched .lrc texts)
 
 Output: one combined data.json + index + one static page per track + recaps shell.
 Run from anywhere; writes into ~/workspace/vercel-apps/player/.
@@ -18,6 +20,7 @@ Instance-specific hosts are env vars, defaulting to the live values:
 - PLAYER_SITE_URL (default https://tunes.casuconsulto.click) — og urls
   and every track/artist page url
 """
+import hashlib
 import html
 import json
 import os
@@ -28,6 +31,7 @@ import sys
 import unicodedata
 import urllib.parse
 import urllib.request
+import uuid
 from collections import OrderedDict
 
 HOME = os.path.expanduser("~")
@@ -36,6 +40,8 @@ MUSIC_DATA = os.path.join(HOME, "workspace/vercel-apps/music/data.json")
 SUNO_DATA = os.path.join(HOME, "workspace/vercel-apps/suno-explorer/assets/data.json")
 V45_LIST = os.path.join(HOME, "workspace/.suno-upload/v45.txt")
 PUB_LIST = os.path.join(HOME, "workspace/.suno-upload/published.txt")
+YIN_DATA = os.path.join(SRC, "yung-innanet.json")
+YIN_ITEM_URL = "https://archive.org/details/yung-innanet-archive"
 AUDIO_HOST = os.environ.get("PLAYER_AUDIO_HOST", "https://audio.casuconsulto.click")
 SITE = os.environ.get("PLAYER_SITE_URL", "https://tunes.casuconsulto.click")  # custom subdomain, oz's call Dec 7 2026
 ADD_SERVICE_URL = os.environ.get("ADD_SERVICE_URL", "https://add.casuconsulto.click")
@@ -68,6 +74,19 @@ def plural(n):
     return f"{n} track{'s' if n != 1 else ''}"
 
 
+def slugify(s):
+    # NFKD-fold first: a stylised artist name like 𝐀𝐈𝐝𝐚𝐭𝐚 (mathematical
+    # bold) folds to plain ascii "aidata" instead of collapsing to the
+    # "artist" fallback — which would collide the moment a second
+    # all-non-ascii artist arrives and trip the uniqueness assert.
+    # (defined up here because the yung-innanet seed loader below needs
+    # it before the artist/album code further down.)
+    folded = unicodedata.normalize("NFKD", s)
+    ascii_s = "".join(c for c in folded if not unicodedata.combining(c))
+    ascii_s = ascii_s.encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "-", ascii_s.lower()).strip("-") or "artist"
+
+
 def load_suno_files():
     """clip id -> (group, basename) from the uploaded file lists."""
     out = {}
@@ -98,6 +117,57 @@ def load_suno_lyrics():
         if lyrics and lyrics.strip():
             out[clip] = lyrics
     con.close()
+    return out
+
+
+def load_yung_innanet():
+    """yung innanet seed tracks, from the committed yung-innanet.json.
+
+    the file is the manifest's track data plus the fetched .lrc texts
+    (built once by ~/workspace/yung-innanet/fetch-lrc-and-build-json.py),
+    so the build never depends on the manifest path or the live host.
+    ids are yin:<folder-slug>-<nn>-<title-slug>, nn the filename track
+    number — stable, and unique per album folder by construction
+    (folder, nn) has no duplicates in the manifest. slugs yin-...,
+    same shape. audio/cover urls are the audio host + the stored
+    relative paths, quoted per segment. album stays null for the 85
+    SoundCloud non-album tracks, so they group under Unknown Album
+    like everything else without an album tag. lyrics is the plain
+    text derived from the .lrc; synced_lyrics the raw .lrc text.
+    returned sorted by album then track number — that is the group's
+    order on the index, in data.json, and on the artist pages.
+    """
+    with open(YIN_DATA) as f:
+        data = json.load(f)
+    assert data["track_count"] == len(data["tracks"]), "yung-innanet.json count mismatch"
+    out = []
+    for t in data["tracks"]:
+        folder_slug = slugify(t["folder"])
+        title_slug = slugify(t["title"])
+        nn = int(t["nn"])
+        audio_url = AUDIO_HOST + "/" + "/".join(urllib.parse.quote(p) for p in t["audio_rel"].split("/"))
+        cover_url = AUDIO_HOST + "/" + "/".join(urllib.parse.quote(p) for p in t["cover_rel"].split("/"))
+        out.append({
+            "id": f"yin:{folder_slug}-{nn:02d}-{title_slug}",
+            "slug": f"yin-{folder_slug}-{nn:02d}-{title_slug}",
+            "title": t["title"],
+            "artist": t["artist"],
+            "album": (t.get("album") or "").strip() or None,
+            "cover_url": cover_url,
+            "duration_ms": int(round(float(t["duration_seconds"]) * 1000)),
+            "audio_url": audio_url,
+            "source": "yung-innanet",
+            "suno_group": None,
+            "permalink_url": YIN_ITEM_URL,
+            "lyrics": (t.get("lyrics") or "").strip() or None,
+            "synced_lyrics": (t.get("synced_lyrics") or "").strip() or None,
+            "_yin_sort": ((t.get("album") or t["folder"]).lower(), nn),
+        })
+    out.sort(key=lambda t: t["_yin_sort"])
+    for t in out:
+        del t["_yin_sort"]
+    assert len({t["id"] for t in out}) == len(out), "duplicate yung-innanet id"
+    assert len({t["slug"] for t in out}) == len(out), "duplicate yung-innanet slug"
     return out
 
 
@@ -189,15 +259,27 @@ print(f"add ui: synced from {TUNES_ADD_UI_DIR}")
 
 
 # ---- combined index ----------------------------------------------------
+# seed counts are derived from the loaded data, never literals: the
+# build used to assert 626 / 606 / 71 / 1232 and broke (correctly but
+# confusingly) whenever the seed changed. the counts below are the
+# lengths of the inputs themselves; the asserts that stay are the
+# structural ones (no duplicate ids, every public clip has an mp3).
 music = json.load(open(MUSIC_DATA))
-assert len(music) == 626, len(music)
+SC_SEED_N = len(music)
+assert SC_SEED_N > 0, "no soundcloud seed tracks"
 
 suno_raw = json.load(open(SUNO_DATA))["songs"]
 suno_pub = [s for s in suno_raw if s.get("visibility") == "public"]
-assert len(suno_pub) == 606, len(suno_pub)
+SUNO_PUB_N = len(suno_pub)
+assert SUNO_PUB_N > 0, "no public suno tracks"
 
 suno_files = load_suno_files()
-assert len(suno_files) == 606, len(suno_files)
+assert len(suno_files) == SUNO_PUB_N, len(suno_files)
+
+added = load_added()
+print(f"added: {len(added)} tracks from {ADD_SERVICE_URL} "
+      f"({sum(1 for e in added if e['source'] == 'youtube')} youtube, "
+      f"{sum(1 for e in added if e['source'] == 'soundcloud')} soundcloud)")
 
 added = load_added()
 print(f"added: {len(added)} tracks from {ADD_SERVICE_URL} "
@@ -249,7 +331,19 @@ for s in suno_pub:
         "lyrics": suno_lyrics.get(clip),
         "synced_lyrics": None,
     })
-assert v45_n == 71, v45_n
+# v45 count, derived two ways — the loop above and the group split
+# below must agree; that is the check now, not a literal.
+V45_N = v45_n
+yin_seed = load_yung_innanet()
+YIN_N = len(yin_seed)
+assert YIN_N > 0, "no yung innanet seed tracks"
+# no id/slug collision with the existing seeds is possible by
+# construction (yin: / yin- prefixes), but assert it anyway — a stale
+# yung-innanet.json must never silently double a track.
+assert not ({t["id"] for t in yin_seed} & {t["id"] for t in tracks}), "yung-innanet id collides with a seed track"
+assert not ({t["slug"] for t in yin_seed} & {t["slug"] for t in tracks}), "yung-innanet slug collides with a seed track"
+tracks.extend(yin_seed)
+print(f"seed: {SC_SEED_N} soundcloud + {SUNO_PUB_N} public suno ({V45_N} v45 originals) + {YIN_N} yung innanet")
 
 # added tracks (from /add): youtube gets its own section, suno gets its
 # own "suno — added" section; soundcloud downloads join the soundcloud
@@ -282,12 +376,14 @@ for e in added:
         "lyrics": (e.get("lyrics") or "").strip() or None,
         "synced_lyrics": (e.get("synced_lyrics") or "").strip() or None,
     })
-assert len(tracks) == 1232 + len(added), len(tracks)
+assert len(tracks) == SC_SEED_N + SUNO_PUB_N + YIN_N + len(added), len(tracks)
 
 # counts (dynamic now — the added tracks move the totals).
 SC_N = len([t for t in tracks if t["source"] == "soundcloud"])
 SUNO_N = len([t for t in tracks if t["source"] == "suno"])
 YT_N = len([t for t in tracks if t["source"] == "youtube"])
+# YIN_N is set at load time, above (no /add download can be
+# yung-innanet — load_added only accepts youtube/soundcloud/suno).
 TOTAL_N = len(tracks)
 
 # order: soundcloud by account then title, suno newest first (reverse
@@ -302,11 +398,14 @@ su_v45 = sorted(sorted([t for t in tracks if t.get("suno_group") == "v45-origina
 su_pub = sorted(sorted([t for t in tracks if t.get("suno_group") == "published"],
                        key=lambda t: t["title"].lower()),
                 key=lambda t: t.get("created_at") or "", reverse=True)
+assert V45_N == len(su_v45), (V45_N, len(su_v45))
 yt = sorted([t for t in tracks if t["source"] == "youtube"],
             key=lambda t: t.get("created_at") or "", reverse=True)
 su_added = sorted([t for t in tracks if t["source"] == "suno" and t.get("added")],
                   key=lambda t: t.get("created_at") or "", reverse=True)
-tracks = sc + su_v45 + su_pub + su_added + yt
+# yung innanet: the loader's order already (album, then track number).
+yin = [t for t in tracks if t["source"] == "yung-innanet"]
+tracks = sc + su_v45 + su_pub + su_added + yt + yin
 
 # next/prev links follow data.json order
 for i, t in enumerate(tracks):
@@ -371,6 +470,60 @@ print(f"suno match: {len(_sc_match)}/{len(sc_seed)} soundcloud tracks matched a 
       f"({len(_sc_match)} all upload/upload; { _sc_amb} ambiguous skipped) "
       f"— db {SUNO_DB} has {_db_n} songs ({_db_up} uploads), newest {_db_max}")
 
+# ---- short ids: opaque, short, deterministic -----------------------
+# every track gets a short id (8 alphanumeric chars, letters +
+# digits, no hyphens) in addition to its semantic id (sc:/suno:/
+# yt:/yin:). it is derived deterministically from the semantic id,
+# so the same track always gets the same short id across rebuilds —
+# a random id per build would rot every shared short link, and a
+# committed mapping file would be one more thing to keep in sync
+# with the library. scheme: sha-256 of the semantic id, first 6
+# bytes mod 62**8, base62-encoded (0-9A-Za-z), zero-padded to 8
+# chars. (the first attempt shipped Dec 10 00:08 as a 36-char uuid
+# v5 — oz's verdict: "those are not short ids, those are rather
+# long ids". the uuid form lives on as a legacy alias, below.)
+# collision math: 62**8 = 218,340,105,584,896 possible ids. with n
+# tracks the birthday-collision probability is ~n^2 / (2 * 62**8):
+# n = 1,460 -> ~5e-9 (about 1 in 200 million); n = 10,000 -> ~2e-7;
+# n = 100,000 -> ~2e-5. 8 chars holds the library with enormous
+# margin; the build still asserts uniqueness and fails loudly on
+# any collision — never silently ship a duplicate.
+B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def _b62(n, width):
+    s = ""
+    while n:
+        s = B62[n % 62] + s
+        n //= 62
+    return s.rjust(width, "0")
+
+
+def short_id_for(track_id):
+    digest = hashlib.sha256(track_id.encode("utf-8")).digest()
+    return _b62(int.from_bytes(digest[:6], "big") % 62**8, 8)
+
+
+# the 36-char uuid v5 ids that shipped Dec 10 00:08: kept only so
+# /listen/<uuid>/ keeps resolving — the uuid dir now serves a
+# redirect to the short form instead of a player page (see
+# write_uuid_redirect_page, below). computed on the fly, never
+# stored on the track dict or in data.json.
+SHORT_ID_NS = uuid.UUID("b22c032a-21a6-48cd-9257-fe92588a9237")
+
+
+def uuid_alias_for(track_id):
+    return str(uuid.uuid5(SHORT_ID_NS, track_id))
+
+
+for t in tracks:
+    t["short_id"] = short_id_for(t["id"])
+_shorts = [t["short_id"] for t in tracks]
+assert len(set(_shorts)) == len(_shorts), "short id collision"
+assert all(re.fullmatch(r"[0-9A-Za-z]{8}", s) for s in _shorts), "short id not 8 alnum chars"
+assert not (set(_shorts) & {t["id"] for t in tracks}), "short id collides with a semantic id"
+assert not (set(_shorts) & {uuid_alias_for(t["id"]) for t in tracks}), "short id collides with a legacy uuid alias"
+
 with open(os.path.join(SRC, "data.json"), "w") as f:
     json.dump(tracks, f, indent=1)
     f.write("\n")
@@ -378,11 +531,17 @@ with open(os.path.join(SRC, "data.json"), "w") as f:
 ids = sorted(t["id"] for t in tracks)
 os.makedirs(os.path.join(SRC, "api/player"), exist_ok=True)
 with open(os.path.join(SRC, "api/player/_ids.js"), "w") as f:
-    f.write(f"// known track ids (generated from the combined index: {SC_N} soundcloud + {SUNO_N} suno + {YT_N} youtube).\n")
+    f.write(f"// known track ids (generated from the combined index: {SC_N} soundcloud + {SUNO_N} suno + {YT_N} youtube + {YIN_N} yung-innanet).\n")
     f.write("module.exports = new Set(" + json.dumps(ids) + ");\n")
 
-# _meta.js — id -> { title, artist, source } for the play/stats api.
-meta = {t["id"]: {"title": t["title"], "artist": t["artist"], "source": t["source"]} for t in tracks}
+# _meta.js — id -> { title, artist, source, cover_url, short_id } for the
+# play/stats api. cover_url rides along for the now-playing endpoint
+# (the /np bouncer command needs the art with the track); null when the
+# track has no cover (seed suno tracks) — the reader decides how to
+# render that, never the endpoint. short_id rides along so the
+# now-playing endpoint can serve the compact /listen/<short>/ url
+# (short_url) next to the semantic listen_url.
+meta = {t["id"]: {"title": t["title"], "artist": t["artist"], "source": t["source"], "cover_url": t.get("cover_url"), "short_id": t["short_id"]} for t in tracks}
 with open(os.path.join(SRC, "api/player/_meta.js"), "w") as f:
     f.write("// track metadata for the play api (generated from the combined index).\n")
     f.write("module.exports = " + json.dumps(meta) + ";\n")
@@ -426,25 +585,33 @@ ul.tracks li a.t:hover{color:#00ff66}
 .jp-play:hover{background:#00e5d0}
 .jp-time{color:#9aa79f;white-space:nowrap}
 .jp-seek{width:100%;max-width:640px;accent-color:#00ff66;height:36px;margin:8px 0 0;cursor:pointer}
+#jp-copy,#jp-delete,#pl-share-copy{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:44px}
+#jp-copy:hover,#jp-delete:hover,#pl-share-copy:hover{border-color:#00ff66;color:#00ff66}
 .meta{color:#9aa79f}
 .meta b{color:#d8ffe9}
 .tag{display:inline-block;border:1px solid #ff00c8;color:#ff00c8;padding:1px 8px;font-size:12px;margin-right:8px}
 .tag.cyan{border-color:#00e5d0;color:#00e5d0}
-#nowbar{position:fixed;left:0;right:0;bottom:0;background:#0a0a0a;border-top:1px solid #00e5d0;border-radius:14px 14px 0 0;box-shadow:0 -8px 28px rgba(0,0,0,.65);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:16px;align-items:center;z-index:60}
-#nowbar .np-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d8ffe9}
-#nowbar button{background:#00ff66;color:#050505;border:0;padding:6px 14px;font:inherit;font-weight:700;cursor:pointer;min-height:48px;border-radius:8px}
-#nowbar button:hover{background:#00e5d0}
-#nowbar a{color:#00e5d0}
+#nowbar{position:fixed;left:0;right:0;bottom:0;background:#0a0a0a;border-top:1px solid #00e5d0;border-radius:14px 14px 0 0;box-shadow:0 -8px 28px rgba(0,0,0,.65);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:12px;align-items:center;z-index:60}
+#nowbar .np-art{flex:none;width:56px;height:56px;border-radius:10px;overflow:hidden}
+#nowbar .np-art img{width:100%;height:100%;object-fit:cover;display:block}
+#nowbar .np-art .np-art-ph{width:100%;height:100%;display:block}
+#nowbar .np-art .np-art-ph[hidden]{display:none}
+#nowbar .np-info{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:2px}
+#nowbar .np-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d8ffe9;font-size:17px}
+#nowbar .np-sub{display:flex;gap:8px;align-items:center;min-width:0;color:#9aa79f;font-size:14px}
+#nowbar .np-artist{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#nowbar .np-qpos{flex:none;background:#262626;color:#d8ffe9;border-radius:6px;padding:2px 8px;font-size:13px;white-space:nowrap}
+#nowbar button{background:transparent;color:#d8ffe9;border:0;cursor:pointer;min-width:48px;min-height:48px;padding:6px;display:flex;align-items:center;justify-content:center}
+#nowbar button:hover{color:#00ff66}
+#nowbar button .ic{width:28px;height:28px;display:block}
+#nowbar #nb-play .ic{width:36px;height:36px}
+#nowbar #nb-play .ic[hidden]{display:none}
 select,input[type=number]{background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;padding:8px 10px;font:inherit}
 table.stats{border-collapse:collapse;margin:16px 0;max-width:640px;width:100%}
 table.stats td,table.stats th{border-bottom:1px solid #222;padding:6px 8px;text-align:left}
 table.stats td.n,table.stats th.n{text-align:right;color:#00e5d0}
 .empty{border:1px dashed #333;padding:24px;margin:24px 0;color:#9aa79f;max-width:640px}
 [hidden]{display:none!important}
-#nowbar{flex-wrap:wrap;row-gap:8px}
-#nowbar .jp-seek{flex:1 1 100%;max-width:none;margin:0}
-#nowbar .jp-time{color:#9aa79f;white-space:nowrap}
-#nowbar .np-title a{color:#d8ffe9}
 ul.tracks li.playing a.t{color:#00ff66}
 ul.tracks li.playing a.t::before{content:"▶ ";color:#00ff66}
 .add-btn{background:none;border:1px solid #222;color:#00e5d0;font:inherit;cursor:pointer;padding:0 10px;margin-left:8px;min-height:36px;border-radius:8px}
@@ -453,6 +620,7 @@ ul.tracks li.playing a.t::before{content:"▶ ";color:#00ff66}
 #playlists ul{list-style:none;margin:0;padding:0}
 #playlists li{padding:6px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 #playlists .pl-name{flex:1;min-width:0}
+#playlists a.pl-name{color:#d8ffe9}
 #playlists button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
 #playlists button:hover{border-color:#00ff66;color:#00ff66}
 #playlists button.danger{color:#ff00c8;border-color:#ff00c8}
@@ -543,23 +711,34 @@ ul.tracks li.pg-hidden{display:none}
    info + art in the middle (scrolls), controls anchored to the bottom
    and always visible. the queue is NOT listed here: it lives in the
    slide-up sheet, opened from the queue button in the bottom bar. */
-#fs{position:fixed;inset:0;background:#050505;z-index:80;display:flex;flex-direction:column}
+#fs{position:fixed;inset:0;background:#050505;z-index:80;display:flex;flex-direction:column;overscroll-behavior:contain}
 #fs .fs-top{padding:calc(16px + env(safe-area-inset-top)) 16px 0;max-width:640px;width:100%;margin:0 auto}
-#fs .fs-mid{flex:1;overflow-y:auto;padding:0 16px;max-width:640px;width:100%;margin:0 auto}
+#fs .fs-mid{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:0 16px;max-width:640px;width:100%;margin:0 auto}
 #fs .fs-bottom{flex:none;border-top:1px solid #00e5d0;background:#0a0a0a;padding:12px 16px calc(12px + env(safe-area-inset-bottom));max-width:640px;width:100%;margin:0 auto}
+html.fs-open,html.fs-open body{overflow:hidden}
 #fs-close{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 16px;min-height:44px}
 .fs-art{border:1px solid #00ff66;margin:20px 0;padding:32px 16px;text-align:center;overflow:hidden}
 .fs-art img{display:block;max-width:100%;max-height:38vh;margin:0 auto}
 .fs-art span{display:block;font-size:clamp(28px,7vw,44px);color:#00ff66;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;animation:flick 9s infinite}
 #fs h2{border:0;margin:8px 0 4px;font-size:clamp(20px,5vw,28px)}
-.fs-controls{display:flex;gap:10px;align-items:center;margin:12px 0;flex-wrap:wrap}
-.fs-controls button{background:#00ff66;color:#050505;border:0;font:inherit;font-weight:700;cursor:pointer;min-height:64px;padding:0 16px;font-size:17px}
-.fs-controls button:hover{background:#00e5d0}
-.fs-controls button.small{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;min-height:48px;font-size:14px}
-.fs-controls button.small.on{color:#050505;background:#00e5d0}
+.fs-controls{display:flex;gap:4px;align-items:center;justify-content:space-between;margin:12px 0}
+.fs-controls button{background:transparent;color:#00e5d0;border:0;cursor:pointer;min-width:52px;min-height:52px;padding:6px;display:flex;align-items:center;justify-content:center}
+.fs-controls button:hover{color:#00ff66}
+.fs-controls button.on{color:#050505;background:#00e5d0}
+.fs-controls .ic{width:28px;height:28px;display:block}
+#fs-play{min-width:72px;min-height:72px;background:#00ff66;color:#050505}
+#fs-play:hover{background:#00e5d0;color:#050505}
+#fs-play .ic{width:38px;height:38px}
+#fs-play .ic[hidden]{display:none}
+#fs-repeat{position:relative}
+#fs-repeat .rep-one{position:absolute;top:2px;right:8px;font-size:12px;line-height:1;font-weight:700}
 .fs-seek{height:44px}
-#fs-share,#fs-queue-btn{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:10px 16px;min-height:48px}
-#fs-share:hover,#fs-queue-btn:hover{border-color:#00ff66;color:#00ff66}
+#fs-share,#fs-copy{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:10px 16px;min-height:48px}
+#fs-share:hover,#fs-copy:hover{border-color:#00ff66;color:#00ff66}
+#fs .fs-top{display:flex;justify-content:space-between;align-items:center}
+#fs-queue-btn{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;cursor:pointer;min-width:48px;min-height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;padding:0}
+#fs-queue-btn:hover{border-color:#00ff66;color:#00ff66}
+#fs-queue-btn .ic{width:24px;height:24px;display:block}
 #fs .fs-bottom .jp-time{margin:0 0 4px}
 /* queue sheet: a bottom sheet, hidden unless engaged. slides up from
    the bottom, sits above the full-screen player so it can open from
@@ -575,7 +754,6 @@ ul.tracks li.pg-hidden{display:none}
 #qs-open-player{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
 #qs-open-player:hover{border-color:#00ff66;color:#00ff66}
 #qs-list{flex:1;overflow-y:auto;max-width:640px;width:100%;margin:0 auto;padding:0 16px 16px}
-#nowbar button#nb-queue{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0}
 /* queue rows: the same table as the track lists */
 ul.queue{list-style:none;margin:0;padding:0}
 ul.queue li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid #111;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
@@ -593,6 +771,18 @@ ul.queue li.played a.t{color:#9aa79f}
 .album-list li .count{color:#00e5d0;font-size:14px}
 .album-list li .artist{color:#9aa79f;font-size:14px}
 .album-cover{max-width:320px;border:1px solid #00ff66;margin:16px 0;display:block}
+/* now-playing badge: a compact card — cover big, title + artist, a
+   playing/paused dot. measured glitch: one hard teal shadow and one
+   pulsing green dot while playing, nothing else moving. */
+.now-badge{max-width:420px;border:1px solid #00e5d0;background:#0a0a0a;padding:16px;box-shadow:6px 6px 0 rgba(0,229,208,.18);margin:16px 0}
+.now-badge .album-cover{width:100%;max-width:none;margin:0 0 12px}
+.now-badge h2{margin:0 0 4px;font-size:22px;line-height:1.2}
+.now-badge .sub{margin:0 0 8px}
+.now-badge .meta{margin:8px 0 0}
+.now-art-ph{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;border:1px dashed #333;color:#555;font-size:64px;margin:0 0 12px}
+.now-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#555;vertical-align:1px;margin-right:6px}
+.now-dot.now-playing{background:#00ff66;animation:nowpulse 1.6s ease-in-out infinite}
+@keyframes nowpulse{0%,100%{opacity:1}50%{opacity:.3}}
 /* add page: search + download queue + disk */
 #add-disk{border:1px dashed #333;padding:12px 16px;margin:16px 0;max-width:640px}
 #add-disk .bar{height:10px;background:#111;margin:8px 0}
@@ -624,6 +814,16 @@ ul.queue li.played a.t{color:#9aa79f}
 #add-queue-list .st.done{border-color:#00ff66;color:#00ff66}
 #add-queue-list .st.downloading{border-color:#ffb000;color:#ffb000}
 #add-queue-list .st.tagging{border-color:#00e5d0;color:#00e5d0}
+#add-queue-list .st.cancelling{border-color:#ffb000;color:#ffb000}
+#add-queue-list button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
+#add-queue-list button:disabled{color:#555;border-color:#333;cursor:default}
+ul.tracks li button.r-del{background:#0a0a0a;color:#ff00c8;border:1px solid #ff00c8;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
+ul.tracks li button.r-del:disabled{color:#555;border-color:#333;cursor:default}
+#add-clear-done{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
+#add-clear-done:disabled{color:#555;border-color:#333;cursor:default}
+#add-history-list{list-style:none;margin:0;padding:0;max-width:640px}
+#add-history-list li{padding:8px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#add-history-list .st{font-size:12px;padding:1px 8px;border:1px solid #00ff66;color:#00ff66;white-space:nowrap}
 #add-pass{border:1px dashed #ff00c8;padding:16px;margin:16px 0;max-width:640px}
 #add-pass input{background:#0a0a0a;color:#d8ffe9;border:1px solid #ff00c8;padding:10px 12px;font:inherit;margin-right:8px}
 #add-pass button{background:#ff00c8;color:#050505;border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
@@ -646,12 +846,20 @@ body.selecting #toast{bottom:152px}
 .artist-list{list-style:none;margin:0;padding:0}
 .artist-list li{padding:8px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:baseline}
 .artist-list li .count{color:#00e5d0;font-size:14px}
-/* artist rows on the index: the whole row is the link to the artist page */
+/* artist rows on the index: the name is the link to the artist page;
+   the chevron (added by index-player.js) expands the artist's tracks
+   inline under the row, without leaving the page. */
 ul.artist-rows{list-style:none;margin:0;padding:0}
 ul.artist-rows li{padding:0;border-bottom:1px solid #111}
 ul.artist-rows li a{display:flex;gap:10px;align-items:baseline;padding:8px 4px;color:#d8ffe9}
 ul.artist-rows li a:hover{color:#00ff66;text-decoration:none}
 ul.artist-rows li a .count{color:#00e5d0;font-size:14px}
+.artist-row-head{display:flex;gap:2px;align-items:flex-start}
+.artist-row-head a{flex:1;min-width:0}
+.artist-expand{flex:none;width:32px;height:32px;margin-top:1px;background:none;border:1px solid #222;border-radius:8px;color:#00e5d0;font-size:17px;line-height:1;cursor:pointer;padding:0}
+.artist-expand:hover{border-color:#00ff66;color:#00ff66}
+.artist-expand[aria-expanded="true"]{color:#00ff66;border-color:#00e5d0}
+ul.artist-rows li ul.artist-tracks{margin:0 0 4px;padding-left:34px}
 /* lyrics: track pages + the full-screen player panel. plain text,
    pre-wrapped, readable — never a placeholder when there are none. */
 .lyrics{margin:24px 0;max-width:640px}
@@ -660,6 +868,49 @@ ul.artist-rows li a .count{color:#00e5d0;font-size:14px}
 #fs-lyrics{margin:16px 0 24px;border-top:1px solid #222;padding-top:12px}
 #fs-lyrics h2{border:0;margin:0 0 8px;font-size:16px}
 #fs-lyrics pre{white-space:pre-wrap;word-wrap:break-word;margin:0;color:#d8ffe9;font:inherit;font-size:14px;line-height:1.6;max-height:40vh;overflow-y:auto}
+/* desktop layout: at >=1024px the player stops being a narrow phone
+   column and uses the screen. below 1024px NOTHING in this block
+   applies — the mobile layout is exactly as-is. 1024px is the
+   laptop/tablet-landscape boundary: phones and portrait tablets
+   (ipad portrait is 820px) stay mobile; laptops and landscape tablets
+   get the wide layout. a second step at 1440px widens further and
+   adds a third track column. */
+@media (min-width:1024px){
+body{max-width:1200px}
+#filter{max-width:720px}
+/* library: track rows flow into two columns instead of one long strip.
+   nested lists stay single-column: the inline artist expansion sits
+   inside a row and is too narrow to split. */
+ul.tracks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
+ul.artist-rows ul.tracks{display:block}
+ul.artist-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
+.album-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
+/* full-screen player: wider, art and info side by side. the art takes
+   the left column and spans all rows; title, artist, buttons and
+   lyrics stack in the right one. controls stay anchored at the bottom. */
+#fs .fs-top,#fs .fs-mid,#fs .fs-bottom{max-width:1100px}
+#fs .fs-mid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:32px;align-items:start}
+#fs .fs-mid .fs-art{grid-row:1 / span 4;grid-column:1;margin:8px 0}
+.fs-art img{max-height:56vh}
+#fs-lyrics pre{max-height:56vh}
+/* queue: a right side panel instead of a bottom sheet. when it is open
+   the player and the now-playing bar narrow to the space beside it
+   (html.qs-open, set by openSheet/closeSheet) so no control slides
+   under the panel. the panel width expression must match in both
+   places. */
+#qsheet{left:auto;right:0;top:0;bottom:0;width:min(420px,36vw);max-height:none;border-top:0;border-left:1px solid #00ff66;transform:translateX(102%);padding-bottom:0}
+#qsheet.open{transform:translateX(0)}
+#qsheet .qs-head,#qs-list{max-width:none}
+html.qs-open #fs{right:min(420px,36vw)}
+html.qs-open #nowbar{right:min(420px,36vw)}
+}
+@media (min-width:1440px){
+body{max-width:1440px}
+ul.tracks{grid-template-columns:repeat(3,minmax(0,1fr))}
+ul.artist-rows{grid-template-columns:repeat(3,minmax(0,1fr))}
+.album-list{grid-template-columns:repeat(3,minmax(0,1fr))}
+#fs .fs-top,#fs .fs-mid,#fs .fs-bottom{max-width:1280px}
+}
 """
 os.makedirs(os.path.join(SRC, "assets"), exist_ok=True)
 with open(os.path.join(SRC, "assets/style.css"), "w") as f:
@@ -712,6 +963,19 @@ def track_li(t, search_extra, show_artist=False):
     src = t["source"]
     clip = t.get("suno_clip_id") or (t["id"][5:] if t["source"] == "suno" else "")
     suno_attr = f' data-suno-clip="{esc(clip)}"' if clip else ""
+    # data-added marks a downloaded track (from /add): only those live in
+    # the service library, so only those are deletable from the library
+    # ui — seed tracks are never in library.json and the service would
+    # 404 them anyway. the marker is the build-time "added" flag, not
+    # the source: soundcloud/suno downloads share their source with
+    # seed tracks, so source alone cannot tell them apart.
+    added_attr = ' data-added="1"' if t.get("added") else ""
+    # data-short carries the opaque short id (8-char base62 of the
+    # semantic id): the registry needs it to copy the compact
+    # /listen/<short>/ link, and the short id must travel with the
+    # row, not be re-derived client-side (the client has no sha-256
+    # of the semantic id handy, and must never guess the scheme).
+    short_attr = f' data-short="{esc(t["short_id"])}"' if t.get("short_id") else ""
     album_attr = f' data-album="{esc(t.get("album") or "")}"' if t.get("album") else ""
     cover_attr = f' data-cover="{esc(t["cover_url"])}"' if t.get("cover_url") else ""
     on_suno = '<span class="on-suno" title="also on suno">on suno</span>' if t.get("suno_clip_id") else ""
@@ -721,22 +985,11 @@ def track_li(t, search_extra, show_artist=False):
         f'<li data-title="{esc(t["title"].lower())} {esc(search_extra.lower())}">'
         f'<a class="{cls}" href="/track/{t["slug"]}/" data-id="{esc(t["id"])}" '
         f'data-url="{esc(t["audio_url"])}" data-dur="{t["duration_ms"]}" data-artist="{esc(t["artist"])}" '
-        f'data-source="{src}"{suno_attr}{album_attr}{cover_attr}>'
+        f'data-source="{src}"{suno_attr}{added_attr}{short_attr}{album_attr}{cover_attr}>'
         f'<span class="t-title">{esc(t["title"])}</span>{artist}'
         f'<span class="src">{src}</span>{on_suno}'
         f'<span class="dur">[{dur(t["duration_ms"])}]</span></a></li>'
     )
-
-
-def slugify(s):
-    # NFKD-fold first: a stylised artist name like 𝐀𝐈𝐝𝐚𝐭𝐚 (mathematical
-    # bold) folds to plain ascii "aidata" instead of collapsing to the
-    # "artist" fallback — which would collide the moment a second
-    # all-non-ascii artist arrives and trip the uniqueness assert.
-    folded = unicodedata.normalize("NFKD", s)
-    ascii_s = "".join(c for c in folded if not unicodedata.combining(c))
-    ascii_s = ascii_s.encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[^a-z0-9]+", "-", ascii_s.lower()).strip("-") or "artist"
 
 
 # artists: one page per artist — soundcloud accounts, soundcloud /
@@ -758,6 +1011,10 @@ for a in artist_names:
 
 # soundcloud section on the index: seeded accounts + /add uploaders.
 sc_artists = sorted({t["artist"] for t in tracks if t["source"] == "soundcloud"})
+
+# youtube section on the index: /add uploaders, grouped by artist like
+# the soundcloud section — the flat list hid the artists.
+yt_artists = sorted({t["artist"] for t in tracks if t["source"] == "youtube"})
 
 # albums: keyed by (artist, album). no album tag -> "Unknown Album",
 # like any other media player — the track still sits under its artist.
@@ -802,6 +1059,7 @@ def site_header(with_more=False, wordmark_h1=False):
             f'<a href="/">library</a><a href="/files/">files</a><a href="/artists/">artists</a>'
             f'<a href="/albums/">albums</a><a href="/#queue" id="nav-queue">queue</a>'
             f'<a href="/recaps/">recaps</a><a href="/add/">add</a><a href="/playlists/">playlists</a>'
+            f'<a href="/now/">now playing</a>'
             f'</nav><label for="nav-toggle" class="drawer-backdrop" aria-hidden="true"></label>'
             f'{wm}{more}</header>')
 
@@ -822,6 +1080,13 @@ def settings_markup():
 <label><input type="radio" name="tap-action" value="replace" /> replace queue &amp; play</label>
 </div>
 <div class="set-row"><label><input type="checkbox" id="set-open-player" /> open the full-screen player when a song starts</label></div>
+</section>
+<section id="oz-login">
+<h2>this device is oz</h2>
+<p class="sub" id="oz-status">not logged in as oz — plays from this browser count as a visitor, not as yours.</p>
+<p id="oz-login-form"><input id="oz-passcode" type="password" placeholder="passcode" autocomplete="off" aria-label="oz passcode" /> <button id="oz-login-btn" type="button">log in as oz</button> <span class="sub" id="oz-msg"></span></p>
+<p><button id="oz-logout" type="button" hidden>log out</button></p>
+<p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there.</p>
 </section>"""
 
 
@@ -837,42 +1102,41 @@ def settings_markup():
 # per-page scripts (add / settings / recaps) load here too, once, and
 # re-init through their window.__spa* hooks after a content swap.
 # the queue is a bottom sheet (#qsheet), hidden by default and revealed
-# only when engaged — tap the now-bar / its chevron, the nav queue item,
-# or the queue button in the full-screen player. it is never on screen
-# uninvited: no inline queue list in the full-screen player, no queue
-# section on browsing pages. a separate page would stop playback and
-# lose the in-memory queue, so the sheet is an overlay like the player.
+# only when engaged — tap the nav queue item, or the queue button in
+# the full-screen player. tapping the mini player opens the
+# full-screen player instead; the queue lives there only. it is never
+# on screen uninvited: no inline queue list in the full-screen player,
+# no queue section on browsing pages. a separate page would stop
+# playback and lose the in-memory queue, so the sheet is an overlay
+# like the player.
 def player_chrome():
     return f"""<div id="nowbar" hidden>
-<button id="nb-prev" type="button" aria-label="previous">&larr;</button>
-<button id="nb-play" type="button">play</button>
-<button id="nb-next" type="button" aria-label="next">&rarr;</button>
-<span class="np-title" id="nb-title">nothing playing</span>
-<span class="jp-time"><span id="nb-elapsed">0:00</span> / <span id="nb-total">0:00</span></span>
-<input id="nb-seek" class="jp-seek" type="range" min="0" max="0" step="1" value="0" aria-label="seek" />
-<button id="nb-queue" type="button" aria-label="show queue">&uarr;</button>
+<span class="np-art" id="nb-art"><img id="nb-art-img" alt="" hidden><svg class="np-art-ph" id="nb-art-ph" viewBox="0 0 64 64" aria-hidden="true"><rect x="1.5" y="1.5" width="61" height="61" rx="12" fill="#222" stroke="#3a3a3a"/><circle cx="27" cy="31" r="14" fill="#5a5a5a"/><circle cx="27" cy="31" r="5" fill="#222"/><rect x="43" y="16" width="3" height="24" fill="#9a9a9a"/><path d="M46 16l9 4-9 4z" fill="#9a9a9a"/><ellipse cx="40" cy="42" rx="5.5" ry="4.5" fill="#9a9a9a"/></svg></span>
+<span class="np-info" id="nb-info"><span class="np-title" id="nb-title">nothing playing</span><span class="np-sub"><span class="np-artist" id="nb-artist"></span><span class="np-qpos" id="nb-qpos" hidden></span></span></span>
+<button id="nb-prev" type="button" aria-label="previous"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="5" width="2.5" height="14"/></svg></button>
+<button id="nb-play" type="button" aria-label="play"><svg class="ic ic-play" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="7 4 20 12 7 20 7 4"/></svg><svg class="ic ic-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" hidden><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg></button>
+<button id="nb-next" type="button" aria-label="next"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="5 20 15 12 5 4 5 20"/><rect x="16.5" y="5" width="2.5" height="14"/></svg></button>
 </div>
 <audio id="player" preload="metadata"></audio>
 <div id="fs" hidden role="dialog" aria-label="now playing">
-<div class="fs-top"><button id="fs-close" type="button">&larr; back</button></div>
+<div class="fs-top"><button id="fs-close" type="button">&larr; back</button><button id="fs-queue-btn" type="button" aria-label="show queue"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="6" x2="20" y2="6"/><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="12" x2="20" y2="12"/><circle cx="5" cy="18" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="18" x2="20" y2="18"/></svg></button></div>
 <div class="fs-mid">
 <div class="fs-art" aria-hidden="true"><img id="fs-art-img" alt="" hidden /><span id="fs-art-title">la.playa</span></div>
 <h2 id="fs-title">nothing playing</h2>
 <p class="sub" id="fs-artist"></p>
-<p><button id="fs-share" type="button">share to tacitus &middot; remix on suno</button></p>
+<p><button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">copy link</button></p>
 <section id="fs-lyrics" hidden><h2>lyrics</h2><pre id="fs-lyrics-text"></pre></section>
 </div>
 <div class="fs-bottom">
 <p class="jp-time"><span id="fs-elapsed">0:00</span> / <span id="fs-total">0:00</span></p>
 <input id="fs-seek" class="jp-seek fs-seek" type="range" min="0" max="0" step="1" value="0" aria-label="seek" />
 <div class="fs-controls">
-<button id="fs-shuffle" class="small" type="button">shuffle off</button>
-<button id="fs-prev" type="button" aria-label="previous">&larr;</button>
-<button id="fs-play" type="button">play</button>
-<button id="fs-next" type="button" aria-label="next">&rarr;</button>
-<button id="fs-repeat" class="small" type="button">repeat off</button>
+<button id="fs-shuffle" type="button" aria-label="shuffle off"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></button>
+<button id="fs-prev" type="button" aria-label="previous"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="5" width="2.5" height="14"/></svg></button>
+<button id="fs-play" type="button" aria-label="play"><svg class="ic ic-play" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="7 4 20 12 7 20 7 4"/></svg><svg class="ic ic-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" hidden><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg></button>
+<button id="fs-next" type="button" aria-label="next"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="5 20 15 12 5 4 5 20"/><rect x="16.5" y="5" width="2.5" height="14"/></svg></button>
+<button id="fs-repeat" type="button" aria-label="repeat off"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg><span class="rep-one" hidden>1</span></button>
 </div>
-<p><button id="fs-queue-btn" type="button">queue &uarr;</button></p>
 </div>
 </div>
 <div id="qs-backdrop" hidden></div>
@@ -890,21 +1154,23 @@ def player_chrome():
 <button id="sel-playlist" type="button">add to playlist</button>
 <button id="sel-cancel" type="button">cancel</button>
 </div>
+<script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
 <script defer src="/assets/settings.js"></script>
 <script defer src="/assets/recaps.js"></script>
+<script defer src="/assets/now.js"></script>
 """
 
 
-# the index lists the soundcloud artists as link rows: tap an artist
-# and you go to their page — the rows do not expand, do not list songs
-# inline, and have no separate "artist page" link (the row itself is the
-# link). the suno groups stay (a collection split, not artists). the flat
-# list of all tracks lives on /files/ now.
+# the index lists the soundcloud artists as link rows: tap the name
+# and you go to their page; the chevron beside it (wired by
+# assets/index-player.js) expands that artist's tracks inline under
+# the row, without leaving the page. the suno groups stay (a collection
+# split, not artists). the flat list of all tracks lives on /files/ now.
 sections = []
 sc_rows = "\n".join(
-    f'<li data-title="{esc(a.lower())}"><a href="/artist/{artist_slug[a]}/">{esc(a)} <span class="count">({plural(len(artist_tracks[a]))})</span></a></li>'
+    f'<li class="artist-row" data-artist="{esc(a)}" data-source="soundcloud" data-slug="{artist_slug[a]}" data-title="{esc(a.lower())}"><a href="/artist/{artist_slug[a]}/">{esc(a)} <span class="count">({plural(len(artist_tracks[a]))})</span></a></li>'
     for a in sc_artists
 )
 sections.append(
@@ -935,19 +1201,39 @@ if su_added:
         f'<ul class="tracks">\n{su_added_items}\n</ul>\n</details>'
     )
 
-# youtube downloads from /add: their own group, newest first, artist in
-# the row (the group is mixed artists, unlike the suno groups).
+# youtube downloads from /add: their own group, grouped by artist like
+# the soundcloud section — tap an artist row to visit their page.
+# the suno-added section stays a flat list: it has no artists in the
+# library right now, and the grouping only earns its keep with several.
 if yt:
-    yt_items = "\n".join(track_li(t, t["artist"], show_artist=True) for t in yt)
+    yt_rows = "\n".join(
+        f'<li class="artist-row" data-artist="{esc(a)}" data-source="youtube" data-slug="{artist_slug[a]}" data-title="{esc(a.lower())}"><a href="/artist/{artist_slug[a]}/">{esc(a)} <span class="count">({plural(len(artist_tracks[a]))})</span></a></li>'
+        for a in yt_artists
+    )
     sections.append(
         f'<details class="group" data-group="youtube" id="youtube">\n'
         f'<summary class="ghead">youtube <span class="count">({plural(len(yt))})</span></summary>\n'
-        f'<ul class="tracks">\n{yt_items}\n</ul>\n</details>'
+        f'<div id="yt-artists">\n<ul class="artist-rows">\n{yt_rows}\n</ul>\n</div>\n</details>'
+    )
+
+# yung innanet: its own group, flat track list in the loader's order
+# (album, then track number), artist in the row — the group mixes yung
+# innanet and sedoyak, and the albums view is where the per-album
+# browsing lives.
+if yin:
+    yin_items = "\n".join(
+        track_li(t, t["artist"] + " " + (t.get("album") or ""), show_artist=True)
+        for t in yin
+    )
+    sections.append(
+        f'<details class="group" data-group="yung-innanet" id="yung-innanet">\n'
+        f'<summary class="ghead">yung innanet <span class="count">({plural(len(yin))})</span></summary>\n'
+        f'<ul class="tracks">\n{yin_items}\n</ul>\n</details>'
     )
 
 
-index_desc = ("la.playa — oz's music library: soundcloud tracks and published suno tracks, "
-              "with year-end recaps.")
+index_desc = ("la.playa — oz's music library: soundcloud tracks, published suno tracks "
+              "and yung innanet tracks, with year-end recaps.")
 index_html = head("la.playa", index_desc, SITE + "/", OG) + f"""<body>
 {site_header(with_more=True, wordmark_h1=True)}
 {filter_input()}
@@ -1153,6 +1439,39 @@ os.makedirs(os.path.join(SRC, "recaps"), exist_ok=True)
 with open(os.path.join(SRC, "recaps/index.html"), "w") as f:
     f.write(recaps_html)
 
+# ---- now-playing shell -------------------------------------------------
+# /now/ shows what oz is playing right now, live from /api/player/now
+# (the /np irc command reads the same api), as a compact badge: cover
+# art big, title + artist, a playing/paused dot, position/duration and
+# since-when, and a link to the track's share page. /now/<sid>/ shows
+# one fingerprint session's now-playing instead — the shell is one
+# static file, the sid comes from the pathname at runtime
+# (assets/now.js), and vercel.json rewrites /now/<sid>/ to this shell,
+# same shape as /playlist/<id>/. the state is also embedded in the
+# page after each poll for readers that don't call the api: a
+# <script type="application/json" id="now-data"> block (the api
+# response shape) plus data attributes on the badge element. the json
+# api stays the primary machine contract.
+# no-js fallback is a note + the api link: the state is live data.
+# a section page like recaps/ — never prune-touched.
+now_html = head("now playing — la.playa", "what oz is playing right now.", SITE + "/now/", OG) + f"""<body>
+{site_header()}
+{filter_input()}
+<div id="spa-content">
+<h1>now playing<span class="accent">_</span></h1>
+<div id="now-state"><p class="sub">loading&hellip;</p></div>
+<script type="application/json" id="now-data"></script>
+<noscript><p class="sub">now playing is live data — see <a href="/api/player/now">the api</a>.</p></noscript>
+</div>
+{player_chrome()}
+</body>
+</html>
+"""
+os.makedirs(os.path.join(SRC, "now"), exist_ok=True)
+with open(os.path.join(SRC, "now/index.html"), "w") as f:
+    f.write(now_html)
+print("now: page")
+
 # ---- add page (from the tunes-add ui/ source) --------------------------
 # the interface fragment comes from ui/add.html (synced above); this
 # block only substitutes the service url, the recent count, and the
@@ -1219,13 +1538,44 @@ with open(os.path.join(SRC, "playlists/index.html"), "w") as f:
     f.write(playlists_html)
 print("playlists: page")
 
+# ---- shareable playlist page ---------------------------------------
+# /playlist/<id>/ is the link you send someone: the playlist itself
+# lives on the server (KV), so there is ONE static shell, not one page
+# per playlist — the page loads the playlist by id at runtime
+# (assets/index-player.js reads the id from the pathname and fetches
+# /api/player/playlist). a playlist works the moment it is created, no
+# rebuild; a deleted one shows "playlist not found", never a broken
+# player. vercel.json rewrites /playlist/<id>/ to this shell. no-js
+# fallback is an explanation + library link: the tracks themselves need
+# javascript (they live on the server). no prune coverage needed: the
+# shell is one static file, never per-item pages.
+playlist_share_html = head("playlist — la.playa", "a shared playlist on la.playa.", SITE + "/playlist/", OG) + f"""<body>
+{site_header()}
+{filter_input()}
+<main id="spa-content">
+<p><a href="/">&larr; library</a></p>
+<h1 id="pl-share-name">playlist</h1>
+<p class="sub" id="pl-share-meta">loading&hellip;</p>
+<p class="meta"><button id="pl-share-copy" type="button">copy link</button> &middot; <a href="/playlists/">all playlists</a></p>
+<ul class="tracks" id="pl-share-list"></ul>
+<noscript><p class="sub">this playlist lives on the server and needs javascript to play.</p></noscript>
+</main>
+{player_chrome()}
+</body>
+</html>
+"""
+os.makedirs(os.path.join(SRC, "playlist"), exist_ok=True)
+with open(os.path.join(SRC, "playlist/index.html"), "w") as f:
+    f.write(playlist_share_html)
+print("playlist: share shell")
+
 # ---- track pages -------------------------------------------------------
 for t in tracks:
     d = os.path.join(SRC, "track", t["slug"])
     os.makedirs(d, exist_ok=True)
-    src_tag = {"soundcloud": "soundcloud", "youtube": "youtube"}.get(t["source"]) or (
+    src_tag = {"soundcloud": "soundcloud", "youtube": "youtube", "yung-innanet": "yung innanet"}.get(t["source"]) or (
         f"suno / {t['suno_group']}" if t.get("suno_group") else ("suno / added" if t.get("added") else "suno"))
-    pl_label = {"soundcloud": "soundcloud permalink", "suno": "suno page", "youtube": "youtube page"}[t["source"]]
+    pl_label = {"soundcloud": "soundcloud permalink", "suno": "suno page", "youtube": "youtube page", "yung-innanet": "archive.org page"}[t["source"]]
     album_bit = f" &middot; album <b>{esc(t['album'])}</b>" if t.get("album") else ""
     cover_img = f'<p><img class="album-cover" src="{esc(t["cover_url"])}" alt="" /></p>' if t.get("cover_url") else ""
     suno_tag = ""
@@ -1238,6 +1588,11 @@ for t in tracks:
     # player controls so it never blocks playback.
     lyrics_html = (f'<section class="lyrics"><h2>lyrics</h2><pre>{esc(t["lyrics"])}</pre></section>'
                    if t.get("lyrics") else "")
+    # delete button only for downloaded tracks: only those live in the
+    # service library, so only those are deletable (see data-added in
+    # track_li). player.js hides it again unless this browser holds a
+    # live /add passcode session — visitors never see it.
+    del_btn = ' &middot; <button id="jp-delete" type="button">delete</button>' if t.get("added") else ""
     desc = f"{t['title']} — {t['artist']}. {dur(t['duration_ms'])}. {src_tag}."
     page = head(
         f"{t['title']} — {t['artist']} | la.playa",
@@ -1254,7 +1609,7 @@ for t in tracks:
 <div class="jp-row"><button id="jp-play" type="button">play</button><span class="jp-time"><span id="jp-elapsed">0:00</span> / <span id="jp-total">{dur(t['duration_ms'])}</span></span></div>
 <input id="jp-seek" type="range" min="0" max="{t['duration_ms'] // 1000}" step="1" value="0" aria-label="seek" />
 </div>
-<p class="meta"><a href="{esc(t['audio_url'])}">download / open the mp3 directly</a></p>
+<p class="meta"><button id="jp-copy" type="button">copy link</button> &middot; <a href="{esc(t['audio_url'])}">download / open the mp3 directly</a>{del_btn}</p>
 {lyrics_html}
 <div id="nowbar">
 <button id="pp" type="button">play</button>
@@ -1262,12 +1617,124 @@ for t in tracks:
 <span>{prev_link}</span>
 <span>{next_link}</span>
 </div>
+<script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
 <script src="/assets/player.js"></script>
 </body>
 </html>
 """
     with open(os.path.join(d, "index.html"), "w") as f:
         f.write(page)
+
+# ---- shareable per-song pages ---------------------------------------
+# /listen/<id>/ is the link you send someone: the id is the track id
+# (sc:<id> / suno:<clip-uuid> / yt:<video-id>), the page opens the
+# full-screen player for just that track and nothing else — the queue
+# is just that track (assets/index-player.js reads window.__listenId
+# on load). unknown ids get no page, so the host 404s instead of
+# serving a broken player. no-js fallback: the track info plus a
+# native <audio controls> element; the track row also feeds the js
+# registry, so the shell works the same as on any other page. the
+# og image is the track cover when it has one, so a shared link
+# unfurls with the song's art.
+# every track ALSO gets an opaque short page at /listen/<short-id>/ —
+# an 8-char base62 id derived deterministically from the semantic id
+# (short_id_for, above), so the short link never rots across rebuilds.
+# the short page is the same page with its own og url; it still sets
+# window.__listenId to the semantic id, so the client loads the track
+# with no extra code — queue 1/1, no autoplay, media session,
+# back-to-library, and the no-js fallback are all identical by
+# construction. mechanism, chosen over a redirect page for the short
+# form: a redirect would give the no-js reader a hop instead of the
+# track, and over an api resolve: the page is static, so there is
+# nothing to resolve at runtime — the deploy already serves per-track
+# dirs. cost is one extra small page per track (2,920 listen pages
+# total, plus the legacy uuid redirects below). the semantic url stays
+# the default copy target; the short link is the compact alternative
+# (copy short link in the row menu + both buttons on the listen page).
+# the 36-char uuid v5 form that shipped Dec 10 00:08 is NOT a player
+# page anymore: its dir serves a redirect to the short form
+# (write_uuid_redirect_page), so links shared in that window keep
+# working without keeping the long id around as a copy target.
+def write_listen_page(t, dirname, og_url):
+    d = os.path.join(SRC, "listen", dirname)
+    os.makedirs(d, exist_ok=True)
+    src_tag = {"soundcloud": "soundcloud", "youtube": "youtube", "yung-innanet": "yung innanet"}.get(t["source"]) or (
+        f"suno / {t['suno_group']}" if t.get("suno_group") else ("suno / added" if t.get("added") else "suno"))
+    cover_img = f'<p><img class="album-cover" src="{esc(t["cover_url"])}" alt="" /></p>' if t.get("cover_url") else ""
+    desc = f"{t['title']} — {t['artist']}. {dur(t['duration_ms'])}. {src_tag}."
+    page = head(
+        f"{t['title']} — {t['artist']} | la.playa",
+        desc,
+        og_url,
+        t.get("cover_url") or OG,
+    ) + f"""<body>
+{site_header()}
+{filter_input()}
+<main id="spa-content">
+<p><a href="/">&larr; library</a></p>
+<h1>{esc(t['title'])}</h1>
+<p class="sub">{esc(t['artist'])} &middot; {dur(t['duration_ms'])} &middot; {esc(src_tag)}</p>
+{cover_img}
+<ul class="tracks">
+{track_li(t, "", show_artist=True)}
+</ul>
+<p><audio controls preload="metadata" src="{esc(t['audio_url'])}"></audio></p>
+<p class="meta"><button id="listen-copy" type="button">copy link</button> &middot; <button id="listen-short-copy" type="button">copy short link</button> &middot; <a href="/">back to the library</a></p>
+</main>
+<script>window.__listenId = {json.dumps(t["id"])};</script>
+{player_chrome()}
+</body>
+</html>
+"""
+    with open(os.path.join(d, "index.html"), "w") as f:
+        f.write(page)
+
+
+def write_uuid_redirect_page(t, dirname, short_url):
+    # the 36-char uuid v5 short ids shipped Dec 10 00:08 and lived
+    # about an hour before oz called them "rather long ids". links
+    # shared in that window still resolve: the uuid dir serves a
+    # redirect to the short form instead of a player page. meta
+    # refresh covers no-js; location.replace keeps the redirect out
+    # of the back-button history; the og tags point at the short url
+    # so a shared link still unfurls with the track's art. this is
+    # deliberately not a player page — the uuid form is a legacy
+    # alias now, not a copy target.
+    d = os.path.join(SRC, "listen", dirname)
+    os.makedirs(d, exist_ok=True)
+    desc = f"{t['title']} — {t['artist']}. {dur(t['duration_ms'])}."
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>{esc(t['title'])} &mdash; {esc(t['artist'])} | la.playa</title>
+<meta name="description" content="{esc(desc)}" />
+<meta property="og:type" content="website" />
+<meta property="og:url" content="{esc(short_url)}" />
+<meta property="og:site_name" content="la.playa" />
+<meta property="og:title" content="{esc(t['title'])} &mdash; {esc(t['artist'])} | la.playa" />
+<meta property="og:description" content="{esc(desc)}" />
+<meta property="og:image" content="{esc(t.get('cover_url') or OG)}" />
+<meta http-equiv="refresh" content="0; url={esc(short_url)}" />
+<link rel="canonical" href="{esc(short_url)}" />
+</head>
+<body>
+<p>this link moved &mdash; <a href="{esc(short_url)}">continue to the track</a></p>
+<script>location.replace({json.dumps(short_url)});</script>
+</body>
+</html>
+"""
+    with open(os.path.join(d, "index.html"), "w") as f:
+        f.write(page)
+
+
+for t in tracks:
+    write_listen_page(t, t["id"], f"{SITE}/listen/{t['id']}/")
+    write_listen_page(t, t["short_id"], f"{SITE}/listen/{t['short_id']}/")
+    write_uuid_redirect_page(t, uuid_alias_for(t["id"]), f"{SITE}/listen/{t['short_id']}/")
+    write_uuid_redirect_page(t, uuid_alias_for(t["id"]), f"{SITE}/listen/{t['short_id']}/")
+print(f"listen: {len(tracks)} share pages x 2 forms + {len(tracks)} legacy uuid redirects ({3 * len(tracks)} pages)")
 
 # ---- prune stale generated pages --------------------------------------
 # a deleted library entry leaves its generated page behind: build.py
@@ -1277,7 +1744,7 @@ for t in tracks:
 # dirs whose track/artist/album is no longer in this build's library.
 # an artist page goes away only when the artist has no tracks left;
 # same for albums. only the three per-item dirs are pruned — section
-# and index pages (artists/, albums/, files/, settings/, recaps/,
+# and index pages (artists/, albums/, files/, settings/, recaps/, now/,
 # playlists/, add/, root) are never touched, and a dir without an
 # index.html is not a generated page, so it is left alone.
 def prune_generated(subdir, live_slugs):
@@ -1299,6 +1766,10 @@ def prune_generated(subdir, live_slugs):
 
 pruned = []
 pruned += prune_generated("track", {t["slug"] for t in tracks})
+# listen pages live under three names per track (semantic id + short
+# id + legacy uuid alias), so the live set is the union — a deleted
+# track loses all three pages.
+pruned += prune_generated("listen", {t["id"] for t in tracks} | {t["short_id"] for t in tracks} | {uuid_alias_for(t["id"]) for t in tracks})
 pruned += prune_generated("artist", set(artist_slug.values()))
 pruned += prune_generated("album", set(album_slug.values()))
 if pruned:
@@ -1306,5 +1777,5 @@ if pruned:
 else:
     print("prune: nothing stale")
 
-print(f"built: {TOTAL_N} tracks ({SC_N} soundcloud, {len(su_v45)} suno v45, {len(su_pub)} suno published, {YT_N} youtube)")
+print(f"built: {TOTAL_N} tracks ({SC_N} soundcloud, {len(su_v45)} suno v45, {len(su_pub)} suno published, {YT_N} youtube, {YIN_N} yung innanet)")
 print("files:", sum(len(fs) for _, _, fs in os.walk(SRC)))

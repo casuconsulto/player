@@ -11,6 +11,34 @@
 (function () {
   var LS_TAP = 'player:tapAction';
   var LS_OPEN = 'player:openPlayer';
+  var LS_OZ_TOKEN = 'player:ozToken';
+
+  // oz login: a passcode in /settings/ marks this device as oz. the
+  // token from /api/player/auth lives in localstorage and rides along
+  // with play/listen/heartbeat events; the server treats a valid
+  // token as oz-personal and a fingerprint-only session as a visitor.
+  // a log-out clears the token. the token survives refresh; a new
+  // browser isn't oz until the passcode is entered there. the passcode
+  // value is never stored anywhere — only the token is.
+  function refreshOzUI() {
+    var status = document.getElementById('oz-status');
+    var form = document.getElementById('oz-login-form');
+    var out = document.getElementById('oz-logout');
+    var input = document.getElementById('oz-passcode');
+    var token = '';
+    try { token = window.localStorage.getItem(LS_OZ_TOKEN) || ''; } catch (e) { token = ''; }
+    if (!status) return;
+    if (token) {
+      status.textContent = 'this device is logged in as oz — its plays count as yours, and its now-playing is what /now/ shows.';
+      if (form) form.hidden = true;
+      if (out) out.hidden = false;
+    } else {
+      status.textContent = 'not logged in as oz — plays from this browser count as a visitor, not as yours.';
+      if (form) form.hidden = false;
+      if (out) out.hidden = true;
+      if (input) input.value = '';
+    }
+  }
 
   function init() {
     var tap = 'here';
@@ -43,6 +71,48 @@
         save();
       });
     }
+    var loginBtn = document.getElementById('oz-login-btn');
+    var input = document.getElementById('oz-passcode');
+    var msg = document.getElementById('oz-msg');
+    if (loginBtn && input) {
+      loginBtn.addEventListener('click', function () {
+        var passcode = (input.value || '').trim();
+        if (!passcode) return;
+        if (msg) msg.textContent = 'checking\u2026';
+        fetch('/api/player/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode: passcode }),
+        }).then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d }; }); })
+          .then(function (out) {
+            if (out.status === 200 && out.d && out.d.token) {
+              try { window.localStorage.setItem(LS_OZ_TOKEN, out.d.token); } catch (e) {}
+              input.value = '';
+              if (msg) msg.textContent = '';
+              refreshOzUI();
+            } else if (out.status === 503) {
+              if (msg) msg.textContent = 'oz login is not set up on the server yet.';
+            } else {
+              if (msg) msg.textContent = 'wrong passcode.';
+            }
+          })
+          .catch(function () {
+            if (msg) msg.textContent = 'login failed — try again.';
+          });
+      });
+      input.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); loginBtn.click(); }
+      });
+    }
+    var logoutBtn = document.getElementById('oz-logout');
+    if (logoutBtn) {
+      logoutBtn.addEventListener('click', function () {
+        try { window.localStorage.removeItem(LS_OZ_TOKEN); } catch (e) {}
+        if (msg) msg.textContent = '';
+        refreshOzUI();
+      });
+    }
+    refreshOzUI();
   }
 
   window.__spaSettings = {

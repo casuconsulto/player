@@ -2,9 +2,15 @@
 // same standing as the music explorer's notes api; a passcode gate can
 // come later). the 30-second threshold is enforced client-side in
 // assets/player.js; the server validates the track id and the shape.
-// body { track_id, listened_seconds }.
+// body { track_id, listened_seconds, via? }.
 // stores one json event on the player:plays list:
-// { track_id, title, artist, source, ts, listened_seconds }.
+// { track_id, title, artist, source, ts, listened_seconds, via? }.
+// via is only ever 'share': the client sends it when the session
+// started on a direct link (/listen/, /playlist/, /track/, ?playing=),
+// i.e. a visitor listen, not oz's own. the server accepts only that
+// exact value and drops anything else, so a forged value can't relabel
+// an event; events with no via are personal, which keeps the whole
+// pre-share log personal with no migration.
 
 const lib = require('./_lib');
 const META = require('./_meta');
@@ -36,6 +42,14 @@ module.exports = async (req, res) => {
     ts: new Date().toISOString(),
     listened_seconds: Math.round(listened),
   };
+  // visitor listen, not oz's: only the exact value 'share' is accepted.
+  if (body.via === 'share') event.via = 'share';
+  // identity: a fingerprint sid with no valid oz token is a visitor
+  // event; a valid oz token marks the event oz-personal (the token
+  // itself is never stored). no identity fields at all is a legacy
+  // pre-identity event — all oz, stays personal, no migration.
+  if (lib.isSid(body.sid)) event.sid = body.sid;
+  if (await lib.validateOzToken(body.oztoken)) event.oz = true;
   try {
     await lib.kv('LPUSH', lib.PLAYS_KEY, JSON.stringify(event));
     return lib.sendJson(res, 200, { ok: true });
