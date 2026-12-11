@@ -116,13 +116,43 @@ hand-edit them.
 
 ## deploy
 
-real vercel cli from a clean temp dir (index.html + data.json + assets/ +
+real vercel cli from a clean temp dir (index.html + data.json + sw.js +
+offline.html + assets/ +
 api/ + track/ + listen/ + recaps/ + artist/ + artists/ + settings/ + files/ +
 manifest.json + apple-touch-icon.png + add/ + albums/ + album/ +
-playlists/ + playlist/ + now/ + remote/ + vercel.json + .vercel/),
+playlists/ + playlist/ + now/ + remote/ + offline/ + local/ +
+vercel.json + .vercel/),
 always with --archive=tgz (the plain multi-file upload hit vercel's
 free-tier api-upload-free rate limit in Dec 2026). vercel.json holds the
-/playlist/<id>/ and /now/<sid>/ rewrites — without it the share urls 404.
+/playlist/<id>/ and /now/<sid>/ rewrites — without it the share urls 404 —
+plus the /sw.js no-store header. sw.js + offline.html are build products
+(build.py SW_TEMPLATE); a deploy copy without them silently drops the
+offline shell, so the cron copy set in tunes-add-rebuild.sh carries them.
+
+## offline (stages 1-3 live)
+
+spec: docs/offline-pwa-local-files-DESIGN.md. stage 1 (Dec 11, 2026):
+event-sourced listen tracking — IndexedDB outbox (assets/event-outbox.js)
+syncing batches to POST /api/player/events, deduped by event id, so
+offline listens submit on reconnect and attribute to the day they
+happened. stage 2 (Dec 11, 2026): service worker app shell — /sw.js
+precaches the shell code (cache-first, versioned by a hash of the code,
+so library-only cron rebuilds don't churn it), navigations are
+network-first with last-visited fallback + /offline.html for unvisited
+routes, data.json is stale-while-revalidate, cover art and fonts
+cache-first capped, theme selector stale-while-revalidate. /api/* and
+the 343 iframe are never intercepted. stage 3 (Dec 11, 2026):
+explicit per-track/playlist/artist/album downloads (context menu,
+select bar, playlist + group buttons, full-screen player) into Cache
+Storage `laplaya-audio-v1` + IndexedDB records, served back by the
+worker with 206 range slicing; unsaved audio passes through and is
+never cached by playing. /offline/ lists saved tracks reconciled
+against the cache (evicted reads "missing"), with storage meter, cap
+(2 gb default, settings), and remove-all. /local/ imports device
+files (picker + drag/drop, accept-by-extension for the ios files
+app, id3v2 + filename metadata) into IndexedDB blobs — files never
+upload; listens count as `local:<hash>` events. offline, the queue
+skips unsaved tracks with a toast instead of stalling.
 
 ```
 ~/workspace/vercel-cli/node_modules/.bin/vercel deploy --prod --yes --scope ozmos --archive=tgz

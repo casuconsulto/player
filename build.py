@@ -277,7 +277,8 @@ def sync_add_ui():
                 f"(checkout at {TUNES_ADD_UI_DIR} — see ui/README.md)")
     with open(os.path.join(TUNES_ADD_UI_DIR, "add.js")) as f:
         js = f.read()
-    for marker in ("collectionKind", "refreshResultsHeader", "canPlayInline"):
+    for marker in ("collectionKind", "refreshResultsHeader", "canPlayInline",
+                   "renderSkippedDeleted"):
         assert marker in js, f"synced add.js is missing {marker} — stale ui/ checkout?"
     os.makedirs(os.path.join(SRC, "assets"), exist_ok=True)
     with open(os.path.join(SRC, "assets/add.js"), "w") as f:
@@ -598,15 +599,24 @@ with open(os.path.join(SRC, "api/player/_meta.js"), "w") as f:
 
 # ---- css ---------------------------------------------------------------
 CSS = """:root{--bg:#050505;--pane:#0b0b0a;--pane2:#0e0e0c;--row:#111010;--line:#26261f;--line-strong:#333330;--dim:#565551;--text:#eceade;--muted:#a3a294;--green:#00ff66;--amber:#e8a020;--pink:#ff00c8;--cyan:#00e5d0;--red:#ff2a00;--tint:#131a13;--tint2:#0d2b18;--on-green:#04140a;--on-cyan:#04140a;--on-pink:#04140a;--mono:'GohuFont','Symbols Nerd Font Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+/* canonical --theme-* aliases for the shared selector component
+   (themes.casuconsulto.click/selector.css tints from canonical
+   tokens only; without these it renders neutral-dark in every
+   theme — dashboard adoption lesson, dec 11, 2026). they alias the
+   player vars, so they follow theme + palette automatically.
+   attention has no player var; amber is the closest signal. */
+:root{--theme-background:var(--bg);--theme-surface:var(--pane);--theme-surface-raised:var(--pane2);--theme-separator:var(--row);--theme-border:var(--line);--theme-border-strong:var(--line-strong);--theme-dim:var(--dim);--theme-text:var(--text);--theme-muted:var(--muted);--theme-positive:var(--green);--theme-warning:var(--amber);--theme-attention:var(--amber);--theme-highlight:var(--pink);--theme-info:var(--cyan);--theme-danger:var(--red);--theme-tint:var(--tint);--theme-tint-active:var(--tint2);--theme-on-positive:var(--on-green);--theme-on-info:var(--on-cyan);--theme-on-highlight:var(--on-pink)}
 /* theme vars: the base :root above holds the hub defaults (the global
    default). --mono is gohufont: gohu is the default font for the
    entire site (oz, Dec 10) — every project starts on gohu unless a
    theme's preferred font takes over on theme pick. :root[data-theme]
    rules in assets/themes.css override the colors per theme and per
-   palette; :root[data-font] rules in assets/fonts.css swap --mono. the
-   reskin layer lives in assets/themes-language.css (linked after
-   themes.css): hub/bbs/terminal restate the chrome there, playa is
-   this base. (the old .fs-art border line this comment used to
+   palette; :root[data-font] rules in assets/fonts.css swap --mono.
+   playa's rule is vendored from the central themes repo
+   (ozmos343/themes) as assets/themes-playa.css, linked after
+   themes.css. the reskin layer lives in assets/themes-language.css
+   (linked after both): hub/bbs/terminal restate the chrome there,
+   playa is this base. (the old .fs-art border line this comment used to
    protect is gone — the art-border branch removed it.) */
 *{box-sizing:border-box}
 /* bottom padding must clear the fixed now-playing bar, which runs to
@@ -707,6 +717,16 @@ ul.tracks li.playing::before{content:"▶";color:var(--green);flex:none}
 .wordmark:hover{color:var(--green);text-decoration:none}
 .wordmark a{color:var(--green);text-decoration:none}
 h1.wordmark{margin:0;font-size:22px}
+/* narrow screens: the wordmark truncated to "la.play…" at phone width
+   (oz, dec 11, 2026) — four 48px header buttons + 12px gaps + padding
+   left it ~118px, and wider theme fonts overflow that. tighten the
+   bar and shrink the wordmark a step so the whole word fits; buttons
+   stay >=44px touch targets. */
+@media (max-width:480px){
+.topbar{gap:4px;padding-left:12px;padding-right:12px}
+.menu-btn,.menu summary{min-width:44px;padding:0 6px}
+.wordmark{font-size:18px;letter-spacing:0}
+}
 .menu{position:relative;flex:none}
 .menu summary{list-style:none;cursor:pointer;color:var(--cyan);font-size:22px;line-height:1;min-width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;padding:0 10px;transition:color .15s,background .15s;-webkit-tap-highlight-color:transparent}
 .menu summary::-webkit-details-marker{display:none}
@@ -757,14 +777,42 @@ a{transition:color .15s}
 #pl-chooser .close{margin-top:12px;background:var(--pane);color:var(--muted);border:1px solid var(--line-strong);font:inherit;cursor:pointer;padding:6px 12px}
 /* table rows: the whole row is the tap target, not just the words */
 ul.tracks li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid var(--row);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
-ul.tracks li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:10px;align-items:baseline;color:var(--text)}
-ul.tracks li a.t.has-artist{grid-template-columns:minmax(0,1fr) auto auto auto auto}
-ul.tracks li .t-artist{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
+/* track-row columns (oz, dec 11, 2026): the title wins. the old grid
+   (minmax(0,1fr) auto auto auto) gave artist/source/duration/+ their
+   full width first and the title the leftovers — 3-4 chars at phone
+   width. now title/artist/source share the flexible space 3:1:1 and
+   duration (and the on-suno badge) size to content, so every column
+   ellipsizes instead of the title starving. artist/source text is
+   capped (180/140px) so wide rows don't balloon them; the leftover
+   goes to the title. column visibility is a settings toggle
+   (assets/appearance.js, player:columns): hiding a column zeroes its
+   track via the --trk-* vars and display:none's the spans, so all 8
+   combinations lay out with no template variants. spacing is
+   padding-left on the spans, not grid gap, so a hidden (0px) track
+   costs no gap. explicit grid-column placement keeps the on-suno
+   badge's presence/absence from shifting duration. the + button is
+   a flex sibling of the link in the li, outside this grid. */
+:root{--trk-artist:minmax(0,1fr);--trk-src:minmax(0,1fr);--trk-dur:auto}
+html[data-col-artist="off"]{--trk-artist:0px}
+html[data-col-src="off"]{--trk-src:0px}
+html[data-col-dur="off"]{--trk-dur:0px}
+html[data-col-artist="off"] ul.tracks li .t-artist,html[data-col-artist="off"] ul.queue li .q-artist{display:none}
+html[data-col-src="off"] ul.tracks li .src{display:none}
+html[data-col-dur="off"] ul.tracks li .dur,html[data-col-dur="off"] ul.queue li .dur{display:none}
+ul.tracks li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,3fr) var(--trk-src) auto var(--trk-dur);align-items:baseline;color:var(--text)}
+ul.tracks li a.t.has-artist{grid-template-columns:minmax(0,3fr) var(--trk-artist) var(--trk-src) auto var(--trk-dur)}
+ul.tracks li .t-title{grid-column:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ul.tracks li .t-artist{grid-column:2;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:180px;padding-left:10px}
+ul.tracks li a.t .src{grid-column:2}
+ul.tracks li a.t.has-artist .src{grid-column:3}
+ul.tracks li a.t .on-suno{grid-column:3}
+ul.tracks li a.t.has-artist .on-suno{grid-column:4}
+ul.tracks li a.t .dur{grid-column:4}
+ul.tracks li a.t.has-artist .dur{grid-column:5}
 ul.tracks li a.t:hover{color:var(--green)}
-ul.tracks li .t-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-ul.tracks li .dur{color:var(--muted);white-space:nowrap}
-ul.tracks li .src{color:var(--pink);font-size:12px;white-space:nowrap}
-ul.tracks li .on-suno{color:var(--cyan);font-size:12px;border:1px solid var(--cyan);padding:0 6px;white-space:nowrap}
+ul.tracks li .dur{color:var(--muted);white-space:nowrap;padding-left:10px}
+ul.tracks li .src{color:var(--pink);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:140px;padding-left:10px}
+ul.tracks li .on-suno{color:var(--cyan);font-size:12px;border:1px solid var(--cyan);padding:0 6px;margin-left:10px;white-space:nowrap}
 ul.tracks li.playing{background:var(--tint2)}
 ul.tracks li.selected{background:var(--tint);outline:1px solid var(--green)}
 ul.tracks li.pg-hidden{display:none}
@@ -795,7 +843,8 @@ ul.tracks li.pg-hidden{display:none}
 .kb-warn button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px;margin-left:8px}
 .kb-reset-all{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px;margin-top:8px}
 .kb-reset-all:hover{border-color:var(--green);color:var(--green)}
-/* font + theme picker (assets/appearance.js wires the selects) */
+/* font + theme picker (shared selector component mounts here;
+   assets/appearance.js wires the mount + living-bg toggle) */
 #appearance{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
 #appearance h2{margin:0 0 8px;border:0}
 /* full-screen player overlay — jetaudio-like: back nav on top, song
@@ -870,11 +919,11 @@ html.fs-open,html.fs-open body{overflow:hidden}
 /* queue rows: the same table as the track lists */
 ul.queue{list-style:none;margin:0;padding:0}
 ul.queue li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid var(--row);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
-ul.queue li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:baseline;color:var(--text)}
+ul.queue li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,3fr) var(--trk-artist) var(--trk-dur);align-items:baseline;color:var(--text)}
 ul.queue li a.t:hover{color:var(--green)}
-ul.queue li .t-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-ul.queue li .q-artist{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px}
-ul.queue li .dur{color:var(--muted);white-space:nowrap}
+ul.queue li .t-title{grid-column:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ul.queue li .q-artist{grid-column:2;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:180px;padding-left:10px}
+ul.queue li .dur{grid-column:3;color:var(--muted);white-space:nowrap;padding-left:10px}
 ul.queue li.playing{background:var(--tint2)}
 ul.queue li.playing a.t{color:var(--green)}
 ul.queue li.played a.t{color:var(--muted)}
@@ -958,6 +1007,12 @@ ul.tracks li button.r-del:disabled{color:var(--dim);border-color:var(--line-stro
 #add-history-list{list-style:none;margin:0;padding:0;max-width:640px}
 #add-history-list li{padding:8px 0;border-bottom:1px solid var(--row);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 #add-history-list .st{font-size:12px;padding:1px 8px;border:1px solid var(--green);color:var(--green);white-space:nowrap}
+#add-skipped-deleted{max-width:640px}
+#add-skipped-deleted .r-deleted-list{list-style:none;margin:0;padding:0}
+#add-skipped-deleted .r-deleted-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--row)}
+#add-skipped-deleted .r-deleted-name{flex:1;min-width:0;color:var(--amber)}
+#add-skipped-deleted button.r-redownload{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
+#add-skipped-deleted button.r-redownload:disabled{color:var(--dim);border-color:var(--line-strong);cursor:default}
 #add-pass{border:1px dashed var(--pink);padding:16px;margin:16px 0;max-width:640px}
 #add-pass input{background:var(--pane);color:var(--text);border:1px solid var(--pink);padding:10px 12px;font:inherit;margin-right:8px}
 #add-pass button{background:var(--pink);color:var(--on-pink);border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
@@ -972,6 +1027,27 @@ ul.tracks li button.r-del:disabled{color:var(--dim);border-color:var(--line-stro
 #selbar button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
 #selbar button:hover{border-color:var(--green);color:var(--green)}
 #selbar .sel-count{flex:1;color:var(--text)}
+/* offline downloads + local files (stage 3, Dec 11, 2026): saved
+   badge on rows, list meta/remove, drop zone. theme tokens only,
+   so hub/playa/bbs/terminal all reskin these for free. */
+.dl-badge{flex:none;color:var(--green);border:1px solid var(--green);padding:0 6px;font-size:12px;white-space:nowrap}
+.dl-meta{flex:none;color:var(--muted);font-size:12px;white-space:nowrap}
+.dl-remove{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:44px;flex:none}
+.dl-remove:hover{border-color:var(--green);color:var(--green)}
+ul.tracks li.dl-missing a.t{color:var(--muted)}
+ul.tracks li.dl-missing .dl-meta{color:var(--amber)}
+.offline-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0}
+.offline-actions button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
+.offline-actions button:hover{border-color:var(--green);color:var(--green)}
+.offline-actions button.danger{color:var(--pink);border-color:var(--pink)}
+#local-drop{border:2px dashed var(--line-strong);padding:28px 16px;margin:16px 0;text-align:center;color:var(--muted)}
+#local-drop.dragging{border-color:var(--green);color:var(--green);background:var(--tint)}
+#local-drop label{color:var(--cyan);cursor:pointer;text-decoration:underline;min-height:44px;display:inline-flex;align-items:center}
+#local-input{max-width:100%;color:var(--text);font:inherit;margin-top:10px}
+#fs-download{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:44px}
+#fs-download:hover{border-color:var(--green);color:var(--green)}
+.group-download{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
+.group-download:hover{border-color:var(--green);color:var(--green)}
 body.selecting #nowbar{bottom:64px}
 /* while selecting, the 64px selection bar sits under the now-playing
    bar, so the padding has to clear both. */
@@ -1075,14 +1151,32 @@ with open(os.path.join(SRC, "assets/style.css"), "w") as f:
     f.write(CSS)
 
 # ---- shared head -------------------------------------------------------
-# applied before first paint, so a stored font/theme never flashes the
-# default first. plain string (not an f-string) — the braces would break
-# head()'s f-string below. the palette is stored per theme
-# (player:palettes, a theme->palette json map); the script applies
-# the palette for the stored theme, falling back to the legacy
-# player:scheme key (terminal only) when the map has no terminal
-# entry yet. hub/playa have no palette, so no data-palette then.
-APPLY_SCRIPT = """<script>try{var d=document.documentElement;var f=localStorage.getItem('player:font');if(f)d.dataset.font=f;var t=localStorage.getItem('player:theme');if(t)d.dataset.theme=t;var p=localStorage.getItem('player:palettes');var pal='';if(p){try{var m=JSON.parse(p);if(m&&m[t||'hub'])pal=m[t||'hub'];}catch(e){}}if(!pal){var s=localStorage.getItem('player:scheme');if(s&&(t==='terminal'||!t))pal=s;}if(pal)d.dataset.palette=pal;}catch(e){}</script>"""
+# theme state pre-paint, two scripts, both local and synchronous:
+# 1. the shared boot snippet (assets/theme-boot.js, vendored verbatim
+#    from themes.casuconsulto.click/boot-snippet.txt — regenerate by
+#    re-fetching that url when definitions change) reads the
+#    casu-theme cookie and sets data-theme/data-palette/data-font on
+#    <html>. config rides on the script tag: host la.playa, only the
+#    four themes the player has structural css for, all 21 vendored
+#    font slugs, hub default. a cookie pick outside the four (e.g.
+#    paper from the dashboard) falls back to hub, cookie preserved.
+# 2. the legacy/columns script: with no casu-theme cookie yet, the
+#    pre-adoption player:* keys paint the stored pick (the adoption
+#    shim in assets/appearance.js transcribes them into the cookie
+#    on first load; bbs navy paints as ansi, its central name).
+#    track-row column visibility (player:columns) rides along the
+#    same way: a hidden column becomes data-col-<name>="off" before
+#    first paint, and the row css zeroes that track (--trk-* vars).
+with open(os.path.join(SRC, "assets/theme-boot.js")) as _f:
+    _BOOT_BODY = _f.read().strip()
+BOOT_SCRIPT = ('<script data-host="la.playa" data-default-theme="hub" '
+               'data-themes="hub,playa,bbs,terminal" '
+               'data-fonts="gohu,hack,3270,bigblueterm,daddytimemono,'
+               'departuremono,fantasquesansm,heavydata,hurmit,'
+               'iosevkatermslab,lekton,monofur,monoid,mononoki,mplus,'
+               'opendyslexic,profont,proggyclean,shuretechmono,'
+               'terminess,system">\n' + _BOOT_BODY + '\n</script>')
+LEGACY_SCRIPT = """<script>try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){var f=localStorage.getItem('player:font');if(f)d.dataset.font=f;var t=localStorage.getItem('player:theme');if(t)d.dataset.theme=t;var p=localStorage.getItem('player:palettes');var pal='';if(p){try{var m=JSON.parse(p);if(m&&m[t||'hub'])pal=m[t||'hub'];}catch(e){}}if(!pal){var s=localStorage.getItem('player:scheme');if(s&&(t==='terminal'||!t))pal=s;}if(pal==='navy')pal='ansi';if(pal)d.dataset.palette=pal;}var c=localStorage.getItem('player:columns');if(c){try{var cm=JSON.parse(c);if(cm){if(cm.artist===false)d.dataset.colArtist='off';if(cm.src===false)d.dataset.colSrc='off';if(cm.dur===false)d.dataset.colDur='off';}}catch(e){}}}catch(e){}</script>"""
 
 def head(title, desc, url, og_img):
     return f"""<!doctype html>
@@ -1111,12 +1205,15 @@ def head(title, desc, url, og_img):
 <meta name="apple-mobile-web-app-title" content="la.playa" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="manifest" href="/manifest.json" />
+{BOOT_SCRIPT}
+{LEGACY_SCRIPT}
 <link rel="stylesheet" href="/assets/style.css" />
 <link rel="stylesheet" href="/assets/fonts.css" />
 <link rel="stylesheet" href="/assets/themes.css" />
+<link rel="stylesheet" href="/assets/themes-playa.css" />
 <link rel="stylesheet" href="/assets/themes-language.css" />
 <link rel="stylesheet" href="/assets/living-background.css" />
-{APPLY_SCRIPT}
+<link rel="stylesheet" href="https://themes.casuconsulto.click/selector.css" />
 <link rel="icon" href="/apple-touch-icon.png" />
 </head>
 """
@@ -1233,6 +1330,7 @@ def site_header(with_more=False, wordmark_h1=False):
             f'<a href="/">library</a><a href="/files/">files</a><a href="/artists/">artists</a>'
             f'<a href="/albums/">albums</a><a href="/#queue" id="nav-queue">queue</a>'
             f'<a href="/recaps/">recaps</a><a href="/add/">add</a><a href="/playlists/">playlists</a>'
+            f'<a href="/offline/">saved for offline</a><a href="/local/">local files</a>'
             f'<a href="/now/">now playing</a>'
             f'</nav><label for="nav-toggle" class="drawer-backdrop" aria-hidden="true"></label>'
             f'{wm}{more}</header>'
@@ -1261,6 +1359,12 @@ def settings_markup():
 <label><input type="radio" name="tap-action" value="add" /> add to queue</label>
 </div>
 <div class="set-row"><label><input type="checkbox" id="set-open-player" /> open the full-screen player when a song starts</label></div>
+<div class="set-row"><span>track row columns:</span>
+<label><input type="checkbox" id="set-col-artist" checked /> artist</label>
+<label><input type="checkbox" id="set-col-src" checked /> source</label>
+<label><input type="checkbox" id="set-col-dur" checked /> duration</label>
+</div>
+<p class="sub">hide a column to give track titles more room — applies to the library, files, artist, album and playlist lists and the queue.</p>
 </section>
 <section id="shortcuts">
 <h2>keyboard shortcuts</h2>
@@ -1274,46 +1378,25 @@ def settings_markup():
 <p class="sub">click a key to change it — press any key, esc cancels. + adds another key for the same thing. the list above shows the defaults; these are the keys in use right now. escape always closes things and can't be rebound.</p>
 <div id="keybind-list"></div>
 </section>
+<section id="storage">
+<h2>offline storage</h2>
+<p class="sub" id="set-storage-note">downloaded tracks and local files live on this device only.</p>
+<div class="set-row"><label for="set-storage-cap">storage cap:</label>
+<select id="set-storage-cap" aria-label="offline storage cap">
+<option value="1">1 gb</option>
+<option value="2" selected>2 gb</option>
+<option value="4">4 gb</option>
+<option value="8">8 gb</option>
+<option value="16">16 gb</option>
+</select>
+<a href="/offline/">saved for offline</a> &middot; <a href="/local/">local files</a>
+</div>
+<p class="sub">the cap is a guard against filling the device, not a promise the browser grants the space — it may evict under storage pressure, and the offline page shows what is actually there.</p>
+</section>
 <section id="appearance">
 <h2>font + theme</h2>
-<p class="sub">picking a theme switches to that theme's preferred font; picking a font yourself after that sticks until the next theme change. themes with palettes get a palette picker — the palette is remembered per theme. fonts are self-hosted — no external loads. the symbols font sits behind every other font, so nerd glyphs render in any of them.</p>
-<div class="set-row"><label for="fontSelect">font</label>
-<select id="fontSelect">
-<option value="gohu">GohuFont</option>
-<option value="hack">Hack</option>
-<option value="3270">3270</option>
-<option value="bigblueterm">BigBlueTerm</option>
-<option value="daddytimemono">DaddyTimeMono</option>
-<option value="departuremono">DepartureMono</option>
-<option value="fantasquesansm">FantasqueSansM</option>
-<option value="heavydata">HeavyData</option>
-<option value="hurmit">Hurmit</option>
-<option value="iosevkatermslab">IosevkaTermSlab</option>
-<option value="lekton">Lekton</option>
-<option value="monofur">Monofur</option>
-<option value="monoid">Monoid</option>
-<option value="mononoki">Mononoki</option>
-<option value="mplus">M+</option>
-<option value="opendyslexic">OpenDyslexic</option>
-<option value="profont">ProFont</option>
-<option value="proggyclean">ProggyClean</option>
-<option value="shuretechmono">ShureTechMono</option>
-<option value="terminess">Terminess</option>
-<option value="system">System mono</option>
-</select></div>
-<div class="set-row"><label for="themeSelect">theme</label>
-<select id="themeSelect">
-<option value="hub">Hub (default)</option>
-<option value="playa">Playa</option>
-<option value="bbs">BBS</option>
-<option value="terminal">Terminal</option>
-</select></div>
-<div class="set-row" id="paletteRow" hidden><label for="paletteSelect">palette</label>
-<select id="paletteSelect">
-<!-- options are rendered per theme by assets/appearance.js: the 34
-     terminal palettes (dark/light groups) or the 5 bbs palettes.
-     single-palette themes (hub, playa) hide this row entirely. -->
-</select></div>
+<p class="sub">the shared casuconsulto.click selector — your pick is remembered across the whole site. picking a theme switches to that theme's preferred font; picking a font yourself after that sticks until the next theme change, or lock it to keep it across themes. themes with palettes get a palette picker — the palette is remembered per theme. fonts are self-hosted — no external loads. the symbols font sits behind every other font, so nerd glyphs render in any of them.</p>
+<div id="theme-selector"><p class="sub">theme selector loading…</p></div>
 <div class="set-row" id="livingBgRow"><label for="bgToggle">living background</label>
 <button id="bgToggle" type="button" aria-pressed="true">Living background · on</button></div>
 </section>
@@ -1369,7 +1452,7 @@ def player_chrome():
 <div class="fs-art" aria-hidden="true"><iframe id="fs-viz" title="visualizer" aria-hidden="true" tabindex="-1" hidden></iframe><img id="fs-art-img" alt="" hidden /><span id="fs-art-title">la.playa</span><button id="fs-viz-fs-exit" type="button" aria-label="exit fullscreen visualizer" title="exit fullscreen (esc)">✕</button></div>
 <h2 id="fs-title">nothing playing</h2>
 <p class="sub" id="fs-artist"></p>
-<p><button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">copy link</button></p>
+<p><button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">copy link</button> <button id="fs-download" type="button">download for offline</button></p>
 <section id="fs-lyrics" hidden><h2>lyrics</h2><pre id="fs-lyrics-text"></pre></section>
 </div>
 <div class="fs-bottom">
@@ -1398,19 +1481,33 @@ def player_chrome():
 <button id="sel-play" type="button">play</button>
 <button id="sel-queue" type="button">add to queue</button>
 <button id="sel-playlist" type="button">add to playlist</button>
+<button id="sel-download" type="button">download for offline</button>
 <button id="sel-cancel" type="button">cancel</button>
 </div>
 <script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
 <script defer src="/assets/keybinds.js"></script>
+<script defer src="https://themes.casuconsulto.click/selector.js"></script>
 <script defer src="/assets/appearance.js"></script>
 <script>window.DIRECTION04_QUIET_SEL = ".topbar, #oz-prompt, #nowbar, ul.tracks, details.group, .artist-row, #fs, #qsheet, .drawer, #appearance, #selbar, .queue";</script>
 <script defer src="/assets/glyph-field.js" data-quiet-sel=".topbar, #oz-prompt, #nowbar, ul.tracks, details.group, .artist-row, #fs, #qsheet, .drawer, #appearance, #selbar, .queue"></script>
 <script defer src="/assets/living-background.js"></script>
+<script defer src="/assets/event-outbox.js"></script>
+<script defer src="/assets/offline.js"></script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
 <script defer src="/assets/settings.js"></script>
 <script defer src="/assets/recaps.js"></script>
 <script defer src="/assets/now.js"></script>
+<!-- offline shell (stage 2, Dec 11, 2026): register /sw.js after load,
+     feature-detected, fail-soft — no SW, no offline, everything else
+     works as before. registration rides the chrome, so every shell
+     page (library, settings, share/listen pages) installs it; /remote/
+     has no chrome and deliberately does not register (a control
+     surface is useless offline, and its api polls must stay live).
+     no controllerchange reload: a new SW claims the page silently and
+     the next navigation picks up the new shell — reloading would kill
+     playback mid-track. -->
+<script>if('serviceWorker' in navigator){{window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js').catch(function(){{}});}});}}</script>
 """
 
 
@@ -1839,6 +1936,84 @@ with open(os.path.join(SRC, "playlists/index.html"), "w") as f:
     f.write(playlists_html)
 print("playlists: page")
 
+# ---- offline downloads + local files (stage 3, Dec 11, 2026) -------
+# two device-local collections, rendered by assets/offline.js from
+# IndexedDB + Cache Storage: /offline/ lists explicitly downloaded
+# library tracks (reconciled against the cache — evicted reads
+# "missing", never silently available), /local/ imports files from
+# the device (picker + drag/drop; bytes never leave it). both carry
+# the shared chrome so rows play inline through the same queue.
+# no-js: the explanation renders, the lists need js and say so.
+# section pages like playlists/ — never prune-touched. spa targets
+# (index-player.js isSpaPath + __spaOffline/__spaLocal hooks).
+offline_html = head("saved for offline — la.playa", "tracks downloaded to this device for offline listening.", SITE + "/offline/", OG) + f"""<body>
+{site_header(with_more=True)}
+{filter_input()}
+<div id="spa-content">
+<h1>saved for offline<span class="accent">_</span></h1>
+<p class="sub">tracks explicitly downloaded to this device — they play with no connection. nothing downloads itself; saving is always your tap (long-press a track, or select several).</p>
+<p class="sub" id="offline-meter">checking this device&hellip;</p>
+<p class="sub" id="offline-estimate"></p>
+<div class="offline-actions">
+<label for="offline-cap">storage cap</label>
+<select id="offline-cap" aria-label="offline storage cap">
+<option value="1">1 gb</option>
+<option value="2" selected>2 gb</option>
+<option value="4">4 gb</option>
+<option value="8">8 gb</option>
+<option value="16">16 gb</option>
+</select>
+<button id="offline-remove-all" type="button" class="danger">remove all downloads</button>
+<a href="/local/">local files</a>
+</div>
+<p class="sub">the browser may evict saved audio under storage pressure — this list is reconciled against what is actually on the device, and anything evicted reads "missing" instead of pretending. local files share the same storage pool and cap.</p>
+<p class="sub" id="offline-empty" hidden>nothing saved yet — long-press a track anywhere and pick "download for offline".</p>
+<main>
+<ul class="tracks" id="offline-list"></ul>
+</main>
+<noscript><p class="sub">the saved list lives on this device and needs javascript to read.</p></noscript>
+</div>
+{player_chrome()}
+</body>
+</html>
+"""
+os.makedirs(os.path.join(SRC, "offline"), exist_ok=True)
+with open(os.path.join(SRC, "offline/index.html"), "w") as f:
+    f.write(offline_html)
+print("offline: page")
+
+local_html = head("local files — la.playa", "audio files from this device, played in la.playa. nothing is uploaded.", SITE + "/local/", OG) + f"""<body>
+{site_header(with_more=True)}
+{filter_input()}
+<div id="spa-content">
+<h1>local files<span class="accent">_</span></h1>
+<p class="sub">files from this device, played here. nothing is uploaded — the bytes stay in this browser, and only listen counts (title/artist/seconds) ever leave, same as library tracks.</p>
+<p class="sub" id="local-meter">checking this device&hellip;</p>
+<div id="local-drop">
+<p>drop audio files here, or <label for="local-input">pick files</label></p>
+<input id="local-input" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.oga,.opus,.caf,.aiff,.aif,.amr,.wma,.webm,.mp4" multiple aria-label="add local audio files" />
+</div>
+<p class="sub" id="local-msg"></p>
+<div class="offline-actions">
+<button id="local-remove-all" type="button" class="danger">remove all local files</button>
+<a href="/offline/">saved for offline</a>
+</div>
+<p class="sub">local files share the offline storage pool and cap, and the same eviction risk — the browser may clear them under storage pressure. importing the same file again replaces it instead of duplicating.</p>
+<p class="sub" id="local-empty" hidden>no local files yet — drop some above.</p>
+<main>
+<ul class="tracks" id="local-list"></ul>
+</main>
+<noscript><p class="sub">local files live on this device and need javascript to read and play.</p></noscript>
+</div>
+{player_chrome()}
+</body>
+</html>
+"""
+os.makedirs(os.path.join(SRC, "local"), exist_ok=True)
+with open(os.path.join(SRC, "local/index.html"), "w") as f:
+    f.write(local_html)
+print("local: page")
+
 # ---- shareable playlist page ---------------------------------------
 # /playlist/<id>/ is the link you send someone: the playlist itself
 # lives on the server (KV), so there is ONE static shell, not one page
@@ -1891,8 +2066,9 @@ for t in tracks:
                    if t.get("lyrics") else "")
     # delete button only for downloaded tracks: only those live in the
     # service library, so only those are deletable (see data-added in
-    # track_li). player.js hides it again unless this browser holds a
-    # live /add passcode session — visitors never see it.
+    # track_li). player.js shows it only to an oz browser (live /add
+    # session, or known-oz with a dead one — then it routes to /add/
+    # to log in); visitors never see it.
     del_btn = ' &middot; <button id="jp-delete" type="button">delete</button>' if t.get("added") else ""
     desc = f"{t['title']} — {t['artist']}. {dur(t['duration_ms'])}. {src_tag}."
     page = head(
@@ -1919,6 +2095,7 @@ for t in tracks:
 <span>{next_link}</span>
 </div>
 <script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
+<script src="/assets/event-outbox.js"></script>
 <script src="/assets/player.js"></script>
 </body>
 </html>
@@ -2102,6 +2279,397 @@ if pruned:
     print(f"prune: removed {len(pruned)} stale generated page(s): {', '.join(pruned)}")
 else:
     print("prune: nothing stale")
+
+# ---- service worker + offline fallback (stage 2, Dec 11, 2026) --------
+# spec: docs/offline-pwa-local-files-DESIGN.md §2, with two deviations,
+# both because the library now rebuilds every ~15 min via cron:
+# 1. BUILD_ID hashes the shell CODE (css/js/manifest/offline page/sw
+#    template), not data.json. a data-only rebuild must not churn the
+#    SW or re-precache the shell; library freshness rides the
+#    network-first pages cache + stale-while-revalidate data cache.
+# 2. navigations are network-first with cache fallback, not
+#    cache-first: online always gets the fresh shell (never a stale
+#    shell against a new api), offline gets the last visited copy.
+# data.json (3.3 MB) is seeded into its stable cache at install
+# (best-effort) and revalidated SWR — it is not in the versioned shell
+# cache, so a code deploy never re-downloads it. fonts total 37 MB:
+# only gohufont (the default) is seeded; other families runtime-cache
+# on first use, capped. stage 3 adds laplaya-audio-v1 (explicit
+# downloads) — the activate cleanup already preserves that name.
+OFFLINE_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>offline — la.playa</title>
+<meta name="theme-color" content="#050505" />
+<style>
+body{background:#050505;color:#eceade;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0;padding:48px 20px;line-height:1.6}
+main{max-width:560px;margin:0 auto}
+h1{font-size:28px;margin:0 0 12px}
+.accent{color:#00ff66}
+p{color:#a3a294}
+a{color:#00ff66}
+</style>
+</head>
+<body>
+<main>
+<h1>offline<span class="accent">_</span></h1>
+<p>la.playa can't reach the network right now, and this page isn't in the offline cache yet.</p>
+<p>pages you've already visited still work offline — the <a href="/">library</a> is cached from your last visit, tracks you <a href="/offline/">saved for offline</a> still play, and listens you rack up offline are recorded on the device and submitted when you're back.</p>
+<p><a href="/">back to the library</a> &middot; <a href="/offline/">saved for offline</a></p>
+</main>
+</body>
+</html>
+"""
+with open(os.path.join(SRC, "offline.html"), "w") as f:
+    f.write(OFFLINE_HTML)
+
+SW_PRECACHE = [
+    "/offline.html",
+    "/manifest.json",
+    "/apple-touch-icon.png",
+    "/assets/icon-192.png",
+    "/assets/icon-512.png",
+    "/assets/style.css",
+    "/assets/fonts.css",
+    "/assets/themes.css",
+    "/assets/themes-playa.css",
+    "/assets/themes-language.css",
+    "/assets/living-background.css",
+    "/assets/index-player.js",
+    "/assets/appearance.js",
+    "/assets/event-outbox.js",
+    "/assets/offline.js",
+    "/assets/keybinds.js",
+    "/assets/glyph-field.js",
+    "/assets/living-background.js",
+    "/assets/add.js",
+    "/assets/settings.js",
+    "/assets/recaps.js",
+    "/assets/now.js",
+    "/assets/player.js",
+]
+# default font only; the other 20 families (~1 MB each) runtime-cache
+# into laplaya-fonts-v1 on first use.
+SW_FONT_SEED = [
+    "/assets/fonts/gohufont-regular-14px-square.woff2",
+    "/assets/fonts/gohufont-bold-14px-square.woff2",
+]
+# files whose bytes define the shell version. theme-boot.js is inlined
+# into every head, so it counts even though it is never fetched.
+SW_HASH_FILES = [p.lstrip("/") for p in SW_PRECACHE + SW_FONT_SEED] + [
+    "assets/theme-boot.js",
+]
+
+SW_TEMPLATE = r"""// la.playa service worker — offline app shell (stage 2, Dec 11, 2026)
+// + downloaded-audio serving (stage 3, Dec 11, 2026).
+// generated by build.py (SW_TEMPLATE) into /sw.js at the site root;
+// edit the template, never this file. spec:
+// docs/offline-pwa-local-files-DESIGN.md §2-§3.
+//
+// contract:
+// - /api/* is NEVER intercepted (events ingest, command polling,
+//   playlists, auth all stay live network). non-GET is never touched.
+// - audio: explicit downloads only. a request whose url is in
+//   laplaya-audio-v1 is served from cache with proper 206 range
+//   slicing (ios media is strict about Content-Range; a full 200
+//   answer to a range request breaks seeking, then playback).
+//   anything not downloaded passes through to the network
+//   untouched and is NEVER opportunistically cached — playing a
+//   track does not save it. downloaded covers live in the same
+//   cache and win over the capped art cache.
+// - navigations + spa page fetches: network-first, last-visited copy
+//   offline, /offline.html for never-visited routes. online never
+//   sees a stale shell.
+// - shell code (precached css/js/icons): cache-first from the
+//   versioned shell cache. BUILD_ID is a hash of the shell code, so
+//   library-only rebuilds (the 15-min cron) don't churn the worker.
+// - /data.json: stale-while-revalidate from a stable cache.
+// - cover art (audio origin, images only): cache-first, capped.
+// - fonts: cache-first, capped; only gohufont is seeded (37 MB total
+//   across families — the rest cache on first use).
+// - theme selector (themes.casuconsulto.click): stale-while-
+//   revalidate; boot never waits on it (theme-boot is inlined,
+//   appearance.js handles a missing selector).
+// - the 343 visualizer iframe and everything else cross-origin:
+//   untouched passthrough.
+// update flow: install precaches + skipWaiting, activate deletes old
+// shell caches + clients.claim. no page reload is forced — playback
+// survives an update; the next navigation gets the new shell.
+'use strict';
+
+var BUILD_ID = '__BUILD_ID__';
+var SHELL_CACHE = 'laplaya-shell-v' + BUILD_ID;
+var PAGES_CACHE = 'laplaya-pages-v1';
+var DATA_CACHE = 'laplaya-data-v1';
+var ART_CACHE = 'laplaya-art-v1';
+var FONTS_CACHE = 'laplaya-fonts-v1';
+var THEMES_CACHE = 'laplaya-themes-v1';
+var AUDIO_CACHE = 'laplaya-audio-v1'; // explicit downloads; never trimmed, never wiped by shell updates
+var KEEP_CACHES = [SHELL_CACHE, PAGES_CACHE, DATA_CACHE, ART_CACHE,
+                   FONTS_CACHE, THEMES_CACHE, AUDIO_CACHE];
+var PRECACHE = __PRECACHE__;
+var FONT_SEED = __FONT_SEED__;
+var PAGES_CAP = 200;   // visited pages; ~50-600 KB each, fifo-trimmed
+var ART_CAP = 300;     // covers; tens of KB each, fifo-trimmed
+var FONTS_CAP = 40;    // ~1 MB per family file worst case
+
+function trimCache(cacheName, cap) {
+  return caches.open(cacheName).then(function (cache) {
+    return cache.keys().then(function (keys) {
+      var excess = keys.length - cap;
+      if (excess <= 0) return null;
+      var deletions = [];
+      for (var i = 0; i < excess; i++) deletions.push(cache.delete(keys[i]));
+      return Promise.all(deletions);
+    });
+  }).catch(function () { return null; });
+}
+
+function cacheable(response) {
+  // opaque (status 0) is fine for art/selector: stored and replayed
+  // for the same no-cors loads that produced it. 206 partials and
+  // errors are never stored.
+  return response && (response.ok || response.type === 'opaque');
+}
+
+function putAndTrim(cacheName, request, response, cap) {
+  if (!cacheable(response)) return Promise.resolve();
+  var copy = response.clone();
+  return caches.open(cacheName).then(function (cache) {
+    return cache.put(request, copy);
+  }).then(function () {
+    return cap ? trimCache(cacheName, cap) : null;
+  }).catch(function () { return null; });
+}
+
+function seed(cacheName, url) {
+  // best-effort: a failed seed (offline install, huge data.json on a
+  // bad connection) must not fail the whole install.
+  return fetch(url, { cache: 'reload' }).then(function (response) {
+    return putAndTrim(cacheName, url, response, 0);
+  }).catch(function () { return null; });
+}
+
+self.addEventListener('install', function (event) {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then(function (cache) {
+      return cache.addAll(PRECACHE.map(function (url) {
+        return new Request(url, { cache: 'reload' });
+      }));
+    }).then(function () {
+      return Promise.all([
+        caches.open(FONTS_CACHE).then(function (cache) {
+          return cache.addAll(FONT_SEED.map(function (url) {
+            return new Request(url, { cache: 'reload' });
+          }));
+        }).catch(function () { return null; }),
+        seed(PAGES_CACHE, '/'),
+        seed(PAGES_CACHE, '/offline/'),
+        seed(PAGES_CACHE, '/local/'),
+        seed(DATA_CACHE, '/data.json'),
+      ]);
+    }).then(function () { return self.skipWaiting(); })
+  );
+});
+
+self.addEventListener('activate', function (event) {
+  event.waitUntil(
+    caches.keys().then(function (names) {
+      return Promise.all(names.map(function (name) {
+        var ours = name.indexOf('laplaya-') === 0;
+        if (ours && KEEP_CACHES.indexOf(name) < 0) return caches.delete(name);
+        return null;
+      }));
+    }).then(function () { return self.clients.claim(); })
+  );
+});
+
+function networkFirst(request, event) {
+  var pageKey = new URL(request.url).origin + new URL(request.url).pathname;
+  return fetch(request).then(function (response) {
+    if (response && response.ok) {
+      event.waitUntil(putAndTrim(PAGES_CACHE, pageKey, response, PAGES_CAP));
+    }
+    return response;
+  }).catch(function () {
+    return caches.open(PAGES_CACHE).then(function (cache) {
+      return cache.match(pageKey);
+    }).then(function (cached) {
+      if (cached) return cached;
+      if (request.mode === 'navigate') {
+        return caches.open(SHELL_CACHE).then(function (cache) {
+          return cache.match('/offline.html');
+        }).then(function (offline) {
+          return offline || new Response('offline', { status: 504 });
+        });
+      }
+      // spa fetch of a never-visited page: 504 makes the player fall
+      // back to a full load, which lands on /offline.html above.
+      return new Response('offline', { status: 504 });
+    });
+  });
+}
+
+function cacheFirst(request, cacheName, cap, event) {
+  return caches.open(cacheName).then(function (cache) {
+    return cache.match(request);
+  }).then(function (cached) {
+    if (cached) return cached;
+    return fetch(request).then(function (response) {
+      event.waitUntil(putAndTrim(cacheName, request, response, cap));
+      return response;
+    });
+  });
+}
+
+function staleWhileRevalidate(request, cacheName, event) {
+  return caches.open(cacheName).then(function (cache) {
+    return cache.match(request).then(function (cached) {
+      var network = fetch(request).then(function (response) {
+        return putAndTrim(cacheName, request, response, 0).then(function () {
+          return response;
+        });
+      });
+      if (cached) {
+        event.waitUntil(network.catch(function () { return null; }));
+        return cached;
+      }
+      return network;
+    });
+  });
+}
+
+// downloaded audio (stage 3): serve from laplaya-audio-v1 when the
+// url was explicitly saved; slice 206 ranges from the cached blob
+// (the download fetch is cors, so the stored response is readable —
+// spec §2.5's hard dependency, verified live: the audio origin
+// sends access-control-allow-origin for tunes). a cache miss is a
+// plain network passthrough and stores nothing.
+function parseRange(header, size) {
+  var m = /^bytes=(\d*)-(\d*)$/.exec(header || '');
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  var start, end;
+  if (m[1] === '') {
+    // suffix range: last N bytes
+    var n = parseInt(m[2], 10);
+    if (!n) return 'unsatisfiable';
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = parseInt(m[1], 10);
+    end = m[2] === '' ? size - 1 : Math.min(parseInt(m[2], 10), size - 1);
+  }
+  if (start >= size || end < start) return 'unsatisfiable';
+  return { start: start, end: end };
+}
+
+function serveDownloaded(request) {
+  return caches.open(AUDIO_CACHE).then(function (cache) {
+    return cache.match(request.url);
+  }).then(function (cached) {
+    if (!cached) return fetch(request); // not saved: network, no store
+    var range = request.headers && request.headers.get
+      ? request.headers.get('range') : null;
+    if (!range) return cached;
+    return cached.blob().then(function (blob) {
+      var part = parseRange(range, blob.size);
+      var type = cached.headers.get('content-type') || 'audio/mpeg';
+      if (part === 'unsatisfiable') {
+        return new Response(null, {
+          status: 416,
+          headers: { 'Content-Range': 'bytes */' + blob.size },
+        });
+      }
+      if (!part) return cached; // unparseable range: full body
+      var slice = blob.slice(part.start, part.end + 1, type);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          'Content-Type': type,
+          'Content-Length': String(slice.size),
+          'Content-Range': 'bytes ' + part.start + '-' + part.end +
+            '/' + blob.size,
+          'Accept-Ranges': 'bytes',
+        },
+      });
+    });
+  });
+}
+
+function serveCover(request, event) {
+  // a downloaded track's cover lives in the audio cache and must
+  // not be fifo-trimmed out from under it; other art uses the
+  // capped art cache as before.
+  return caches.open(AUDIO_CACHE).then(function (cache) {
+    return cache.match(request.url);
+  }).then(function (saved) {
+    if (saved) return saved;
+    return cacheFirst(request, ART_CACHE, ART_CAP, event);
+  });
+}
+
+self.addEventListener('fetch', function (event) {
+  var request = event.request;
+  if (request.method !== 'GET') return;
+  var url;
+  try { url = new URL(request.url); } catch (e) { return; }
+
+  if (url.origin !== self.location.origin) {
+    if (url.hostname === 'themes.casuconsulto.click' &&
+        (url.pathname === '/selector.js' || url.pathname === '/selector.css')) {
+      event.respondWith(staleWhileRevalidate(request, THEMES_CACHE, event));
+      return;
+    }
+    if (url.hostname === 'audio.casuconsulto.click') {
+      var isImage = request.destination === 'image' ||
+        /\.(jpe?g|png|webp|gif|avif)$/i.test(url.pathname);
+      if (isImage) {
+        event.respondWith(serveCover(request, event));
+      } else {
+        // audio: downloaded copy with ranges, else passthrough.
+        event.respondWith(serveDownloaded(request));
+      }
+      return;
+    }
+    return; // 343 iframe, add service, everything else: passthrough
+  }
+
+  if (url.pathname.indexOf('/api/') === 0) return;
+  if (url.pathname === '/sw.js') return;
+  if (url.pathname === '/data.json') {
+    event.respondWith(staleWhileRevalidate(request, DATA_CACHE, event));
+    return;
+  }
+  if (url.pathname.indexOf('/assets/fonts/') === 0) {
+    event.respondWith(cacheFirst(request, FONTS_CACHE, FONTS_CAP, event));
+    return;
+  }
+  if (PRECACHE.indexOf(url.pathname) >= 0 ||
+      url.pathname.indexOf('/assets/') === 0) {
+    event.respondWith(cacheFirst(request, SHELL_CACHE, 0, event));
+    return;
+  }
+  // navigations, spa page fetches, and any other same-origin GET.
+  event.respondWith(networkFirst(request, event));
+});
+"""
+
+_sw_hash = hashlib.sha256()
+for _rel in SW_HASH_FILES:
+    with open(os.path.join(SRC, _rel), "rb") as _f:
+        _sw_hash.update(_rel.encode())
+        _sw_hash.update(_f.read())
+_sw_hash.update(SW_TEMPLATE.encode())
+SW_BUILD_ID = _sw_hash.hexdigest()[:12]
+_sw_js = (SW_TEMPLATE
+          .replace("__BUILD_ID__", SW_BUILD_ID)
+          .replace("__PRECACHE__", json.dumps(SW_PRECACHE))
+          .replace("__FONT_SEED__", json.dumps(SW_FONT_SEED)))
+with open(os.path.join(SRC, "sw.js"), "w") as f:
+    f.write(_sw_js)
+print(f"sw: /sw.js build {SW_BUILD_ID}, precache {len(SW_PRECACHE)} urls")
 
 print(f"built: {TOTAL_N} tracks ({SC_N} soundcloud, {len(su_v45)} suno v45, {len(su_pub)} suno published, {YT_N} youtube, {YIN_N} yung innanet)")
 print("files:", sum(len(fs) for _, _, fs in os.walk(SRC)))

@@ -1,4 +1,6 @@
 // GET /api/player/playlists — list playlists (id, name, track count).
+// consolidated dec 11, 2026: underscore module dispatched by router.js;
+// the public url is unchanged (vercel.json rewrite).
 // POST /api/player/playlists — create one. body { name }.
 // public, no auth (same standing as /api/player/play, oz, Dec 7, 2026).
 // kv keys:

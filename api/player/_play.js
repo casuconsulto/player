@@ -1,4 +1,6 @@
 // POST /api/player/play — log one play. public, no auth (oz, Dec 7, 2026:
+// consolidated dec 11, 2026: underscore module dispatched by router.js;
+// the public url is unchanged (vercel.json rewrite).
 // same standing as the music explorer's notes api; a passcode gate can
 // come later). the 30-second threshold is enforced client-side in
 // assets/player.js; the server validates the track id and the shape.

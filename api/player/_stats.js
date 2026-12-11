@@ -1,4 +1,6 @@
 // GET /api/player/stats?year=2026|all — aggregate the play log.
+// consolidated dec 11, 2026: underscore module dispatched by router.js;
+// the public url is unchanged (vercel.json rewrite).
 // public, no auth (read-only rollup of the public play log).
 // returns { ok, year, total_plays, total_seconds, distinct_tracks,
 //   top_tracks[], top_artists[], by_source{}, by_day[], shared{} }.

@@ -77,11 +77,19 @@
   // session cookie — the same session the /add page itself uses, and
   // the same probe it uses: GET /api/queue with credentials; 200 means
   // this browser holds a live session, anything else means it doesn't.
-  // one probe at load, no retry loop. the delete entry is offered only
-  // when authed, and only for downloaded tracks (data-added) — seed
-  // tracks are never in the service library, so the service would 404
-  // them anyway. when the session dies mid-visit (401 on delete) the
-  // flag flips off, so the entry stops being offered.
+  // one probe at load, no retry loop (afterSwap re-probes on in-app
+  // navigation, so logging in at /add and coming back flips the flag
+  // without a reload). the delete entry is offered only for
+  // downloaded tracks (data-added) — seed tracks are never in the
+  // service library, so the service would 404 them anyway — and only
+  // to a browser that is oz in some way: a live /add session, or a
+  // known-oz browser (player:knownOz / player:ozToken, see identity
+  // below) whose /add session has died. that second case used to
+  // silently drop the entry, which read as "delete is gone"; now the
+  // entry stays and tapping it routes to /add/ to log in. a visitor
+  // with none of those signals never sees the entry at all. when the
+  // session dies mid-visit (401 on delete) the flag flips off, so
+  // the entry switches to the log-in route instead of deleting.
   var ADD_SERVICE = (window.__addService || '').replace(/\/+$/, '');
   var addAuthed = false;
   function checkAddAuth() {
@@ -91,6 +99,13 @@
       .catch(function () { addAuthed = false; });
   }
   checkAddAuth();
+  // may this browser see the delete entry at all? knownOz()/ozToken()
+  // are defined with the identity code below; both are function
+  // declarations and the keys they read are set before any menu can
+  // open, so calling them from here is safe.
+  function deleteOffered() {
+    return !!ADD_SERVICE && (addAuthed || knownOz() || !!ozToken());
+  }
 
   // ---- settings (localstorage, per device — a ui preference, not data) --
   // read-only here: the controls live on /settings/ (assets/settings.js).
@@ -156,6 +171,9 @@
       // id): the compact /listen/<short>/ link. the client never
       // derives it — build.py bakes it into the row.
       shortId: a.getAttribute('data-short') || '',
+      // local file (stage 3): device-only, blob url, source 'local'.
+      // no playlist/share/copy surface — those are server things.
+      local: src === 'local',
       link: a,
     };
     if (!t.id || !t.audioUrl) return;
@@ -180,17 +198,19 @@
       existing.onSuno = t.onSuno;
       existing.added = t.added;
       existing.shortId = t.shortId;
-      addPlusButton(a, t.id);
+      existing.local = t.local;
+      if (!t.local) addPlusButton(a, t.id);
       return;
     }
     tracks[t.id] = t;
     order.push(t.id);
-    addPlusButton(a, t.id);
+    if (!t.local) addPlusButton(a, t.id);
   }
   document.querySelectorAll('a.t').forEach(registerRow);
   window.__playerRegisterRows = function (container) {
     if (!container || !container.querySelectorAll) return;
     container.querySelectorAll('a.t').forEach(registerRow);
+    if (window.PlayerOffline) window.PlayerOffline.decorateRows(container);
   };
 
   // ---- elements ------------------------------------------------------
@@ -215,6 +235,7 @@
   var selPlay = document.getElementById('sel-play');
   var selQueue = document.getElementById('sel-queue');
   var selPlaylist = document.getElementById('sel-playlist');
+  var selDownload = document.getElementById('sel-download');
   var selCancel = document.getElementById('sel-cancel');
   var fsEl = document.getElementById('fs');
   var fsClose = document.getElementById('fs-close');
@@ -233,6 +254,7 @@
   var fsShuffle = document.getElementById('fs-shuffle');
   var fsRepeat = document.getElementById('fs-repeat');
   var fsShare = document.getElementById('fs-share');
+  var fsDownload = document.getElementById('fs-download');
   var fsCopy = document.getElementById('fs-copy');
   var fsLyrics = document.getElementById('fs-lyrics');
   var fsLyricsText = document.getElementById('fs-lyrics-text');
@@ -353,6 +375,7 @@
     if (audio.paused) audio.play().catch(function () {});
     else audio.pause();
   }
+  window.__playerToast = function (msg) { showToast(msg); };
   function showToast(msg) {
     if (!toastEl) return;
     toastEl.textContent = msg;
@@ -480,20 +503,18 @@
     var delta = Math.round(listened) - reported;
     if (delta < 1 || !currentId) return;
     reported += delta;
-    var payload = { track_id: currentId, listened_seconds: delta };
-    if (viaShare) payload.via = 'share';
-    var idf = identityFields();
-    payload.sid = idf.sid;
-    if (idf.oztoken) payload.oztoken = idf.oztoken;
-    var body = JSON.stringify(payload);
-    if (beacon && navigator.sendBeacon) {
-      navigator.sendBeacon('/api/player/listen', new Blob([body], { type: 'application/json' }));
-    } else {
-      fetch('/api/player/listen', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: body,
-      }).catch(function () {});
+    // event-sourced (dec 11, 2026): the delta goes to the outbox
+    // (assets/event-outbox.js) and syncs to /api/player/events;
+    // offline/flaky listens are queued, not lost. the beacon flag
+    // is legacy — the outbox flushes on pagehide itself.
+    if (window.PlayerEvents) {
+      var lt = tracks[currentId];
+      window.PlayerEvents.record({
+        type: 'listen', track_id: currentId, listened_seconds: delta,
+        via: viaShare ? 'share' : undefined,
+        title: lt && lt.local ? lt.title : undefined,
+        artist: lt && lt.local ? lt.artist : undefined,
+      });
     }
   }
   function logPlay() {
@@ -503,16 +524,15 @@
     // play event never double-counts time the server already has.
     var delta = Math.round(listened) - reported;
     reported = Math.round(listened);
-    var payload = { track_id: currentId, listened_seconds: delta };
-    if (viaShare) payload.via = 'share';
-    var idf = identityFields();
-    payload.sid = idf.sid;
-    if (idf.oztoken) payload.oztoken = idf.oztoken;
-    fetch('/api/player/play', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }).catch(function () {});
+    if (window.PlayerEvents) {
+      var pt = tracks[currentId];
+      window.PlayerEvents.record({
+        type: 'play', track_id: currentId, listened_seconds: delta,
+        via: viaShare ? 'share' : undefined,
+        title: pt && pt.local ? pt.title : undefined,
+        artist: pt && pt.local ? pt.artist : undefined,
+      });
+    }
   }
   function maybeLogPlay() {
     if (!logged && listened >= playThreshold()) logPlay();
@@ -562,7 +582,9 @@
       duration: Math.round(duration * 10) / 10,
       started_at: nowStartedAt,
       cover_url: (t && t.cover) ? t.cover : null,
-      listen_url: '/listen/' + currentId + '/',
+      title: t && t.local ? t.title : undefined,
+      artist: t && t.local ? t.artist : undefined,
+      listen_url: t && t.local ? '/local/' : '/listen/' + currentId + '/',
       // queue/shuffle/repeat ride along for the /remote/ page (the
       // state it renders): 1-based position, total, shuffle on/off,
       // repeat mode. additive — the /np reader ignores them.
@@ -670,9 +692,75 @@
       }
     }
   }
+  // ---- offline downloads (stage 3) --------------------------------
+  // actions call assets/offline.js; progress is a toast (real bytes
+  // for one track, n/total for a batch). large batches confirm
+  // first — an artist page can be hundreds of tracks.
+  function downloadTracks(ids) {
+    if (!window.PlayerOffline) {
+      showToast('offline downloads are not available in this browser');
+      return;
+    }
+    var list = ids.map(function (id) { return tracks[id]; })
+      .filter(function (t) { return t && !t.local; });
+    if (!list.length) { showToast('nothing to download'); return; }
+    var fresh = list.filter(function (t) {
+      return !window.PlayerOffline.isDownloaded(t.id);
+    });
+    if (!fresh.length) {
+      showToast(list.length === 1
+        ? 'already saved for offline'
+        : 'all ' + list.length + ' already saved for offline');
+      return;
+    }
+    if (fresh.length > 25 && !window.confirm(
+        'download ' + fresh.length + ' tracks for offline? ' +
+        'that is roughly ' + Math.round(fresh.length * 5.4) +
+        ' mb on this device.')) return;
+    showToast('downloading ' + fresh.length + ' track' +
+      (fresh.length === 1 ? '' : 's') + '…');
+    window.PlayerOffline.downloadMany(fresh, function (p) {
+      if (fresh.length === 1 && p.bytes) {
+        showToast('downloading "' + p.track.title + '" — ' +
+          Math.round(p.got / p.bytes * 100) + '%');
+      } else if (p.got === 0) {
+        showToast('downloading ' + (p.index + 1) + '/' + p.total +
+          ' — "' + p.track.title + '"');
+      }
+    }).then(function (res) {
+      showToast('saved ' + res.downloaded + ' track' +
+        (res.downloaded === 1 ? '' : 's') + ' for offline' +
+        (res.skipped ? ' (' + res.skipped + ' already saved)' : ''));
+    }).catch(function (err) {
+      showToast(err && err.message ? err.message : 'download failed');
+    });
+  }
+  function availableOffline(id) {
+    var t = tracks[id];
+    if (!t) return false;
+    if (t.local) return true;
+    return !!(window.PlayerOffline &&
+      window.PlayerOffline.isDownloaded(id));
+  }
+
   function loadTrack(id, autoplay) {
     var t = tracks[id];
     if (!t) return;
+    // offline: skip what is not on the device instead of stalling
+    // on a dead load (spec §3.3). advance through the queue to the
+    // next saved/local track; none left -> toast and stop.
+    if (!navigator.onLine && !availableOffline(id)) {
+      var nextPos = -1;
+      for (var qi = queuePos + 1; qi < queue.length; qi++) {
+        if (availableOffline(queue[qi])) { nextPos = qi; break; }
+      }
+      showToast('"' + t.title + '" is not available offline');
+      if (nextPos >= 0 && autoplay) {
+        queuePos = nextPos;
+        loadTrack(queue[queuePos], true);
+      }
+      return;
+    }
     finishTrack();
     stopNowHeartbeat();
     currentId = id;
@@ -809,10 +897,15 @@
       }
       shuffleOn = false;
     }
+    showToast(shuffleOn ? 'shuffle on' : 'shuffle off');
     renderFS();
   }
   function cycleRepeat() {
     repeatMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
+    // name the state out loud: all vs one differ only by a tiny
+    // badge on the button, which read as "repeat-one only" (oz,
+    // Dec 11, 2026). same toast idiom as volume/mute/visualizer.
+    showToast('repeat ' + repeatMode);
     renderFS();
   }
 
@@ -1061,6 +1154,14 @@
     if (vizRaf !== null) { cancelAnimationFrame(vizRaf); vizRaf = null; }
   }
   function setViz(on) {
+    // offline shell (stage 2): the 343 embed is cross-origin and
+    // never cached, so offline with the embed never loaded, turning
+    // viz on would unhide a blank iframe over the art. keep the art,
+    // say why, change no state.
+    if (on && !vizLoaded && navigator.onLine === false) {
+      showToast('visualizer needs a connection');
+      return;
+    }
     vizOn = !!on;
     if (fsEl) fsEl.classList.toggle('viz-on', vizOn);
     if (fsVizBtn) fsVizBtn.setAttribute('aria-pressed', vizOn ? 'true' : 'false');
@@ -1118,20 +1219,20 @@
     // do here — the viz just stays dark and the art is one toggle away.
   });
 
-  // ---- remote control (/remote/ page -> this session) ---------------
+  // ---- remote control (/remote/ page + MCP endpoint -> this session) --
   // postMessage can't reach across devices, so the server is the
-  // middleman: /remote/ POSTs a command to /api/player/command, this
-  // session polls for it and obeys. same command set as the laplaya
-  // postMessage channel (which lives on its own branch, not merged
-  // yet — this dispatcher is standalone against the internal
-  // functions, it does not depend on laplaya). oz-only: the poll
-  // runs only while this device holds an oz token (localstorage
-  // player:ozToken); a visitor session never polls, so it can never
-  // receive a command. the token rides in the query string over
-  // https, same as ?session= on the now endpoint.
-  // a command older than ~60s is stale and the server never delivers
-  // it; a delivered command is taken once (GET deletes it), so a
-  // tap can't land twice. unknown commands are ignored, never throw.
+  // middleman: a sender POSTs commands to /api/player/command
+  // (/remote/ with the oz token; the player MCP endpoint with a
+  // scoped command key that can send but never receive), this
+  // session polls for them (GET, oz token only) and obeys in order.
+  // oz-only: the poll runs only while this device holds an oz token
+  // (localstorage player:ozToken); a visitor session never polls, so
+  // it can never receive a command. the token rides in the query
+  // string over https, same as ?session= on the now endpoint.
+  // commands older than ~60s are stale and the server never
+  // delivers them; a delivered batch is taken once (GET deletes
+  // it), so a command can't land twice. unknown commands and
+  // unknown track ids are ignored with a toast, never throw.
   var REMOTE_POLL_MS = 5000;
   var remoteTimer = null;
   function seekTo(pos) {
@@ -1151,6 +1252,33 @@
     if (mode !== 'off' && mode !== 'all' && mode !== 'one') return;
     repeatMode = mode;
     renderFS();
+  }
+  // play-track / queue (MCP endpoint, dec 11, 2026): the registry
+  // only holds the current page's rows until ensureFullRegistry
+  // runs, so resolve the id against the full library first.
+  // play-track uses playFromList — the tap-replace path: queue is
+  // the track's view remainder when its row is on this page, just
+  // the track itself when it isn't. queue appends (addToQueue) or
+  // inserts after current (playNextItem) — the context menu's own
+  // functions, including their nothing-playing behavior.
+  function remoteTrack(cmd, args) {
+    var id = args.track_id;
+    if (typeof id !== 'string' || !id) return null;
+    return ensureFullRegistry().then(function () {
+      var t = tracks[id];
+      if (!t) { showToast('remote: unknown track'); return; }
+      var title = (typeof args.title === 'string' && args.title) || t.title || id;
+      if (cmd === 'play-track') {
+        playFromList(id);
+        showToast('remote: ' + title);
+      } else if (args.next) {
+        playNextItem(id);
+        showToast('remote: up next "' + title + '"');
+      } else {
+        addToQueue(id);
+        showToast('remote: queued "' + title + '"');
+      }
+    }).catch(function () { /* registry fetch failed: ignore */ });
   }
   function runRemoteCommand(cmd, args) {
     args = args || {};
@@ -1186,8 +1314,12 @@
         if (typeof args.mode === 'string') setRepeat(args.mode);
         else cycleRepeat();
       }
+      else if (cmd === 'play-track' || cmd === 'queue') {
+        return remoteTrack(cmd, args);
+      }
       // unknown command: ignored, never throws.
     } catch (e) { /* a bad remote command must never break playback */ }
+    return null;
   }
   function pollRemoteCommands() {
     var tok = ozToken();
@@ -1195,9 +1327,22 @@
     fetch('/api/player/command?oztoken=' + encodeURIComponent(tok))
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d && d.ok && d.cmd && typeof d.cmd.cmd === 'string') {
-          runRemoteCommand(d.cmd.cmd, d.cmd.args || {});
-        }
+        if (!d || !d.ok) return;
+        // current shape { cmds: [...] }; tolerate the pre-queue
+        // { cmd: {...} | null } shape during transition.
+        var cmds = Array.isArray(d.cmds) ? d.cmds
+          : (d.cmd && typeof d.cmd.cmd === 'string' ? [d.cmd] : []);
+        // execute in order: play-track/queue resolve async (full
+        // registry), so chain — a pause sent after a play-track
+        // must land after it, not before it starts.
+        var chain = Promise.resolve();
+        cmds.forEach(function (c) {
+          if (!c || typeof c.cmd !== 'string') return;
+          chain = chain.then(function () {
+            return runRemoteCommand(c.cmd, c.args || {});
+          });
+        });
+        return chain;
       })
       .catch(function () { /* offline: next poll retries */ });
   }
@@ -1339,6 +1484,13 @@
       fsRepeat.classList.toggle('on', repeatMode !== 'off');
       var repOne = fsRepeat.querySelector('.rep-one');
       if (repOne) repOne.hidden = repeatMode !== 'one';
+    }
+    if (fsDownload) {
+      var saved = t && !t.local && window.PlayerOffline &&
+        window.PlayerOffline.isDownloaded(t.id);
+      fsDownload.hidden = !t || !!t.local;
+      fsDownload.textContent = saved
+        ? 'saved for offline — remove' : 'download for offline';
     }
     renderFSLyrics();
     renderQueueSheet();
@@ -1594,6 +1746,17 @@
         copyBtn.type = 'button';
         copyBtn.textContent = 'copy link';
         copyBtn.addEventListener('click', function () { copyPlaylistLink(p.id); });
+        var dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.textContent = 'download';
+        dlBtn.setAttribute('aria-label', 'download playlist for offline');
+        dlBtn.addEventListener('click', function () {
+          ensureFullRegistry().then(function () {
+            return api('/api/player/playlist?id=' + encodeURIComponent(p.id));
+          }).then(function (d2) {
+            downloadTracks((d2 && d2.playlist && d2.playlist.tracks) || []);
+          }).catch(function () { showToast('could not load the playlist'); });
+        });
         var delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.textContent = 'delete';
@@ -1618,6 +1781,7 @@
         });
         li.appendChild(name);
         li.appendChild(playBtn);
+        li.appendChild(dlBtn);
         li.appendChild(copyBtn);
         li.appendChild(delBtn);
         // the playlist's tracks, behind an expander — loaded once, on
@@ -1758,7 +1922,9 @@
   }
   function openChooser(trackIds, onDone) {
     closeChooser();
-    trackIds = (trackIds || []).filter(function (id) { return tracks[id]; });
+    trackIds = (trackIds || []).filter(function (id) {
+      return tracks[id] && !tracks[id].local;
+    });
     if (!trackIds.length) return;
     var first = tracks[trackIds[0]];
     chooser = document.createElement('div');
@@ -1851,15 +2017,49 @@
       ['play now', function () { closeCtx(); playFromList(id); }],
       ['play next', function () { closeCtx(); playNextItem(id); }],
       ['add to queue', function () { closeCtx(); addToQueue(id); }],
-      ['add to playlist…', function () { closeCtx(); openChooser([id]); }],
-      [t.onSuno
+    ];
+    if (t.local) {
+      // local file: no server surfaces (playlist/share/copy), just
+      // removal from this device.
+      items.push(['remove local file', function () {
+        closeCtx();
+        if (window.PlayerOffline) {
+          window.PlayerOffline.removeLocal(id).then(function () {
+            showToast('removed "' + t.title + '" from this device');
+            if (window.PlayerOffline.renderLocalPage) {
+              window.PlayerOffline.renderLocalPage();
+            }
+          });
+        }
+      }]);
+    } else {
+      var saved = window.PlayerOffline &&
+        window.PlayerOffline.isDownloaded(id);
+      items.push(saved
+        ? ['remove offline download', function () {
+            closeCtx();
+            window.PlayerOffline.removeDownload(id).then(function () {
+              showToast('removed the offline copy of "' + t.title + '"');
+            });
+          }]
+        : ['download for offline', function () {
+            closeCtx(); downloadTracks([id]);
+          }]);
+      items.push(['add to playlist…', function () {
+        closeCtx(); openChooser([id]);
+      }]);
+      items.push([t.onSuno
         ? 'share to tacitus · remix on suno'
         : 'share to tacitus · remix on suno (not on suno yet)',
-       function () { closeCtx(); shareTrack(id); }],
-      ['copy track link', function () { closeCtx(); copyLink(id); }],
-      ['copy short link', function () { closeCtx(); copyShortLink(id); }],
-      ['select multiple', function () { closeCtx(); enterSelect(id); }],
-    ];
+       function () { closeCtx(); shareTrack(id); }]);
+      items.push(['copy track link', function () {
+        closeCtx(); copyLink(id);
+      }]);
+      items.push(['copy short link', function () {
+        closeCtx(); copyShortLink(id);
+      }]);
+    }
+    items.push(['select multiple', function () { closeCtx(); enterSelect(id); }]);
     // when the tap setting is "add", a plain tap never replaces the
     // queue — so the menu offers the replace path explicitly, right
     // after "play now". with the default "replace" the existing "add
@@ -1868,11 +2068,18 @@
     if (settings.tap === 'add') {
       items.splice(1, 0, ['replace queue with this view', function () { closeCtx(); playFromList(id); }]);
     }
-    // delete is offered only for downloaded tracks and only while this
-    // browser holds a live /add passcode session — visitors never see
-    // the entry at all, not even a disabled one.
-    if (t.added && addAuthed) {
-      items.push(['delete from library', function () { closeCtx(); deleteLibraryTrack(id); }]);
+    // delete is offered only for downloaded tracks, and only to an
+    // oz browser (deleteOffered): with a live /add session it deletes
+    // in place; known-oz with a dead session it routes to /add/ to
+    // log in first, toast saying why. visitors never see the entry
+    // at all, not even a disabled one.
+    if (t.added && deleteOffered()) {
+      items.push(['delete from library', function () {
+        closeCtx();
+        if (addAuthed) { deleteLibraryTrack(id); return; }
+        showToast('log in at /add to delete downloaded tracks');
+        spaNavigate('/add/', true);
+      }]);
     }
     items.forEach(function (it) {
       var b = document.createElement('button');
@@ -1924,7 +2131,8 @@
       var d = res.body || {};
       if (d.error) {
         // the service error, verbatim. a 401 also means the session is
-        // gone, so the entry stops being offered until a fresh login.
+        // gone, so the entry switches to routing to /add/ to log in
+        // (deleteOffered still holds for a known-oz browser).
         if (res.status === 401) addAuthed = false;
         showToast(d.error);
         return;
@@ -2250,6 +2458,7 @@
     });
   }
   document.querySelectorAll('ul.tracks').forEach(wireTrackList);
+  window.__playerWireTrackList = wireTrackList;
 
   // (+ button on each row lives in registerRow above, so rows added
   // after load get one too.)
@@ -2552,6 +2761,23 @@
   if (fsRepeat) fsRepeat.addEventListener('click', cycleRepeat);
   if (fsShare) fsShare.addEventListener('click', function () { if (currentId) shareTrack(currentId); });
   if (fsCopy) fsCopy.addEventListener('click', function () { if (currentId) copyLink(currentId); });
+  if (fsDownload) fsDownload.addEventListener('click', function () {
+    if (!currentId || !window.PlayerOffline) return;
+    var t = tracks[currentId];
+    if (!t || t.local) return;
+    if (window.PlayerOffline.isDownloaded(currentId)) {
+      window.PlayerOffline.removeDownload(currentId).then(function () {
+        showToast('removed the offline copy of "' + t.title + '"');
+        renderFS();
+      });
+    } else {
+      downloadTracks([currentId]);
+      // label flips when the download lands (changed event below)
+    }
+  });
+  document.addEventListener('laplaya-offline-changed', function () {
+    renderFS();
+  });
   if (fsQueueBtn) fsQueueBtn.addEventListener('click', openSheet);
   if (qsClose) qsClose.addEventListener('click', closeSheet);
   if (qsBackdrop) qsBackdrop.addEventListener('click', closeSheet);
@@ -2608,6 +2834,28 @@
     if (filterBtn) filterBtn.hidden = onSettings;
     if (selToggle) selToggle.hidden = onSettings;
   }
+  // artist/album pages get a download-all for the list on the page
+  // (group download where the ui already groups; the index groups
+  // are whole collections, so select mode covers those instead).
+  function injectGroupDownload() {
+    var path = window.location.pathname || '';
+    if (!/^\/(artist|album)\/[^/]+\/$/.test(path)) return;
+    var main = document.querySelector('#spa-content main');
+    var ul = main && main.querySelector('ul.tracks');
+    if (!main || !ul || main.querySelector('.group-download')) return;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'group-download';
+    btn.textContent = 'download all for offline';
+    btn.addEventListener('click', function () {
+      var ids = [];
+      ul.querySelectorAll('a.t[data-id]').forEach(function (a) {
+        ids.push(a.getAttribute('data-id'));
+      });
+      downloadTracks(ids);
+    });
+    main.insertBefore(btn, ul);
+  }
   function refreshPageEls() {
     plSec = document.getElementById('playlists');
     plList = document.getElementById('playlist-list');
@@ -2633,6 +2881,7 @@
   }
   refreshPageEls();
   applyHeaderForPage();
+  injectGroupDownload();
   // multi-select bar
   if (selToggle) selToggle.addEventListener('click', function () {
     if (selecting) exitSelect();
@@ -2702,6 +2951,12 @@
     var ids = orderedSelection();
     if (!ids.length) return;
     openChooser(ids, function () { exitSelect(); });
+  });
+  if (selDownload) selDownload.addEventListener('click', function () {
+    var ids = orderedSelection();
+    if (!ids.length) return;
+    downloadTracks(ids);
+    exitSelect();
   });
   if (selCancel) selCancel.addEventListener('click', exitSelect);
   // dismiss overlays
@@ -2814,6 +3069,8 @@
     if (document.getElementById('settings')) return 'settings';
     if (document.getElementById('stats')) return 'recaps';
     if (document.getElementById('now-state')) return 'now';
+    if (document.getElementById('offline-list')) return 'offline';
+    if (document.getElementById('local-list')) return 'local';
     return null;
   }
   function teardownPageModule() {
@@ -2821,6 +3078,8 @@
     else if (activePageModule === 'settings' && window.__spaSettings) window.__spaSettings.destroy();
     else if (activePageModule === 'recaps' && window.__spaRecaps) window.__spaRecaps.destroy();
     else if (activePageModule === 'now' && window.__spaNow) window.__spaNow.destroy();
+    else if (activePageModule === 'offline' && window.__spaOffline) window.__spaOffline.destroy();
+    else if (activePageModule === 'local' && window.__spaLocal) window.__spaLocal.destroy();
     activePageModule = null;
   }
   function initPageModule() {
@@ -2830,11 +3089,18 @@
     else if (activePageModule === 'settings' && window.__spaSettings) window.__spaSettings.init();
     else if (activePageModule === 'recaps' && window.__spaRecaps) window.__spaRecaps.init();
     else if (activePageModule === 'now' && window.__spaNow) window.__spaNow.init();
+    else if (activePageModule === 'offline' && window.__spaOffline) window.__spaOffline.init();
+    else if (activePageModule === 'local' && window.__spaLocal) window.__spaLocal.init();
+    if (window.__spaOfflineSettings) window.__spaOfflineSettings.init();
   }
   function isSpaPath(path) {
-    return /^\/(?:files\/|artists\/|albums\/|artist\/[^/]+\/|album\/[^/]+\/|playlists\/|settings\/|recaps\/|add\/|now\/|now\/[^/]+\/)?$/.test(path);
+    return /^\/(?:files\/|artists\/|albums\/|artist\/[^/]+\/|album\/[^/]+\/|playlists\/|settings\/|recaps\/|add\/|now\/|now\/[^/]+\/|offline\/|local\/)?$/.test(path);
   }
   function afterSwap() {
+    // the /add session may have changed on the page just left (a login
+    // at /add, most of all) — re-probe so the delete entry deletes in
+    // place again instead of routing back to /add/ until a reload.
+    checkAddAuth();
     exitSelect();
     closeCtx();
     closeChooser();
@@ -2852,6 +3118,8 @@
     pageFlatLists();
     refreshPageEls();
     applyHeaderForPage();
+    injectGroupDownload();
+    if (window.PlayerOffline) window.PlayerOffline.decorateRows(document);
     applyFilter();
     markPlayingRow();
     renderFS();

@@ -1,4 +1,6 @@
 // POST /api/player/auth — log a device in as oz. public, no auth on
+// consolidated dec 11, 2026: underscore module dispatched by router.js;
+// the public url is unchanged (vercel.json rewrite).
 // the endpoint itself (the passcode IS the auth): body { passcode }.
 // the server SHA-256-compares it against env PLAYER_OZ_PASSCODE_HASH
 // (set at deploy time — hash of the existing /add passcode; the value

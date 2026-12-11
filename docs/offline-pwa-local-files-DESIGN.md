@@ -1,6 +1,60 @@
 # la.playa offline / PWA / local files — design spec
 
-status: spec only, Dec 9, 2026. nothing here is built yet.
+status: stage 1 built Dec 11, 2026 (event-sourced listen tracking);
+stage 2 built Dec 11, 2026 (service worker app shell, below);
+stage 3 built Dec 11, 2026 (downloads + local files, below) —
+oz's sequence complete. oz's sequence (Dec 11, 2026): (1) tracking
+outbox + batch ingest, (2) service worker shell, (3) downloads +
+local files. stage 1 supersedes this spec's listen-counting
+assumptions (§5): events are event-sourced, not delta posts with a
+queue — client writes every play/listen event to an IndexedDB
+outbox (assets/event-outbox.js, cap 5000), syncs batches to
+POST /api/player/events, server dedupes by event_id (90-day marks)
+and stores ts = client_ts so offline listens attribute to the day
+they happened. /api/player/play + /listen remain live for legacy
+clients; the player no longer posts to them.
+
+stage 2 as built (§2, with deviations): SW_TEMPLATE in build.py →
+/sw.js at root, registration in the chrome (every shell page incl.
+share/listen; /remote/ deliberately excluded), skipWaiting +
+clients.claim, no forced reload (playback survives updates).
+deviations from §2, both because the library rebuilds every ~15 min
+via cron: (a) BUILD_ID hashes the shell code, not data.json — a
+data-only rebuild must not churn the worker or re-precache ~420 KB
+of shell; (b) navigations are network-first with last-visited
+fallback, not cache-first — online never sees a stale shell against
+a new api. data.json (3.3 MB) is seeded best-effort into a stable
+cache at install and revalidated stale-while-revalidate, not
+precached into the versioned shell. fonts total 37 MB: only
+gohufont seeded, other families runtime-cache capped at 40. cover
+art cache-first capped at 300, visited pages capped at 200, theme
+selector stale-while-revalidate. /api/*, audio, and the 343 iframe
+are never intercepted; viz toggle offline (embed never loaded)
+keeps the art and toasts. manifest gained explicit id + scope "/"
+(ios web-app identity). laplaya-audio-v1 is already preserved by
+the activate cleanup for stage 3.
+
+stage 3 as built (§3-§5): assets/offline.js owns both collections.
+downloads: sequential batch fetch with real byte progress into
+laplaya-audio-v1 (audio + cover), idb records reconciled against
+cache keys on load (evicted = "missing — re-download"); the worker
+serves saved audio with 206 range slicing (open/suffix/416) and
+passes unsaved audio through storing nothing. actions: context
+menu, select bar, playlist button, artist/album download-all
+(confirm past 25), full-screen toggle; saved badge on rows;
+offline queue skips unsaved tracks with a toast. local files:
+picker + drag/drop on /local/, accept-by-extension (ios files app
+empty type) with a duration probe as decode validation, minimal
+id3v2 reader + filename fallback (no dependency), idb blobs,
+local:<sha256(name+size)> ids, same-file reimport replaces.
+listens + now-playing carry local: ids with sanitized
+title/artist; stats count them in personal totals, source 'local'.
+shared pool, 2 gb soft cap (settings + /offline/), persist()
+requested on first save and reported honestly. deviations: none
+from §3-§5 substance; §6's assets/local.js folded into
+assets/offline.js (one manager, two pages), and group download
+covers artist/album/playlist/select rather than index groups
+(whole collections — select mode is the deliberate path there).
 
 ## 0. what this is, and what it is not
 

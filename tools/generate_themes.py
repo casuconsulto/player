@@ -3,13 +3,18 @@
 
 Model (oz, Dec 10, 2026): a theme is a reskin (a visual language);
 a palette is a color scheme inside a theme, wherever the theme has
-palettes. terminal keeps its 34 palettes; bbs has five classics
-(navy/amber/green/white/c64, defined below); hub and playa are
-single-palette (hub's palette IS the site language, playa's palette
-IS its identity), so they have one bare rule each and no palette
-attribute. the bare :root[data-theme="terminal"] / [data-theme="bbs"]
-rules hold each theme's default palette, so a missing palette still
-looks like its theme; the [data-palette="..."] rules override them.
+palettes. terminal keeps its 34 palettes; bbs has eight (ansi /
+teal / magenta / mono from the central definitions, amber / green /
+white / c64 the player's phosphors — merged into the central set
+dec 11, 2026, oz's call; ansi is the old navy under its central
+name, same hand-set colors); hub is single-palette
+(its palette IS the site language), so it has one bare rule and no
+palette attribute. playa was extracted to the central themes repo
+(ozmos343/themes, dec 11, 2026) and is vendored back as
+assets/themes-playa.css — this generator no longer emits it. the
+bare :root[data-theme="terminal"] / [data-theme="bbs"] rules hold
+each theme's default palette, so a missing palette still looks like
+its theme; the [data-palette="..."] rules override them.
 
 Terminal palettes: mbadolato/iTerm2-Color-Schemes, one .itermcolors
 file each (palettes in tools/schemes.json). Mapping (same as
@@ -27,7 +32,7 @@ toward fg), --line-strong (dashed/emphasis borders, 20% toward fg),
 --dim (disabled/dim elements, 35% toward fg), --tint (hover/selected
 tint — pane2 on terminal palettes), --tint2 (playing/active tint —
 bg 12% toward green, so the playing row keeps its green glow on
-every palette). hub + playa + bbs-navy are hand-set below.
+every palette). hub + bbs-navy are hand-set below.
 
 The base :root (defaults: hub theme, see build.py) lives in the CSS
 template; this file only holds the per-theme overrides. regenerate,
@@ -94,11 +99,12 @@ def scheme_vars(s):
         "--on-pink": on_color(pink),
     }
 
-# hand-designed themes (not terminal schemes). playa is the player's
-# current look, kept exactly as an option the way hardchats kept
-# phosphor; hub is the site's visual language and the default. derived
-# values (row/line-strong/dim/tint2) use the same mixes as the terminal
-# schemes, from each theme's own bg/fg/green — except where noted.
+# hand-designed themes (not terminal schemes). hub is the site's
+# visual language and the default. (playa, formerly hand-set here,
+# now lives in ozmos343/themes as themes/playa.json and is vendored
+# as assets/themes-playa.css.) derived values (row/line-strong/dim/
+# tint2) use the same mixes as the terminal schemes, from each
+# theme's own bg/fg/green — except where noted.
 def hand_vars(bg, fg, green, line, text, muted, amber, pink, cyan, red,
               tint, tint2, on_green, on_cyan, on_pink, pane, pane2):
     return {"--bg": bg, "--pane": pane, "--pane2": pane2,
@@ -110,12 +116,6 @@ def hand_vars(bg, fg, green, line, text, muted, amber, pink, cyan, red,
             "--on-cyan": on_cyan, "--on-pink": on_pink}
 
 EXTRA = {
- "playa": {
-   "comment": "la.playa's current look, kept exactly: true black, pale mint text, phosphor green + teal cyan + hot pink. the default before themes existed.",
-   # playa keeps every current value verbatim, so the mixes are
-   # overridden back to the exact current hexes below.
-   "vars": {"--bg": "#050505", "--pane": "#0a0a0a", "--pane2": "#111111", "--row": "#111111", "--line": "#222222", "--line-strong": "#333333", "--dim": "#555555", "--text": "#d8ffe9", "--muted": "#9aa79f", "--green": "#00ff66", "--amber": "#ffb000", "--pink": "#ff00c8", "--cyan": "#00e5d0", "--red": "#ff5d8f", "--tint": "#131a13", "--tint2": "#0d2b18", "--on-green": "#050505", "--on-cyan": "#050505", "--on-pink": "#050505"},
- },
  "hub": {
    "comment": "the hub's own palette, read from projects-hub/assets/site.css: warm off-white ink, gold amber, hot magenta, teal cyan on true black. the global default.",
    "vars": hand_vars("#050505", "#eceade", "#00ff66", "#26261f", "#eceade", "#a3a294", "#e8a020", "#ff00c8", "#00e5d0", "#ff2a00", "#131a13", "#0d2b18", "#04140a", "#04140a", "#04140a", "#0b0b0a", "#0e0e0c"),
@@ -178,13 +178,57 @@ BBS_PALETTES = {
  },
 }
 
+# bbs palettes from the central definitions (ozmos343/themes
+# themes/bbs.json), resolved through adapters/player.json — values
+# copied from `python3 generate.py themes/bbs.json --adapter player`
+# in that repo (dec 11, 2026). embedded so this generator stays
+# reproducible from the player repo alone; if the central teal /
+# magenta / mono definitions change, re-copy from that command.
+# ansi is NOT here: it is the hand-set navy above under its central
+# name, emitted as its own explicit rule below.
+BBS_CENTRAL = {
+ "teal": {
+   "name": "Teal (central)",
+   "vars": {"--bg": "#00181c", "--pane": "#00262b", "--pane2": "#00202b",
+            "--row": "#0f4c52", "--line": "#0f4c52", "--line-strong": "#14606a",
+            "--dim": "#7fb3ad", "--text": "#d0f4f0", "--muted": "#7fb3ad",
+            "--green": "#00ff9d", "--amber": "#ffd94d", "--pink": "#c9a227",
+            "--cyan": "#00e5d0", "--red": "#ff6b81", "--tint": "#06333d",
+            "--tint2": "#06331f", "--on-green": "#00181c",
+            "--on-cyan": "#00181c", "--on-pink": "#d0f4f0"},
+ },
+ "magenta": {
+   "name": "Magenta (central)",
+   "vars": {"--bg": "#1c002b", "--pane": "#2b0040", "--pane2": "#33004d",
+            "--row": "#5c2a8a", "--line": "#5c2a8a", "--line-strong": "#7a3aa8",
+            "--dim": "#b88ac4", "--text": "#f4d0f7", "--muted": "#b88ac4",
+            "--green": "#00ff66", "--amber": "#ffd700", "--pink": "#ffd700",
+            "--cyan": "#ff00ff", "--red": "#ff5f5f", "--tint": "#3d0a55",
+            "--tint2": "#0a2b12", "--on-green": "#1c002b",
+            "--on-cyan": "#1c002b", "--on-pink": "#f4d0f7"},
+ },
+ "mono": {
+   "name": "Mono (central)",
+   "vars": {"--bg": "#0a0a0a", "--pane": "#141414", "--pane2": "#101010",
+            "--row": "#333333", "--line": "#333333", "--line-strong": "#444444",
+            "--dim": "#949494", "--text": "#e8e8e8", "--muted": "#949494",
+            "--green": "#b7ffb7", "--amber": "#ffe98f", "--pink": "#a8a86b",
+            "--cyan": "#ffffff", "--red": "#ff9f9f", "--tint": "#222222",
+            "--tint2": "#1c2018", "--on-green": "#0a0a0a",
+            "--on-cyan": "#0a0a0a", "--on-pink": "#e8e8e8"},
+ },
+}
+
 lines = []
 lines.append("/* la.playa themes — generated by tools/generate_themes.py")
 lines.append("   model: theme = reskin (visual language, see")
 lines.append("   assets/themes-language.css); palette = color scheme inside")
-lines.append("   a theme. terminal keeps 34 palettes, bbs has 5 (navy /")
-lines.append("   amber / green / white / c64); hub and playa are")
-lines.append("   single-palette, one bare rule each. the bare")
+lines.append("   a theme. terminal keeps 34 palettes, bbs has 8 (ansi /")
+lines.append("   teal / magenta / mono central, amber / green / white /")
+lines.append("   c64 the player's phosphors; ansi is the old navy renamed,")
+lines.append("   same hand-set colors, navy kept as an alias rule); hub is")
+lines.append("   single-palette, one bare rule. playa lives in")
+lines.append("   ozmos343/themes and is vendored as assets/themes-playa.css.")
 lines.append("   :root[data-theme=\"terminal\"] / [data-theme=\"bbs\"] rules")
 lines.append("   hold each theme's default palette, so a missing palette")
 lines.append("   still looks like its theme.")
@@ -201,10 +245,9 @@ lines.append("   terminal palettes), --tint2 the playing/active tint (bg")
 lines.append("   12% toward green). --on-green/--on-cyan/--on-pink (text")
 lines.append("   on the green/cyan/pink buttons) are computed per palette")
 lines.append("   so they stay readable on light and dark grounds.")
-lines.append("   playa + hub + bbs-navy are hand-set (see comments). the")
-lines.append("   base :root in style.css holds the hub defaults; the hub")
-lines.append("   rule here restates them, so every theme is listed in one")
-lines.append("   place. regenerate, don't hand-edit. */")
+lines.append("   hub + bbs-navy are hand-set (see comments). the base")
+lines.append("   :root in style.css holds the hub defaults; the hub rule")
+lines.append("   here restates them. regenerate, don't hand-edit. */")
 lines.append("")
 for name, spec in EXTRA.items():
     lines.append(f"/* {name}: {spec['comment']} */")
@@ -213,14 +256,28 @@ for name, spec in EXTRA.items():
         lines.append(f"  {k}: {spec['vars'][k]};")
     lines.append("}")
     lines.append("")
-# bbs navy as an explicit palette rule too, so every stored palette
-# has a matching rule (same values as the bare bbs rule above).
-lines.append("/* bbs / navy (default — the hand-set values, restated) */")
-lines.append(':root[data-theme="bbs"][data-palette="navy"] {')
-for k in VAR_ORDER:
-    lines.append(f"  {k}: {EXTRA['bbs']['vars'][k]};")
-lines.append("}")
-lines.append("")
+# bbs ansi (= the old navy, renamed to its central id; same hand-set
+# values as the bare bbs rule above) as an explicit palette rule, so
+# every stored palette has a matching rule. navy stays as an alias
+# rule for any pre-adoption stored state that still names it.
+for _slug, _label in (("ansi", "ansi (default — the hand-set navy values, restated)"),
+                      ("navy", "navy (legacy alias of ansi)")):
+    lines.append(f"/* bbs / {_label} */")
+    lines.append(f':root[data-theme="bbs"][data-palette="{_slug}"] {{')
+    for k in VAR_ORDER:
+        lines.append(f"  {k}: {EXTRA['bbs']['vars'][k]};")
+    lines.append("}")
+    lines.append("")
+for slug in ("teal", "magenta", "mono"):
+    s = BBS_CENTRAL[slug]
+    v = s["vars"]
+    lines.append(f"/* bbs / {s['name']} (ozmos343/themes via player adapter) */")
+    lines.append(f':root[data-theme="bbs"][data-palette="{slug}"] {{')
+    for k in VAR_ORDER:
+        lines.append(f"  {k}: {v[k]};")
+    lines.append("}")
+    lines.append("")
+    print(f"bbs/{slug:24s} text/bg {contrast(v['--text'], v['--bg']):5.2f}  muted/bg {contrast(v['--muted'], v['--bg']):5.2f}  on-green/green {contrast(v['--on-green'], v['--green']):5.2f}  on-cyan/cyan {contrast(v['--on-cyan'], v['--cyan']):5.2f}  on-pink/pink {contrast(v['--on-pink'], v['--pink']):5.2f}")
 for slug in sorted(BBS_PALETTES):
     s = BBS_PALETTES[slug]
     v = scheme_vars(s)

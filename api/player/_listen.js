@@ -1,4 +1,6 @@
 // POST /api/player/listen — log a chunk of listened time. public, no auth
+// consolidated dec 11, 2026: underscore module dispatched by router.js;
+// the public url is unchanged (vercel.json rewrite).
 // (same standing as /api/player/play, oz, Dec 7, 2026). the client sends
 // one of these on pause, on ended, and on pagehide, carrying only the
 // seconds played since the last send. body { track_id, listened_seconds, via? }.

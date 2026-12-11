@@ -1,0 +1,340 @@
+// service worker checks (stage 2, dec 11, 2026): routing, strategies,
+// install/activate lifecycle, caps — the generated /sw.js run in a vm
+// with mocked caches/fetch. requires `python3 build.py` first (sw.js +
+// index.html are build products). run: node --test tests/sw.test.js
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.join(__dirname, '..');
+const ORIGIN = 'https://tunes.casuconsulto.click';
+const SW_PATH = path.join(ROOT, 'sw.js');
+
+function loadSW() {
+  assert.ok(fs.existsSync(SW_PATH), 'sw.js missing — run python3 build.py');
+  const code = fs.readFileSync(SW_PATH, 'utf8');
+  const listeners = {};
+  const state = {
+    online: true,
+    fetchLog: [],
+    skipWaiting: false,
+    claimed: false,
+    caches: new Map(), // name -> Map(key -> {status, body, type})
+  };
+
+  function keyOf(request) {
+    const raw = typeof request === 'string' ? request : request.url;
+    return new URL(raw, ORIGIN).href;
+  }
+  function mockResponse(entry) {
+    const r = new Response(entry.body, { status: entry.status || 200 });
+    if (entry.type) Object.defineProperty(r, 'type', { value: entry.type });
+    return r;
+  }
+  function openCache(name) {
+    if (!state.caches.has(name)) state.caches.set(name, new Map());
+    const store = state.caches.get(name);
+    return Promise.resolve({
+      match(request) {
+        const entry = store.get(keyOf(request));
+        return Promise.resolve(entry ? mockResponse(entry) : undefined);
+      },
+      put(request, response) {
+        return response.clone().text().then((body) => {
+          store.set(keyOf(request),
+            { status: response.status, body, type: response.type });
+        });
+      },
+      addAll(requests) {
+        return Promise.all(requests.map((request) =>
+          mockFetch(request).then((response) => {
+            if (!response.ok) throw new Error('addAll failed: ' + keyOf(request));
+            return this.put(request, response);
+          })));
+      },
+      keys() {
+        return Promise.resolve([...store.keys()].map((url) => ({ url })));
+      },
+      delete(request) {
+        return Promise.resolve(store.delete(keyOf(request)));
+      },
+    });
+  }
+  const caches = {
+    open: openCache,
+    keys: () => Promise.resolve([...state.caches.keys()]),
+    delete: (name) => Promise.resolve(state.caches.delete(name)),
+  };
+  function mockFetch(request) {
+    const url = keyOf(request);
+    state.fetchLog.push(url);
+    if (!state.online) return Promise.reject(new Error('offline'));
+    return Promise.resolve(new Response('net:' + url, { status: 200 }));
+  }
+  class FakeRequest {
+    constructor(url, opts) {
+      this.url = new URL(url, ORIGIN).href;
+      this.method = (opts && opts.method) || 'GET';
+      this.mode = 'cors';
+      this.destination = '';
+    }
+  }
+  const self = {
+    location: { origin: ORIGIN },
+    addEventListener: (name, fn) => { listeners[name] = fn; },
+    skipWaiting: () => { state.skipWaiting = true; return Promise.resolve(); },
+    clients: { claim: () => { state.claimed = true; return Promise.resolve(); } },
+  };
+  vm.runInNewContext(code, {
+    self, caches, fetch: mockFetch, Request: FakeRequest, Response, URL, console,
+  });
+
+  async function dispatch(type, request) {
+    const event = {
+      request,
+      waits: [],
+      response: null,
+      waitUntil(p) { this.waits.push(Promise.resolve(p)); },
+      respondWith(p) { this.response = Promise.resolve(p); },
+    };
+    listeners[type](event);
+    const response = event.response ? await event.response : null;
+    await Promise.all(event.waits);
+    // let fire-and-forget waitUntil chains (trim) settle
+    await new Promise((r) => setImmediate(r));
+    await Promise.all(event.waits);
+    return { event, response, intercepted: event.response !== null };
+  }
+  function req(url, opts) {
+    return Object.assign(
+      { url: new URL(url, ORIGIN).href, method: 'GET', mode: 'cors', destination: '' },
+      opts || {});
+  }
+  return { state, dispatch, req, code };
+}
+
+test('build products carry the stage-2 wiring', () => {
+  const { code } = loadSW();
+  assert.ok(!code.includes('__BUILD_ID__'), 'BUILD_ID substituted');
+  assert.ok(!code.includes('__PRECACHE__'), 'precache substituted');
+  const index = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(index.includes("navigator.serviceWorker.register('/sw.js')"),
+    'shell registers /sw.js');
+  const remote = fs.readFileSync(path.join(ROOT, 'remote/index.html'), 'utf8');
+  assert.ok(!remote.includes('serviceWorker'), '/remote/ does not register');
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  assert.strictEqual(manifest.id, '/');
+  assert.strictEqual(manifest.scope, '/');
+  assert.strictEqual(manifest.start_url, '/');
+  const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  const swHeaders = (vercel.headers || []).find((h) => h.source === '/sw.js');
+  assert.ok(swHeaders, 'vercel.json has /sw.js headers');
+  assert.ok(swHeaders.headers.some((h) =>
+    h.key === 'Cache-Control' && h.value.includes('no-store')));
+  const cron = fs.readFileSync(path.join(ROOT, 'tunes-add-rebuild.sh'), 'utf8');
+  assert.ok(/cp -r .*sw\.js .*offline\.html/.test(cron),
+    'cron deploy copy set includes sw.js + offline.html');
+});
+
+test('precache urls all exist on disk', () => {
+  const { code } = loadSW();
+  const m = code.match(/var PRECACHE = (\[.*?\]);/);
+  assert.ok(m, 'precache list found');
+  for (const url of JSON.parse(m[1])) {
+    assert.ok(fs.existsSync(path.join(ROOT, url)), url + ' exists');
+  }
+});
+
+test('install precaches shell, seeds / + data.json, skipWaiting', async () => {
+  const { state, dispatch } = loadSW();
+  await dispatch('install');
+  assert.ok(state.skipWaiting);
+  const shell = [...state.caches.keys()].find((n) => n.startsWith('laplaya-shell-v'));
+  assert.ok(shell, 'versioned shell cache created');
+  assert.ok(state.caches.get(shell).size >= 20, 'shell precached');
+  assert.ok(state.caches.get('laplaya-pages-v1').has(ORIGIN + '/'), '/ seeded');
+  assert.ok(state.caches.get('laplaya-pages-v1').has(ORIGIN + '/offline/'),
+    '/offline/ seeded');
+  assert.ok(state.caches.get('laplaya-pages-v1').has(ORIGIN + '/local/'),
+    '/local/ seeded');
+  assert.ok(state.caches.get('laplaya-data-v1').has(ORIGIN + '/data.json'),
+    'data.json seeded');
+  assert.ok(state.caches.get('laplaya-fonts-v1').size === 2, 'gohufont seeded');
+});
+
+test('activate deletes old shell, keeps stable + audio caches, claims', async () => {
+  const { state, dispatch } = loadSW();
+  await dispatch('install');
+  state.caches.set('laplaya-shell-vOLD', new Map());
+  state.caches.set('laplaya-audio-v1', new Map([[ORIGIN + '/x.mp3', { body: 'a' }]]));
+  state.caches.set('someone-elses-cache', new Map());
+  await dispatch('activate');
+  assert.ok(state.claimed);
+  assert.ok(!state.caches.has('laplaya-shell-vOLD'), 'old shell deleted');
+  assert.ok(state.caches.has('laplaya-audio-v1'), 'stage-3 audio cache preserved');
+  assert.ok(state.caches.has('laplaya-pages-v1'), 'pages preserved');
+  assert.ok(state.caches.has('someone-elses-cache'), 'foreign cache untouched');
+});
+
+test('api, non-get, viz iframe are never intercepted', async () => {
+  const { dispatch, req } = loadSW();
+  await dispatch('install');
+  const cases = [
+    req('/api/player/events', { method: 'POST' }),
+    req('/api/player/command?oztoken=x'),
+    req('/api/player/now'),
+    req('/settings/', { method: 'POST', mode: 'navigate' }),
+    req('https://343.casuconsulto.click/embed/?embed=1', { destination: 'iframe' }),
+    req('https://add.casuconsulto.click/api/library.json'),
+    req('/sw.js'),
+  ];
+  for (const r of cases) {
+    const { intercepted } = await dispatch('fetch', r);
+    assert.ok(!intercepted, 'passthrough: ' + r.method + ' ' + r.url);
+  }
+});
+
+test('navigation network-first, offline serves last visited copy', async () => {
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  let r = await dispatch('fetch', req('/files/', { mode: 'navigate' }));
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/files/');
+  state.online = false;
+  r = await dispatch('fetch', req('/files/', { mode: 'navigate' }));
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/files/',
+    'cached copy offline');
+});
+
+test('unvisited route offline: navigate gets offline.html, spa fetch 504', async () => {
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  state.online = false;
+  let r = await dispatch('fetch', req('/artist/never-visited/', { mode: 'navigate' }));
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/offline.html');
+  r = await dispatch('fetch', req('/artist/never-visited/'));
+  assert.strictEqual(r.response.status, 504);
+});
+
+test('shell assets cache-first; data.json stale-while-revalidate', async () => {
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  state.fetchLog.length = 0;
+  let r = await dispatch('fetch', req('/assets/index-player.js', { destination: 'script' }));
+  assert.ok(r.intercepted);
+  assert.strictEqual(state.fetchLog.length, 0, 'shell asset from cache, no network');
+  // data.json: cached copy returned, background fetch refreshes
+  state.caches.get('laplaya-data-v1').set(ORIGIN + '/data.json',
+    { status: 200, body: 'stale-data' });
+  r = await dispatch('fetch', req('/data.json'));
+  assert.strictEqual(await r.response.text(), 'stale-data');
+  assert.strictEqual(
+    state.caches.get('laplaya-data-v1').get(ORIGIN + '/data.json').body,
+    'net:' + ORIGIN + '/data.json', 'revalidated in background');
+});
+
+test('cover art cache-first with cap; fonts cache-first', async () => {
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  const cover = 'https://audio.casuconsulto.click/covers/x.jpg';
+  await dispatch('fetch', req(cover, { destination: 'image' }));
+  state.fetchLog.length = 0;
+  const r = await dispatch('fetch', req(cover, { destination: 'image' }));
+  assert.ok(r.intercepted);
+  assert.strictEqual(state.fetchLog.length, 0, 'second cover load from cache');
+  // cap: seed past 300, one more put trims oldest
+  const art = state.caches.get('laplaya-art-v1');
+  for (let i = 0; i < 305; i++) {
+    art.set('https://audio.casuconsulto.click/covers/' + i + '.jpg',
+      { status: 200, body: 'x' });
+  }
+  await dispatch('fetch',
+    req('https://audio.casuconsulto.click/covers/new.jpg', { destination: 'image' }));
+  assert.ok(art.size <= 300, 'art cache trimmed to cap, got ' + art.size);
+  // font runtime cache
+  const font = '/assets/fonts/hack-regular.woff2';
+  await dispatch('fetch', req(font, { destination: 'font' }));
+  assert.ok(state.caches.get('laplaya-fonts-v1').has(ORIGIN + font));
+});
+
+test('theme selector stale-while-revalidate', async () => {
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  const sel = 'https://themes.casuconsulto.click/selector.js';
+  let r = await dispatch('fetch', req(sel, { destination: 'script' }));
+  assert.ok(r.intercepted);
+  assert.strictEqual(await r.response.text(), 'net:' + sel);
+  state.online = false;
+  r = await dispatch('fetch', req(sel, { destination: 'script' }));
+  assert.strictEqual(await r.response.text(), 'net:' + sel, 'cached selector offline');
+});
+
+// stage 3: downloaded audio serving. a saved track answers from
+// laplaya-audio-v1 with 206 range slicing; an unsaved track is a
+// network passthrough and is never stored by playing it.
+function rangeReq(url, range) {
+  return {
+    url, method: 'GET', mode: 'cors', destination: 'audio',
+    headers: { get: (n) => (n.toLowerCase() === 'range' ? range : null) },
+  };
+}
+
+test('downloaded audio: full + range + suffix + 416 from cache, offline', async () => {
+  const { state, dispatch } = loadSW();
+  await dispatch('install');
+  const url = 'https://audio.casuconsulto.click/saved.mp3';
+  state.caches.set('laplaya-audio-v1',
+    new Map([[url, { status: 200, body: '0123456789' }]]));
+  state.online = false;
+  state.fetchLog.length = 0;
+
+  let r = await dispatch('fetch', rangeReq(url, null));
+  assert.equal(r.response.status, 200);
+  assert.equal(await r.response.text(), '0123456789');
+
+  r = await dispatch('fetch', rangeReq(url, 'bytes=2-5'));
+  assert.equal(r.response.status, 206);
+  assert.equal(r.response.headers.get('content-range'), 'bytes 2-5/10');
+  assert.equal(r.response.headers.get('content-length'), '4');
+  assert.equal(r.response.headers.get('accept-ranges'), 'bytes');
+  assert.equal(await r.response.text(), '2345');
+
+  r = await dispatch('fetch', rangeReq(url, 'bytes=8-'));
+  assert.equal(r.response.status, 206);
+  assert.equal(await r.response.text(), '89');
+
+  r = await dispatch('fetch', rangeReq(url, 'bytes=-3'));
+  assert.equal(r.response.status, 206);
+  assert.equal(r.response.headers.get('content-range'), 'bytes 7-9/10');
+  assert.equal(await r.response.text(), '789');
+
+  r = await dispatch('fetch', rangeReq(url, 'bytes=99-100'));
+  assert.equal(r.response.status, 416);
+  assert.equal(r.response.headers.get('content-range'), 'bytes */10');
+
+  assert.equal(state.fetchLog.length, 0, 'no network for saved audio');
+});
+
+test('unsaved audio: network passthrough, never stored', async () => {
+  const { state, dispatch } = loadSW();
+  await dispatch('install');
+  const url = 'https://audio.casuconsulto.click/not-saved.mp3';
+  const r = await dispatch('fetch', rangeReq(url, 'bytes=0-'));
+  assert.equal(await r.response.text(), 'net:' + url);
+  const audioCache = state.caches.get('laplaya-audio-v1');
+  assert.ok(!audioCache || !audioCache.has(url),
+    'playing does not save');
+});
+
+test('downloaded cover wins over capped art cache', async () => {
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  const cover = 'https://audio.casuconsulto.click/covers/saved.jpg';
+  state.caches.set('laplaya-audio-v1',
+    new Map([[cover, { status: 200, body: 'saved-cover' }]]));
+  state.online = false;
+  const r = await dispatch('fetch', req(cover, { destination: 'image' }));
+  assert.equal(await r.response.text(), 'saved-cover');
+});

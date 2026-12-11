@@ -1,1 +1,71 @@
-{"rewrites":[{"destination":"/playlist/index.html","source":"/playlist/:id/"},{"destination":"/playlist/index.html","source":"/playlist/:id"},{"destination":"/now/index.html","source":"/now/:id/"},{"destination":"/now/index.html","source":"/now/:id"}]}
+{
+  "rewrites": [
+    {
+      "source": "/api/player/auth",
+      "destination": "/api/player/router?route=auth"
+    },
+    {
+      "source": "/api/player/command",
+      "destination": "/api/player/router?route=command"
+    },
+    {
+      "source": "/api/player/events",
+      "destination": "/api/player/router?route=events"
+    },
+    {
+      "source": "/api/player/listen",
+      "destination": "/api/player/router?route=listen"
+    },
+    {
+      "source": "/api/player/now",
+      "destination": "/api/player/router?route=now"
+    },
+    {
+      "source": "/api/player/play",
+      "destination": "/api/player/router?route=play"
+    },
+    {
+      "source": "/api/player/playlist",
+      "destination": "/api/player/router?route=playlist"
+    },
+    {
+      "source": "/api/player/playlists",
+      "destination": "/api/player/router?route=playlists"
+    },
+    {
+      "source": "/api/player/stats",
+      "destination": "/api/player/router?route=stats"
+    },
+    {
+      "destination": "/playlist/index.html",
+      "source": "/playlist/:id/"
+    },
+    {
+      "destination": "/playlist/index.html",
+      "source": "/playlist/:id"
+    },
+    {
+      "destination": "/now/index.html",
+      "source": "/now/:id/"
+    },
+    {
+      "destination": "/now/index.html",
+      "source": "/now/:id"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/javascript; charset=utf-8"
+        }
+      ]
+    }
+  ]
+}

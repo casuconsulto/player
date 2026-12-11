@@ -1,0 +1,28 @@
+/* playa theme — generated from ozmos343/themes
+   (themes/playa.json). regenerate, don't hand-edit:
+   python3 generate.py themes/playa.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: gohu). */
+
+/* playa: la.playa's current look, kept exactly: true black, pale mint text, phosphor green + teal cyan + hot pink. the default before themes existed. */
+:root[data-theme="playa"] {
+  --bg: #050505;
+  --pane: #0a0a0a;
+  --pane2: #111111;
+  --row: #111111;
+  --line: #222222;
+  --line-strong: #333333;
+  --dim: #555555;
+  --text: #d8ffe9;
+  --muted: #9aa79f;
+  --green: #00ff66;
+  --amber: #ffb000;
+  --pink: #ff00c8;
+  --cyan: #00e5d0;
+  --red: #ff5d8f;
+  --tint: #131a13;
+  --tint2: #0d2b18;
+  --on-green: #050505;
+  --on-cyan: #050505;
+  --on-pink: #050505;
+}

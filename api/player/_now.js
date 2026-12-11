@@ -1,4 +1,6 @@
 // /api/player/now — what's playing right now, per identity.
+// consolidated dec 11, 2026: underscore module dispatched by router.js;
+// the public url is unchanged (vercel.json rewrite).
 // public, no auth (external services read it without a login).
 //
 // POST — heartbeat from the player. body { track_id, is_playing,
@@ -122,7 +124,21 @@ async function handlePost(req, res) {
     return lib.sendError(res, e.status || 400, 'invalid json');
   }
   const trackId = String(body.track_id || '');
-  const meta = META[trackId];
+  let meta = META[trackId];
+  if (!meta && /^local:[a-z0-9]{8,64}$/.test(trackId)) {
+    // local file (stage 3): no _meta exists — the file never left
+    // the device. title/artist ride in the heartbeat, sanitized
+    // the same way as the events ingest.
+    const clean = (v) => (typeof v === 'string'
+      ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ')
+          .trim().slice(0, 200)
+      : '');
+    meta = {
+      title: clean(body.title) || 'local file',
+      artist: clean(body.artist),
+      source: 'local',
+    };
+  }
   if (!meta) return lib.sendError(res, 400, 'unknown track');
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   // identity decides the key: a valid oz token writes player:now:oz,
@@ -162,7 +178,7 @@ async function handlePost(req, res) {
     artist: meta.artist,
     source: meta.source,
     cover_url: null,
-    listen_url: '/listen/' + trackId + '/',
+    listen_url: meta.source === 'local' ? '/local/' : '/listen/' + trackId + '/',
     short_url: (typeof meta.short_id === 'string' && meta.short_id !== '') ? ('/listen/' + meta.short_id + '/') : null,
     is_playing: body.is_playing === true,
     started_at: startedAt,

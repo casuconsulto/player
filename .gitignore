@@ -26,5 +26,9 @@ added.json
 /remote/
 /assets/style.css
 /assets/add.js
+/sw.js
+/offline.html
 /api/player/_ids.js
 /api/player/_meta.js
+/offline/
+/local/

@@ -1,4 +1,6 @@
 // /api/player/playlist — one playlist.
+// consolidated dec 11, 2026: underscore module dispatched by router.js;
+// the public url is unchanged (vercel.json rewrite).
 // GET ?id= — full playlist { id, name, created_at, updated_at, tracks: [track_id] }.
 // POST { id, action: 'add'|'remove', track_id } — add (no duplicates) or remove a track.
 // DELETE ?id= — delete the playlist.
