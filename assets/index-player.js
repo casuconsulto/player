@@ -211,6 +211,7 @@
   var selToggle = document.getElementById('sel-toggle');
   var selbar = document.getElementById('selbar');
   var selCount = document.getElementById('sel-count');
+  var selAll = document.getElementById('sel-all');
   var selPlay = document.getElementById('sel-play');
   var selQueue = document.getElementById('sel-queue');
   var selPlaylist = document.getElementById('sel-playlist');
@@ -221,6 +222,8 @@
   var fsArtist = document.getElementById('fs-artist');
   var fsArtTitle = document.getElementById('fs-art-title');
   var fsArtImg = document.getElementById('fs-art-img');
+  var fsViz = document.getElementById('fs-viz');
+  var fsVizBtn = document.getElementById('fs-viz-btn');
   var fsPlay = document.getElementById('fs-play');
   var fsPrev = document.getElementById('fs-prev');
   var fsNext = document.getElementById('fs-next');
@@ -432,6 +435,39 @@
     if (tok) f.oztoken = tok;
     return f;
   }
+
+  // ---- known-oz login prompt -----------------------------------------
+  // when this browser has logged in as oz before (localstorage
+  // player:knownOz, set on any successful login in /settings/ or
+  // /remote/), and it currently holds no oz token, offer to log in —
+  // never auto-login. the prompt is a dismissible banner under the
+  // topbar, shown at most once per browser session, and never on
+  // /settings/ itself (the passcode form is right there). logging out
+  // deliberately does NOT clear the flag: the offer is the point.
+  var KNOWN_OZ_KEY = 'player:knownOz';
+  var OZ_PROMPT_SHOWN_KEY = 'player:ozPromptShown';
+  function knownOz() {
+    try { return window.localStorage.getItem(KNOWN_OZ_KEY) === '1'; } catch (e) { return false; }
+  }
+  function hideOzPrompt() {
+    var el = document.getElementById('oz-prompt');
+    if (el) el.hidden = true;
+  }
+  function maybeShowOzPrompt() {
+    var el = document.getElementById('oz-prompt');
+    if (!el || ozToken() || !knownOz()) return;
+    try { if (window.sessionStorage.getItem(OZ_PROMPT_SHOWN_KEY)) return; } catch (e) {}
+    if ((window.location.pathname || '').indexOf('/settings/') === 0) return;
+    el.hidden = false;
+    try { window.sessionStorage.setItem(OZ_PROMPT_SHOWN_KEY, '1'); } catch (e) {}
+  }
+  (function () {
+    var go = document.getElementById('oz-prompt-go');
+    if (go) go.addEventListener('click', function () { hideOzPrompt(); spaNavigate('/settings/', true); });
+    var x = document.getElementById('oz-prompt-x');
+    if (x) x.addEventListener('click', hideOzPrompt);
+  })();
+  maybeShowOzPrompt();
 
   // ---- tracking (same semantics as assets/player.js) -----------------
   function playThreshold() {
@@ -815,7 +851,7 @@
   }
   // dispatch a keybind action id (from the stored map in
   // assets/keybinds.js). 'openFilter' joins when the filter branch
-  // lands; the visualizer op joins with the lyrics-stage wiring.
+  // lands.
   function runKeybindAction(a) {
     if (a === 'toggle') toggle();
     else if (a === 'stop') stopTrack();
@@ -830,7 +866,257 @@
     else if (a === 'mute') toggleMute();
     else if (a === 'toggleQueue') toggleQueue();
     else if (a === 'toggleFS') toggleFS();
+    else if (a === 'visualizer') toggleViz();
   }
+
+  // ---- visualizer (343 embed) ----------------------------------------
+  // the 343 infinity engine, embedded chrome-less at
+  // 343.casuconsulto.click/embed/, fills the .fs-art panel when on —
+  // one background at a time, it replaces the art inside the panel
+  // (img + title hide under .viz-on, the panel stays as the frame,
+  // so the lyrics and info stay readable on the plain dialog
+  // background). the embed src is set when the shell initializes
+  // (preload) so toggling is instant instead of eating the embed's
+  // load on first toggle — the iframe stays hidden until viz is on,
+  // and no audio frames are posted until then. la.playa owns
+  // the AudioContext: when the visualizer is on it wraps
+  // <audio id="player"> in a MediaElementSource + analyser (fftSize
+  // 256, smoothing 0.82) and posts 128 frequency bins per frame at
+  // ~30fps to the iframe. the audio is cors-clean (caddy sends
+  // Access-Control-Allow-Origin for the player origins, and the
+  // <audio> carries crossorigin="anonymous") — without both halves
+  // the analyser outputs zeros. no audio degrades gracefully: the
+  // embed keeps moving on its generative scenes and decays to
+  // silence after 1.5s with no frames. the analyser is only created
+  // when the visualizer is actually used, never on a plain play.
+  var VIZ_ORIGIN = 'https://343.casuconsulto.click';
+  var vizOn = false;
+  // Reactivity modes (343 engine): a mode is a named mapping from the
+  // audio bands onto the visuals. The engine advertises its mode list
+  // in the 'ready' event; the list below is the fallback until that
+  // arrives. Sensitivity is the engine's gain (0.05-2.5, default 0.6)
+  // — how much the audio moves the scene. Both persist across sessions.
+  var VIZ_MODES = [
+    { id: 'pulse', label: 'Pulse' },
+    { id: 'spectrum', label: 'Spectrum' },
+    { id: 'beat', label: 'Beat' },
+    { id: 'calm', label: 'Calm' },
+    { id: 'off', label: 'Off' },
+  ];
+  var vizMode = 'pulse';
+  var vizSens = 0.6;
+  try {
+    var storedMode = localStorage.getItem('player:reactivity');
+    if (storedMode && VIZ_MODES.some(function (m) { return m.id === storedMode; })) vizMode = storedMode;
+    var storedSens = parseFloat(localStorage.getItem('player:reactivity-sensitivity'));
+    if (isFinite(storedSens)) vizSens = Math.max(0.05, Math.min(2.5, storedSens));
+  } catch (e) {}
+  // The embed takes mode + sensitivity as URL params on first load, so
+  // they apply before any postMessage can arrive. Later changes go over
+  // postMessage `set` instead — reloading the iframe would re-fetch
+  // the whole 271-image library.
+  function vizUrl() {
+    return 'https://343.casuconsulto.click/embed/?embed=1&autovj=1&mouse=off'
+      + '&reactivity=' + encodeURIComponent(vizMode)
+      + '&sensitivity=' + vizSens.toFixed(2);
+  }
+  var fsVizMode = document.getElementById('fs-viz-mode');
+  var fsVizSens = document.getElementById('fs-viz-sens');
+  var fsVizSensVal = document.getElementById('fs-viz-sens-val');
+  function rebuildVizModeOptions() {
+    if (!fsVizMode) return;
+    var cur = fsVizMode.value || vizMode;
+    fsVizMode.innerHTML = '';
+    VIZ_MODES.forEach(function (m) {
+      var opt = document.createElement('option');
+      opt.value = m.id; opt.textContent = m.label;
+      fsVizMode.appendChild(opt);
+    });
+    fsVizMode.value = VIZ_MODES.some(function (m) { return m.id === cur; }) ? cur : vizMode;
+  }
+  function applyVizMode() {
+    if (!fsVizMode) return;
+    vizMode = fsVizMode.value || 'pulse';
+    try { localStorage.setItem('player:reactivity', vizMode); } catch (e) {}
+    if (vizLoaded) vizPost({ type: '343-viz', cmd: 'set', reactivity: vizMode });
+  }
+  function applyVizSens() {
+    if (!fsVizSens) return;
+    vizSens = Math.max(0.05, Math.min(2.5, parseFloat(fsVizSens.value) || 0.6));
+    if (fsVizSensVal) fsVizSensVal.textContent = vizSens.toFixed(2).replace(/\.?0+$/, '') + '×';
+    try { localStorage.setItem('player:reactivity-sensitivity', String(vizSens)); } catch (e) {}
+    if (vizLoaded) vizPost({ type: '343-viz', cmd: 'set', sensitivity: vizSens });
+  }
+  if (fsVizMode) { rebuildVizModeOptions(); fsVizMode.value = vizMode; fsVizMode.addEventListener('change', applyVizMode); }
+  if (fsVizSens) { fsVizSens.value = String(vizSens); applyVizSens(); fsVizSens.addEventListener('input', applyVizSens); }
+  // Fullscreen visualizer: not full-bleed (the viz behind everything) —
+  // the art panel itself goes fixed over the whole viewport, covering
+  // every other control, while the audio keeps playing underneath. A
+  // css overlay, not the Fullscreen API: ios safari only offers
+  // fullscreen for <video>, so the api would do nothing on oz's phone.
+  // Exit is the corner button, esc, or turning the viz off — the
+  // toggle button itself is under the panel while fullscreen is on.
+  var fsVizFsBtn = document.getElementById('fs-viz-fs-btn');
+  var fsVizFsExit = document.getElementById('fs-viz-fs-exit');
+  function setVizFullscreen(on) {
+    if (!fsEl) return;
+    var want = on === undefined ? !fsEl.classList.contains('viz-fs') : !!on;
+    if (want && !vizOn) return; // fullscreen only makes sense with the viz on
+    fsEl.classList.toggle('viz-fs', want);
+    if (fsVizFsBtn) fsVizFsBtn.setAttribute('aria-pressed', String(want));
+  }
+  if (fsVizFsBtn) fsVizFsBtn.addEventListener('click', function () { setVizFullscreen(); });
+  if (fsVizFsExit) fsVizFsExit.addEventListener('click', function () { setVizFullscreen(false); });
+  var vizAudio = null; // {ctx, analyser, bins} once attempted; false = unsupported
+  var vizShadow = null; // a mirror of <audio id="player"> that the
+  // analyser listens to — the analyser must NOT wrap the main element:
+  // createMediaElementSource re-routes the element's output through
+  // the AudioContext, and ios suspends the context when the app
+  // backgrounds, so playback stopped whenever oz closed the app.
+  // the shadow is captured instead; the main element plays directly
+  // and keeps playing in the background like it used to.
+  // the shadow only mirrors timing — it never drives the ui, the
+  // queue, or the listen counting, which all stay on the main element.
+  var vizRaf = null;
+  var vizLastPost = 0;
+  var vizLoaded = false;
+  function vizPost(msg) {
+    if (!fsViz || !fsViz.contentWindow) return;
+    try { fsViz.contentWindow.postMessage(msg, VIZ_ORIGIN); } catch (e) {}
+  }
+  function ensureVizAudio() {
+    if (vizAudio !== null) return vizAudio || null;
+    try {
+      if (!window.AudioContext && !window.webkitAudioContext) { vizAudio = false; return null; }
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var ctx = new AC();
+      if (!vizShadow) {
+        vizShadow = new Audio();
+        vizShadow.crossOrigin = 'anonymous'; // same as the main element:
+        // without CORS it only ever reads zeros.
+        // the shadow is NEVER muted and its volume stays at 1: the
+        // element's volume/muted are applied BEFORE the
+        // MediaElementSource, so a muted shadow feeds the analyser
+        // zeros — that is why nothing pulsed and no beat fx fired
+        // after the shadow landed. it stays silent a different way:
+        // its graph never reaches the speakers (see below).
+        vizShadow.preload = 'auto';
+      }
+      var src = ctx.createMediaElementSource(vizShadow);
+      var analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      // 0.5, not 0.82: the old smoothing smeared kick transients flat
+      // before the engine ever saw them, so beats barely registered.
+      // per-mode smoothing still lives engine-side.
+      analyser.smoothingTimeConstant = 0.5;
+      src.connect(analyser);
+      // NOTE: no analyser.connect(ctx.destination). the analyser is a
+      // tap — it gets its data without reaching the speakers. connecting
+      // it would play the shadow through the speakers on top of the
+      // main element, doubling the audio.
+      vizAudio = { ctx: ctx, analyser: analyser, bins: new Uint8Array(analyser.frequencyBinCount) };
+    } catch (e) { vizAudio = false; return null; }
+    return vizAudio;
+  }
+  function vizSyncShadow() {
+    if (!vizShadow || !audio.src) return;
+    try {
+      if (vizShadow.src !== audio.src) {
+        vizShadow.src = audio.src;
+        vizShadow.currentTime = audio.currentTime || 0;
+      } else if (Math.abs(vizShadow.currentTime - audio.currentTime) > 0.3) {
+        vizShadow.currentTime = audio.currentTime;
+      }
+    } catch (e) { /* metadata not loaded yet — the next tick retries */ }
+    if (vizShadow.paused) {
+      var p = vizShadow.play();
+      if (p && p.catch) p.catch(function () {});
+    }
+  }
+  function vizTick(ts) {
+    vizRaf = null;
+    if (!vizOn || !fsEl || fsEl.hidden) return;
+    if (audio.paused) {
+      if (vizShadow && !vizShadow.paused) vizShadow.pause();
+      return;
+    }
+    if (ts - vizLastPost >= 33) {
+      vizLastPost = ts;
+      var va = ensureVizAudio();
+      if (va) {
+        vizSyncShadow();
+        if (va.ctx.state === 'suspended') va.ctx.resume().catch(function () {});
+        va.analyser.getByteFrequencyData(va.bins);
+        vizPost({ type: '343-viz', cmd: 'audio', data: va.bins.slice() });
+      }
+    }
+    vizRaf = requestAnimationFrame(vizTick);
+  }
+  function vizStartLoop() {
+    if (vizRaf !== null || !vizOn) return;
+    vizLastPost = 0;
+    vizRaf = requestAnimationFrame(vizTick);
+  }
+  function vizStopLoop() {
+    if (vizRaf !== null) { cancelAnimationFrame(vizRaf); vizRaf = null; }
+  }
+  function setViz(on) {
+    vizOn = !!on;
+    if (fsEl) fsEl.classList.toggle('viz-on', vizOn);
+    if (fsVizBtn) fsVizBtn.setAttribute('aria-pressed', vizOn ? 'true' : 'false');
+    if (!vizOn) {
+      vizStopLoop();
+      vizPost({ type: '343-viz', cmd: 'pause' });
+      if (fsViz) fsViz.hidden = true;
+      setVizFullscreen(false);
+      showToast('visualizer off');
+      return;
+    }
+    if (fsViz) {
+      if (!fsViz.src) fsViz.src = vizUrl();
+      fsViz.hidden = false;
+    }
+    if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
+    if (!audio.paused) { ensureVizAudio(); vizStartLoop(); }
+    showToast('visualizer on · ' + vizMode);
+  }
+  function toggleViz() { setViz(!vizOn); }
+  if (fsViz) {
+    fsViz.addEventListener('load', function () {
+      vizLoaded = true;
+      if (vizOn) vizPost({ type: '343-viz', cmd: 'resume' });
+    });
+  }
+  // preload: set the embed src at shell init so the first toggle is
+  // instant. the iframe stays hidden until viz is on, and the audio
+  // feed still only runs while viz is on.
+  if (fsViz && !fsViz.src) fsViz.src = vizUrl();
+  if (fsVizBtn) fsVizBtn.addEventListener('click', function () { toggleViz(); });
+  window.addEventListener('message', function (ev) {
+    if (ev.origin !== VIZ_ORIGIN) return;
+    var msg = ev.data || {};
+    if (msg.type !== '343-viz') return;
+    if (msg.event === 'ready') {
+      vizLoaded = true;
+      // The engine advertises its real mode list; rebuild the picker
+      // from it so a future engine mode shows up with no player change.
+      if (Array.isArray(msg.reactivity) && msg.reactivity.length) {
+        VIZ_MODES = msg.reactivity.filter(function (m) { return m && typeof m.id === 'string'; });
+        rebuildVizModeOptions();
+        if (!VIZ_MODES.some(function (m) { return m.id === vizMode; })) {
+          vizMode = VIZ_MODES[0].id;
+          try { localStorage.setItem('player:reactivity', vizMode); } catch (e) {}
+        }
+        if (fsVizMode) fsVizMode.value = vizMode;
+      }
+      // Re-assert mode + sensitivity now the embed can hear them (the
+      // URL params already applied them at boot; this covers a mode
+      // picked before the iframe finished loading).
+      vizPost({ type: '343-viz', cmd: 'set', reactivity: vizMode, sensitivity: vizSens });
+    }
+    // 'error' events carry the embed's failure message; nothing to
+    // do here — the viz just stays dark and the art is one toggle away.
+  });
 
   // ---- remote control (/remote/ page -> this session) ---------------
   // postMessage can't reach across devices, so the server is the
@@ -1013,7 +1299,15 @@
     if (fsArtist) fsArtist.textContent = t ? t.artist + (t.album ? ' · ' + t.album : '') + ' · ' + fmt(t.durationMs / 1000) : '';
     if (fsArtImg) {
       // real cover art when the track has it (an /add download or a
-      // suno seed track); the typographic panel otherwise.
+      // suno seed track); the typographic panel otherwise. a cover
+      // that fails to load (404, dead host) falls back to the
+      // typographic panel instead of an empty frame.
+      var fsTitleText = t ? t.title : 'la.playa';
+      fsArtImg.onerror = function () {
+        fsArtImg.hidden = true;
+        fsArtImg.removeAttribute('src');
+        if (fsArtTitle) { fsArtTitle.hidden = false; fsArtTitle.textContent = fsTitleText; }
+      };
       if (t && t.cover) {
         fsArtImg.src = t.cover;
         fsArtImg.hidden = false;
@@ -1098,10 +1392,20 @@
     // chaining to the body at the top/bottom. released in closeFS.
     document.documentElement.classList.add('fs-open');
     renderFS();
+    if (vizOn) {
+      if (fsViz) fsViz.hidden = false;
+      if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
+      if (!audio.paused) vizStartLoop();
+    }
   }
   function closeFS() {
     if (fsEl) fsEl.hidden = true;
     document.documentElement.classList.remove('fs-open');
+    setVizFullscreen(false);
+    if (vizOn) {
+      vizStopLoop();
+      vizPost({ type: '343-viz', cmd: 'pause' });
+    }
     // /listen/<id>/ pages are one song, not the library: closing the
     // player goes back to the library home instead of revealing the
     // bare listen page. the pathname check (not a flag) stays right
@@ -1554,7 +1858,7 @@
        function () { closeCtx(); shareTrack(id); }],
       ['copy track link', function () { closeCtx(); copyLink(id); }],
       ['copy short link', function () { closeCtx(); copyShortLink(id); }],
-      ['select', function () { closeCtx(); enterSelect(id); }],
+      ['select multiple', function () { closeCtx(); enterSelect(id); }],
     ];
     // when the tap setting is "add", a plain tap never replaces the
     // queue — so the menu offers the replace path explicitly, right
@@ -1671,6 +1975,7 @@
   function enterSelect(id) {
     selecting = true;
     document.body.classList.add('selecting');
+    if (selToggle) selToggle.setAttribute('aria-pressed', 'true');
     if (selbar) selbar.hidden = false;
     if (id) toggleSelect(id);
     else updateSelbar();
@@ -1679,6 +1984,7 @@
     selecting = false;
     selected = {};
     document.body.classList.remove('selecting');
+    if (selToggle) selToggle.setAttribute('aria-pressed', 'false');
     document.querySelectorAll('li.selected').forEach(function (li) {
       li.classList.remove('selected');
     });
@@ -2193,6 +2499,12 @@
     startNowHeartbeat();
     postNowPlaying(false);
     postLaPlayaState();
+    if (vizOn) {
+      var va = ensureVizAudio();
+      if (va && va.ctx.state === 'suspended') va.ctx.resume().catch(function () {});
+      if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
+      vizStartLoop();
+    }
   });
   audio.addEventListener('pause', function () {
     lastTime = null;
@@ -2202,6 +2514,10 @@
     stopNowHeartbeat();
     postNowPlaying(false);
     postLaPlayaState();
+    if (vizOn) {
+      vizStopLoop();
+      vizPost({ type: '343-viz', cmd: 'pause' });
+    }
   });
   audio.addEventListener('ended', function () {
     finishTrack();
@@ -2280,6 +2596,18 @@
   // re-render the playlists when the section is present. the dataset
   // guards keep a node that survives (the shell filter input) from
   // getting a second listener.
+  // the filter button and the select toggle only make sense where
+  // there is a track list to filter or select. the settings page
+  // has neither, so both hide there — and come back on any other
+  // page. [hidden] is forced to display:none by the global rule in
+  // the stylesheet, so this works despite .menu-btn's display:flex.
+  // called at load and from afterSwap, so it tracks both direct
+  // loads and spa navigation.
+  function applyHeaderForPage() {
+    var onSettings = (window.location.pathname || '').indexOf('/settings/') === 0;
+    if (filterBtn) filterBtn.hidden = onSettings;
+    if (selToggle) selToggle.hidden = onSettings;
+  }
   function refreshPageEls() {
     plSec = document.getElementById('playlists');
     plList = document.getElementById('playlist-list');
@@ -2304,16 +2632,21 @@
     if (plSec) renderPlaylists();
   }
   refreshPageEls();
+  applyHeaderForPage();
   // multi-select bar
   if (selToggle) selToggle.addEventListener('click', function () {
     if (selecting) exitSelect();
     else enterSelect();
   });
   // header filter button: reveal the (hidden) filter input and focus
-  // it; tapping again hides it and clears the query. (ctrl/cmd+shift+f
+  // it; tapping again hides it and clears the query. (ctrl/cmd+alt+f
   // in the keydown listener below calls this too.)
   function toggleFilter() {
     closeMenus();
+    // the filter button hides on pages with no track list (settings),
+    // and the shortcut / remote command go through here too — so a
+    // hidden button means the filter stays shut there as well.
+    if (filterBtn && filterBtn.hidden) return;
     if (!filterWrap || !filterInput) return;
     if (filterWrap.hidden) {
       filterWrap.hidden = false;
@@ -2325,12 +2658,17 @@
     }
   }
   if (filterBtn) filterBtn.addEventListener('click', toggleFilter);
-  // select all enters multi-select mode with every visible track
-  // selected. (select-all is the menu path; the long-press /
-  // right-click menu's "select" still enters multi-select with one
-  // track, as before.)
+  // select multiple enters multi-select mode with nothing selected —
+  // the top-bar checkbox icon, the ⋮ menu item, and the context menu
+  // all land here. selecting everything is a separate step now: the
+  // "select all" button in the selection bar (visible once selecting),
+  // which takes every visible track. the context menu's
+  // "select multiple" still enters with the one long-pressed track.
   if (moreSelect) moreSelect.addEventListener('click', function () {
     closeMenus();
+    if (!selecting) enterSelect();
+  });
+  if (selAll) selAll.addEventListener('click', function () {
     if (!selecting) enterSelect();
     visibleIds().forEach(function (id) {
       if (!selected[id]) toggleSelect(id);
@@ -2379,8 +2717,8 @@
     if (ev.target.closest && !ev.target.closest('#more-menu, .drawer, label[for="nav-toggle"], #nav-toggle')) closeMenus();
   });
   document.addEventListener('keydown', function (ev) {
-    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.key === 'f' || ev.key === 'F')) {
-      // ctrl/cmd+shift+f opens the filter; plain ctrl/cmd+f stays
+    if ((ev.ctrlKey || ev.metaKey) && ev.altKey && (ev.key === 'f' || ev.key === 'F')) {
+      // ctrl/cmd+alt+f opens the filter; plain ctrl/cmd+f stays
       // the browser's find bar.
       // inert while typing anywhere (including the filter input itself).
       var t = ev.target;
@@ -2392,6 +2730,7 @@
     if (ev.key === 'Escape') {
       closeMenus();
       if (sheetOpen()) { closeSheet(); return; }
+      if (fsEl && fsEl.classList.contains('viz-fs')) { setVizFullscreen(false); return; }
       if (fsEl && !fsEl.hidden) closeFS();
       closeCtx();
       closeChooser();
@@ -2501,6 +2840,7 @@
     closeChooser();
     closeSheet();
     closeMenus();
+    setVizFullscreen(false);
     if (filterInput) {
       filterInput.value = '';
       if (filterWrap) filterWrap.hidden = true;
@@ -2511,6 +2851,7 @@
     wireArtistRows();
     pageFlatLists();
     refreshPageEls();
+    applyHeaderForPage();
     applyFilter();
     markPlayingRow();
     renderFS();
@@ -2540,6 +2881,9 @@
         try { history.pushState({ spa: true, url: url }, '', url); } catch (e) { /* ignore */ }
       }
       afterSwap();
+      // the login prompt never sits on the settings page — the
+      // passcode form is right there.
+      if ((window.location.pathname || '').indexOf('/settings/') === 0) hideOzPrompt();
     }).catch(function () {
       // anything unexpected — a failed fetch, a page without the
       // shell — falls back to a full load, so navigation never

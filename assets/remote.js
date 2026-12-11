@@ -16,6 +16,7 @@
 // usage: open /remote/ on the phone, log in once, tap controls.
 (function () {
   var LS_OZ_TOKEN = 'player:ozToken';
+  var LS_KNOWN_OZ = 'player:knownOz'; // this browser has logged in as oz before — the shell offers a login prompt on later visits, never auto-login
   var POLL_MS = 5000;
   var stateTimer = null;
   var lastVolSent = 0;
@@ -165,10 +166,14 @@
 
   function init() {
     var input = $('remote-passcode');
-    var loginBtn = $('remote-login-btn');
+    var loginForm = $('remote-auth-form');
     var msg = $('remote-auth-msg');
-    if (loginBtn && input) {
-      loginBtn.addEventListener('click', function () {
+    // real <form> now (named password field + username field, so
+    // bitwarden sees a complete login form). submit runs the auth
+    // fetch; the form never posts natively.
+    if (loginForm && input) {
+      loginForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
         var passcode = (input.value || '').trim();
         if (!passcode) return;
         if (msg) msg.textContent = 'checking\u2026';
@@ -179,7 +184,12 @@
         }).then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d }; }); })
           .then(function (out) {
             if (out.status === 200 && out.d && out.d.token) {
-              try { window.localStorage.setItem(LS_OZ_TOKEN, out.d.token); } catch (e) {}
+              try {
+                window.localStorage.setItem(LS_OZ_TOKEN, out.d.token);
+                // mark this browser as oz's — later visits with no
+                // token get a "log in?" prompt, never an auto-login.
+                window.localStorage.setItem(LS_KNOWN_OZ, '1');
+              } catch (e) {}
               input.value = '';
               if (msg) msg.textContent = '';
               showMain();
@@ -192,9 +202,6 @@
           .catch(function () {
             if (msg) msg.textContent = 'login failed — try again.';
           });
-      });
-      input.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter') { ev.preventDefault(); loginBtn.click(); }
       });
     }
     var logoutBtn = $('remote-logout');

@@ -174,13 +174,22 @@ def load_yung_innanet():
     with open(YIN_DATA) as f:
         data = json.load(f)
     assert data["track_count"] == len(data["tracks"]), "yung-innanet.json count mismatch"
+    # two folder covers are unusable, verified live Dec 10, 2026: the
+    # SoundCloud non-album folder.jpg is a 500x500 solid-black
+    # placeholder (1 unique color), and the sedoyak folder.jpg 404s.
+    # those tracks get no cover_url, so the typographic panel shows
+    # instead of a black square or a broken image.
+    bad_covers = {
+        "yung-innanet/SoundCloud (non-album tracks)/folder.jpg",
+        "yung-innanet/sedoyak (early work 2011-2016)/folder.jpg",
+    }
     out = []
     for t in data["tracks"]:
         folder_slug = slugify(t["folder"])
         title_slug = slugify(t["title"])
         nn = int(t["nn"])
         audio_url = AUDIO_HOST + "/" + "/".join(urllib.parse.quote(p) for p in t["audio_rel"].split("/"))
-        cover_url = AUDIO_HOST + "/" + "/".join(urllib.parse.quote(p) for p in t["cover_rel"].split("/"))
+        cover_url = None if t["cover_rel"] in bad_covers else AUDIO_HOST + "/" + "/".join(urllib.parse.quote(p) for p in t["cover_rel"].split("/"))
         out.append({
             "id": f"yin:{folder_slug}-{nn:02d}-{title_slug}",
             "slug": f"yin-{folder_slug}-{nn:02d}-{title_slug}",
@@ -588,85 +597,97 @@ with open(os.path.join(SRC, "api/player/_meta.js"), "w") as f:
     f.write("module.exports = " + json.dumps(meta) + ";\n")
 
 # ---- css ---------------------------------------------------------------
-CSS = """*{box-sizing:border-box}
+CSS = """:root{--bg:#050505;--pane:#0b0b0a;--pane2:#0e0e0c;--row:#111010;--line:#26261f;--line-strong:#333330;--dim:#565551;--text:#eceade;--muted:#a3a294;--green:#00ff66;--amber:#e8a020;--pink:#ff00c8;--cyan:#00e5d0;--red:#ff2a00;--tint:#131a13;--tint2:#0d2b18;--on-green:#04140a;--on-cyan:#04140a;--on-pink:#04140a;--mono:'GohuFont','Symbols Nerd Font Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+/* theme vars: the base :root above holds the hub defaults (the global
+   default). --mono is gohufont: gohu is the default font for the
+   entire site (oz, Dec 10) — every project starts on gohu unless a
+   theme's preferred font takes over on theme pick. :root[data-theme]
+   rules in assets/themes.css override the colors per theme and per
+   palette; :root[data-font] rules in assets/fonts.css swap --mono. the
+   reskin layer lives in assets/themes-language.css (linked after
+   themes.css): hub/bbs/terminal restate the chrome there, playa is
+   this base. (the old .fs-art border line this comment used to
+   protect is gone — the art-border branch removed it.) */
+*{box-sizing:border-box}
 /* bottom padding must clear the fixed now-playing bar, which runs to
    three rows tall on narrow screens (~168px: buttons, wrapped queue
    button, seek), or the last rows of a list sit under the bar and
    cannot be tapped — the /artists/ bug. */
-body{background:#050505;color:#d8ffe9;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;margin:0 auto;padding:0 16px calc(188px + env(safe-area-inset-bottom));line-height:1.5;max-width:780px}
-body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;background:repeating-linear-gradient(0deg,rgba(0,255,102,.014) 0 1px,transparent 1px 4px)}
-a{color:#00e5d0;text-decoration:none}
-a:hover{color:#00ff66;text-decoration:underline}
-h1{color:#00ff66;font-size:clamp(28px,6vw,56px);margin:24px 0 4px;letter-spacing:.04em}
+body{background:var(--bg);color:var(--text);font-family:var(--mono);margin:0 auto;padding:0 16px calc(188px + env(safe-area-inset-bottom));line-height:1.5;max-width:780px}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:50;background:repeating-linear-gradient(0deg,color-mix(in srgb,var(--green) 1.4%,transparent) 0 1px,transparent 1px 4px)}
+a{color:var(--cyan);text-decoration:none}
+a:hover{color:var(--green);text-decoration:underline}
+h1{color:var(--green);font-size:clamp(28px,6vw,56px);margin:24px 0 4px;letter-spacing:.04em}
 h1.glitch{animation:flick 9s infinite}
 @keyframes flick{0%,93%,96%,100%{opacity:1}94%,95%{opacity:.55}}
-h2{color:#ff00c8;font-size:20px;margin:32px 0 8px;border-bottom:1px solid #222;padding-bottom:4px}
-h2 .count{color:#00e5d0;font-size:14px}
-details.group summary.ghead{color:#ff00c8;font-size:20px;margin:32px 0 8px;border-bottom:1px solid #222;padding-bottom:4px;cursor:pointer;list-style:none}
+h2{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
+h2 .count{color:var(--cyan);font-size:14px}
+details.group summary.ghead{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px;cursor:pointer;list-style:none}
 details.group summary.ghead::-webkit-details-marker{display:none}
-details.group summary.ghead::before{content:"▸  ";color:#00e5d0}
-details.group[open] summary.ghead::before{content:"▾  ";color:#00e5d0}
-details.group summary.ghead .count{color:#00e5d0;font-size:14px}
-.sub{color:#9aa79f}.accent{color:#ff00c8}
-.cyan{color:#00e5d0}
-.green{color:#00ff66}
-#filter{width:100%;max-width:560px;background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;padding:10px 12px;font:inherit;margin-top:16px}
-#filter:focus{outline:2px solid #00ff66}
+details.group summary.ghead::before{content:"▸  ";color:var(--cyan)}
+details.group[open] summary.ghead::before{content:"▾  ";color:var(--cyan)}
+details.group summary.ghead .count{color:var(--cyan);font-size:14px}
+.sub{color:var(--muted)}.accent{color:var(--pink)}
+.cyan{color:var(--cyan)}
+.green{color:var(--green)}
+#filter{width:100%;max-width:560px;background:var(--pane);color:var(--text);border:1px solid var(--cyan);padding:10px 12px;font:inherit;margin-top:16px}
+#filter:focus{outline:2px solid var(--green)}
 ul.tracks{list-style:none;margin:0;padding:0}
-ul.tracks li{padding:5px 0;border-bottom:1px solid #111}
-ul.tracks li .dur{color:#9aa79f}
-ul.tracks li .src{color:#ff00c8;font-size:12px}
-ul.tracks li a.t{color:#d8ffe9}
-ul.tracks li a.t:hover{color:#00ff66}
+ul.tracks li{padding:5px 0;border-bottom:1px solid var(--row)}
+ul.tracks li .dur{color:var(--muted)}
+ul.tracks li .src{color:var(--pink);font-size:12px}
+ul.tracks li a.t{color:var(--text)}
+ul.tracks li a.t:hover{color:var(--green)}
 .back{margin-top:20px;display:inline-block}
 #player{display:none}
 .jp{max-width:640px;margin:16px 0}
 .jp-row{display:flex;gap:12px;align-items:center}
-.jp-play{background:#00ff66;color:#050505;border:0;padding:0 20px;font:inherit;font-weight:700;cursor:pointer;min-height:56px;min-width:96px;font-size:18px}
-.jp-play:hover{background:#00e5d0}
-.jp-time{color:#9aa79f;white-space:nowrap}
-.jp-seek{width:100%;max-width:640px;accent-color:#00ff66;height:36px;margin:8px 0 0;cursor:pointer}
-#jp-copy,#jp-delete,#pl-share-copy{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:44px}
-#jp-copy:hover,#jp-delete:hover,#pl-share-copy:hover{border-color:#00ff66;color:#00ff66}
-.meta{color:#9aa79f}
-.meta b{color:#d8ffe9}
-.tag{display:inline-block;border:1px solid #ff00c8;color:#ff00c8;padding:1px 8px;font-size:12px;margin-right:8px}
-.tag.cyan{border-color:#00e5d0;color:#00e5d0}
-#nowbar{position:fixed;left:0;right:0;bottom:0;background:#0a0a0a;border-top:1px solid #00e5d0;border-radius:14px 14px 0 0;box-shadow:0 -8px 28px rgba(0,0,0,.65);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:12px;align-items:center;z-index:60}
+.jp-play{background:var(--green);color:var(--on-green);border:0;padding:0 20px;font:inherit;font-weight:700;cursor:pointer;min-height:56px;min-width:96px;font-size:18px}
+.jp-play:hover{background:var(--cyan)}
+.jp-time{color:var(--muted);white-space:nowrap}
+.jp-seek{width:100%;max-width:640px;accent-color:var(--green);height:36px;margin:8px 0 0;cursor:pointer}
+#jp-copy,#jp-delete,#pl-share-copy{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:44px}
+#jp-copy:hover,#jp-delete:hover,#pl-share-copy:hover{border-color:var(--green);color:var(--green)}
+.meta{color:var(--muted)}
+.meta b{color:var(--text)}
+.tag{display:inline-block;border:1px solid var(--pink);color:var(--pink);padding:1px 8px;font-size:12px;margin-right:8px}
+.tag.cyan{border-color:var(--cyan);color:var(--cyan)}
+#nowbar{position:fixed;left:0;right:0;bottom:0;background:var(--pane);border-top:1px solid var(--cyan);border-radius:14px 14px 0 0;box-shadow:0 -8px 28px rgba(0,0,0,.65);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:12px;align-items:center;z-index:60}
 #nowbar .np-art{flex:none;width:56px;height:56px;border-radius:10px;overflow:hidden}
 #nowbar .np-art img{width:100%;height:100%;object-fit:cover;display:block}
 #nowbar .np-art .np-art-ph{width:100%;height:100%;display:block}
 #nowbar .np-art .np-art-ph[hidden]{display:none}
 #nowbar .np-info{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:2px}
-#nowbar .np-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#d8ffe9;font-size:17px}
-#nowbar .np-sub{display:flex;gap:8px;align-items:center;min-width:0;color:#9aa79f;font-size:14px}
+#nowbar .np-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-size:17px}
+#nowbar .np-sub{display:flex;gap:8px;align-items:center;min-width:0;color:var(--muted);font-size:14px}
 #nowbar .np-artist{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-#nowbar .np-qpos{flex:none;background:#262626;color:#d8ffe9;border-radius:6px;padding:2px 8px;font-size:13px;white-space:nowrap}
-#nowbar button{background:transparent;color:#d8ffe9;border:0;cursor:pointer;min-width:48px;min-height:48px;padding:6px;display:flex;align-items:center;justify-content:center}
-#nowbar button:hover{color:#00ff66}
+#nowbar .np-qpos{flex:none;background:var(--line);color:var(--text);border-radius:6px;padding:2px 8px;font-size:13px;white-space:nowrap}
+#nowbar button{background:transparent;color:var(--text);border:0;cursor:pointer;min-width:48px;min-height:48px;padding:6px;display:flex;align-items:center;justify-content:center}
+#nowbar button:hover{color:var(--green)}
 #nowbar button .ic{width:28px;height:28px;display:block}
 #nowbar #nb-play .ic{width:36px;height:36px}
 #nowbar #nb-play .ic[hidden]{display:none}
-select,input[type=number]{background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;padding:8px 10px;font:inherit}
+select,input[type=number]{background:var(--pane);color:var(--text);border:1px solid var(--cyan);padding:8px 10px;font:inherit}
 table.stats{border-collapse:collapse;margin:16px 0;max-width:640px;width:100%}
-table.stats td,table.stats th{border-bottom:1px solid #222;padding:6px 8px;text-align:left}
-table.stats td.n,table.stats th.n{text-align:right;color:#00e5d0}
-.empty{border:1px dashed #333;padding:24px;margin:24px 0;color:#9aa79f;max-width:640px}
+table.stats td,table.stats th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}
+table.stats td.n,table.stats th.n{text-align:right;color:var(--cyan)}
+.empty{border:1px dashed var(--line-strong);padding:24px;margin:24px 0;color:var(--muted);max-width:640px}
+.visually-hidden{position:absolute;width:1px;height:1px;margin:0;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 [hidden]{display:none!important}
-ul.tracks li.playing a.t{color:#00ff66}
-ul.tracks li.playing::before{content:"▶";color:#00ff66;flex:none}
-.add-btn{background:none;border:1px solid #222;color:#00e5d0;font:inherit;cursor:pointer;padding:0 10px;margin-left:8px;min-height:36px;border-radius:8px}
-.add-btn:hover{border-color:#00ff66;color:#00ff66}
+ul.tracks li.playing a.t{color:var(--green)}
+ul.tracks li.playing::before{content:"▶";color:var(--green);flex:none}
+.add-btn{background:none;border:1px solid var(--line);color:var(--cyan);font:inherit;cursor:pointer;padding:0 10px;margin-left:8px;min-height:36px;border-radius:8px}
+.add-btn:hover{border-color:var(--green);color:var(--green)}
 #playlists{margin:24px 0}
 #playlists ul{list-style:none;margin:0;padding:0}
-#playlists li{padding:6px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#playlists li{padding:6px 0;border-bottom:1px solid var(--row);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 #playlists .pl-name{flex:1;min-width:0}
-#playlists a.pl-name{color:#d8ffe9}
-#playlists button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
-#playlists button:hover{border-color:#00ff66;color:#00ff66}
-#playlists button.danger{color:#ff00c8;border-color:#ff00c8}
+#playlists a.pl-name{color:var(--text)}
+#playlists button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
+#playlists button:hover{border-color:var(--green);color:var(--green)}
+#playlists button.danger{color:var(--pink);border-color:var(--pink)}
 #pl-create{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
-#pl-create input{flex:1;min-width:180px;background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;padding:10px 12px;font:inherit}
+#pl-create input{flex:1;min-width:180px;background:var(--pane);color:var(--text);border:1px solid var(--cyan);padding:10px 12px;font:inherit}
 /* top bar: hamburger (side drawer) left, la.playa wordmark, 3-dot
    menu right. an app bar, not a page header: sticky to the top, solid
    background, safe-area top padding, thumb-sized buttons. the
@@ -676,268 +697,311 @@ ul.tracks li.playing::before{content:"▶";color:#00ff66;flex:none}
    inside navigate. the 3-dot menu stays a <details> dropdown (that
    pattern is right for it): its items that need js (filter, select
    all) simply do nothing without it, and settings is a plain link. */
-.topbar{position:sticky;top:0;z-index:65;display:flex;align-items:center;gap:12px;background:#050505;border-bottom:1px solid #1c1c1c;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;margin:0 -16px}
-.wordmark{color:#00ff66;font-size:28px;letter-spacing:.04em;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;animation:flick 9s infinite}
-.wordmark:hover{color:#00ff66;text-decoration:none}
-.wordmark a{color:#00ff66;text-decoration:none}
-h1.wordmark{margin:0;font-size:28px}
+.topbar{position:sticky;top:0;z-index:65;display:flex;align-items:center;gap:12px;background:var(--bg);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;margin:0 -16px}
+#oz-prompt{display:flex;gap:10px;align-items:center;background:var(--pane);border-bottom:1px solid var(--cyan);padding:8px 16px;font-size:13px}
+#oz-prompt span{flex:1}
+#oz-prompt button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
+#oz-prompt button:hover{border-color:var(--green);color:var(--green)}
+#oz-prompt #oz-prompt-x{border-color:var(--line);color:var(--muted);padding:6px 10px}
+.wordmark{color:var(--green);font-size:22px;letter-spacing:.04em;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;animation:flick 9s infinite}
+.wordmark:hover{color:var(--green);text-decoration:none}
+.wordmark a{color:var(--green);text-decoration:none}
+h1.wordmark{margin:0;font-size:22px}
 .menu{position:relative;flex:none}
-.menu summary{list-style:none;cursor:pointer;color:#00e5d0;font-size:22px;line-height:1;min-width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;border:1px solid #00e5d0;border-radius:10px;background:#0a0a0a;padding:0 10px;transition:border-color .15s,color .15s,background .15s;-webkit-tap-highlight-color:transparent}
+.menu summary{list-style:none;cursor:pointer;color:var(--cyan);font-size:22px;line-height:1;min-width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;padding:0 10px;transition:color .15s,background .15s;-webkit-tap-highlight-color:transparent}
 .menu summary::-webkit-details-marker{display:none}
-.menu summary:hover{border-color:#00ff66;color:#00ff66}
-.menu summary:active{background:#131a13}
+.menu summary:hover{color:var(--green)}
+.menu summary:active{background:var(--tint)}
 .nav-toggle{position:absolute;opacity:0;pointer-events:none}
-.menu-btn{flex:none;cursor:pointer;color:#00e5d0;font-size:22px;line-height:1;min-width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;border:1px solid #00e5d0;border-radius:10px;background:#0a0a0a;padding:0 10px;transition:border-color .15s,color .15s,background .15s;-webkit-tap-highlight-color:transparent}
-.menu-btn:hover{border-color:#00ff66;color:#00ff66}
-.menu-btn:active{background:#131a13}
+.menu-btn{flex:none;cursor:pointer;color:var(--cyan);font-size:22px;line-height:1;min-width:48px;min-height:48px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;padding:0 10px;transition:color .15s,background .15s;-webkit-tap-highlight-color:transparent}
+.menu-btn:hover{color:var(--green)}
+.menu-btn:active{background:var(--tint)}
 #filter-btn .ic{width:24px;height:24px;display:block}
-.drawer{position:fixed;top:0;left:0;bottom:0;width:min(320px,86vw);background:#0a0a0a;border-right:1px solid #00ff66;box-shadow:12px 0 32px rgba(0,0,0,.7);z-index:70;padding:8px;transform:translateX(-105%);transition:transform .25s ease;overflow-y:auto}
+#sel-toggle .ic{width:24px;height:24px;display:block}
+#sel-toggle[aria-pressed="true"]{color:var(--green)}
+.drawer{position:fixed;top:0;left:0;bottom:0;width:min(320px,86vw);background:var(--pane);border-right:1px solid var(--green);box-shadow:12px 0 32px rgba(0,0,0,.7);z-index:70;padding:8px;transform:translateX(-105%);transition:transform .25s ease;overflow-y:auto}
 #nav-toggle:checked ~ .drawer{transform:translateX(0)}
 .drawer-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:69;opacity:0;pointer-events:none;transition:opacity .25s ease}
 #nav-toggle:checked ~ .drawer-backdrop{opacity:1;pointer-events:auto}
-.drawer-close{display:flex;align-items:center;justify-content:flex-end;min-height:48px;color:#00e5d0;cursor:pointer;padding:10px 12px;font-size:22px}
-.drawer-close:hover{color:#00ff66}
-.drawer a{display:flex;align-items:center;width:100%;min-height:48px;background:none;border:0;border-radius:8px;color:#d8ffe9;font:inherit;font-size:16px;cursor:pointer;padding:10px 12px;text-align:left;text-decoration:none;transition:background .15s,color .15s}
-.drawer a:hover{background:#131a13;color:#00ff66;text-decoration:none}
-.drawer a:active{background:#0d2b18}
-.menu.dots .drawer{position:absolute;top:calc(100% + 8px);left:auto;right:0;bottom:auto;width:auto;transform:none;background:#0a0a0a;border:1px solid #00ff66;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.7);z-index:70;min-width:280px;max-width:86vw;padding:8px}
+.drawer-close{display:flex;align-items:center;justify-content:flex-end;min-height:48px;color:var(--cyan);cursor:pointer;padding:10px 12px;font-size:22px}
+.drawer-close:hover{color:var(--green)}
+.drawer a{display:flex;align-items:center;width:100%;min-height:48px;background:none;border:0;border-radius:8px;color:var(--text);font:inherit;font-size:16px;cursor:pointer;padding:10px 12px;text-align:left;text-decoration:none;transition:background .15s,color .15s}
+.drawer a:hover{background:var(--tint);color:var(--green);text-decoration:none}
+.drawer a:active{background:var(--tint2)}
+.menu.dots .drawer{position:absolute;top:calc(100% + 8px);left:auto;right:0;bottom:auto;width:auto;transform:none;background:var(--pane);border:1px solid var(--green);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.7);z-index:70;min-width:280px;max-width:86vw;padding:8px}
 .menu.dots[open ] .drawer{animation:menu-in .18s ease}
 @keyframes menu-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
-.menu.dots .drawer a,.menu.dots .drawer button{display:flex;align-items:center;width:100%;min-height:48px;background:none;border:0;border-radius:8px;color:#d8ffe9;font:inherit;font-size:16px;cursor:pointer;padding:10px 12px;text-align:left;text-decoration:none;transition:background .15s,color .15s}
-.menu.dots .drawer a:hover,.menu.dots .drawer button:hover{background:#131a13;color:#00ff66;text-decoration:none}
-.menu.dots .drawer a:active,.menu.dots .drawer button:active{background:#0d2b18}
-.drawer-head{display:block;color:#00ff66;font-size:13px;letter-spacing:.08em;padding:8px 12px 4px}
+.menu.dots .drawer a,.menu.dots .drawer button{display:flex;align-items:center;width:100%;min-height:48px;background:none;border:0;border-radius:8px;color:var(--text);font:inherit;font-size:16px;cursor:pointer;padding:10px 12px;text-align:left;text-decoration:none;transition:background .15s,color .15s}
+.menu.dots .drawer a:hover,.menu.dots .drawer button:hover{background:var(--tint);color:var(--green);text-decoration:none}
+.menu.dots .drawer a:active,.menu.dots .drawer button:active{background:var(--tint2)}
+.drawer-head{display:block;color:var(--green);font-size:13px;letter-spacing:.08em;padding:8px 12px 4px}
 #filter-wrap{margin-top:16px}
 #filter-wrap[hidden]{display:none}
 #filter{min-height:48px}
 /* playlists: the track expander inside each playlist row */
 #playlists li .pl-tracks{flex:1 1 100%}
-.pl-tracks summary{cursor:pointer;color:#00e5d0;padding:6px 0;min-height:36px}
-.pl-tracks summary:hover{color:#00ff66}
+.pl-tracks summary{cursor:pointer;color:var(--cyan);padding:6px 0;min-height:36px}
+.pl-tracks summary:hover{color:var(--green)}
 /* tap feedback: rows press like app list rows, not web links */
-ul.tracks li:active,ul.queue li:active{background:#0d2b18}
+ul.tracks li:active,ul.queue li:active{background:var(--tint2)}
 button{transition:background .15s,color .15s,border-color .15s}
 a{transition:color .15s}
-#pl-chooser{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#0a0a0a;border:1px solid #00ff66;padding:16px;z-index:70;max-width:90vw;width:360px}
-#pl-chooser h3{margin:0 0 12px;color:#00ff66;font-size:16px}
+#pl-chooser{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--pane);border:1px solid var(--green);padding:16px;z-index:70;max-width:90vw;width:360px}
+#pl-chooser h3{margin:0 0 12px;color:var(--green);font-size:16px}
 #pl-chooser ul{list-style:none;margin:0 0 12px;padding:0}
-#pl-chooser li{padding:6px 0;border-bottom:1px solid #111}
-#pl-chooser li button{background:none;border:0;color:#00e5d0;font:inherit;cursor:pointer;padding:4px 0;text-align:left}
-#pl-chooser li button:hover{color:#00ff66}
+#pl-chooser li{padding:6px 0;border-bottom:1px solid var(--row)}
+#pl-chooser li button{background:none;border:0;color:var(--cyan);font:inherit;cursor:pointer;padding:4px 0;text-align:left}
+#pl-chooser li button:hover{color:var(--green)}
 #pl-chooser .row{display:flex;gap:8px}
-#pl-chooser input{flex:1;min-width:0;background:#050505;color:#d8ffe9;border:1px solid #00e5d0;padding:8px 10px;font:inherit}
-#pl-chooser .close{margin-top:12px;background:#0a0a0a;color:#9aa79f;border:1px solid #333;font:inherit;cursor:pointer;padding:6px 12px}
+#pl-chooser input{flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--cyan);padding:8px 10px;font:inherit}
+#pl-chooser .close{margin-top:12px;background:var(--pane);color:var(--muted);border:1px solid var(--line-strong);font:inherit;cursor:pointer;padding:6px 12px}
 /* table rows: the whole row is the tap target, not just the words */
-ul.tracks li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid #111;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
-ul.tracks li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:10px;align-items:baseline;color:#d8ffe9}
+ul.tracks li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid var(--row);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+ul.tracks li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:10px;align-items:baseline;color:var(--text)}
 ul.tracks li a.t.has-artist{grid-template-columns:minmax(0,1fr) auto auto auto auto}
-ul.tracks li .t-artist{color:#9aa79f;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
-ul.tracks li a.t:hover{color:#00ff66}
+ul.tracks li .t-artist{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
+ul.tracks li a.t:hover{color:var(--green)}
 ul.tracks li .t-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-ul.tracks li .dur{color:#9aa79f;white-space:nowrap}
-ul.tracks li .src{color:#ff00c8;font-size:12px;white-space:nowrap}
-ul.tracks li .on-suno{color:#00e5d0;font-size:12px;border:1px solid #00e5d0;padding:0 6px;white-space:nowrap}
-ul.tracks li.playing{background:#0d2b18}
-ul.tracks li.selected{background:#131a13;outline:1px solid #00ff66}
+ul.tracks li .dur{color:var(--muted);white-space:nowrap}
+ul.tracks li .src{color:var(--pink);font-size:12px;white-space:nowrap}
+ul.tracks li .on-suno{color:var(--cyan);font-size:12px;border:1px solid var(--cyan);padding:0 6px;white-space:nowrap}
+ul.tracks li.playing{background:var(--tint2)}
+ul.tracks li.selected{background:var(--tint);outline:1px solid var(--green)}
 ul.tracks li.pg-hidden{display:none}
-.pg-sentinel{color:#9aa79f;font-size:12px}
+.pg-sentinel{color:var(--muted);font-size:12px}
 /* settings */
-#settings{margin:24px 0;border:1px dashed #333;padding:12px 16px}
+#settings{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
 #settings h2{margin:0 0 8px;border:0}
 #settings .set-row{margin:10px 0;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 #settings label{cursor:pointer}
-#settings input[type=radio],#settings input[type=checkbox]{accent-color:#00ff66;width:18px;height:18px}
-#settings button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
-#settings button:hover{border-color:#00ff66;color:#00ff66}
+#settings input[type=radio],#settings input[type=checkbox]{accent-color:var(--green);width:18px;height:18px}
+#settings button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
+#settings button:hover{border-color:var(--green);color:var(--green)}
 /* custom keybinds editor (assets/keybinds.js renders the rows) */
-#keybinds{margin:24px 0;border:1px dashed #333;padding:12px 16px}
+#keybinds{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
 #keybinds h2{margin:0 0 8px;border:0}
 .kb-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0}
-.kb-label{width:190px;color:#9aa79f}
+.kb-label{width:190px;color:var(--muted)}
 .kb-binds{display:flex;gap:6px;flex-wrap:wrap}
 .kb-chip{display:inline-flex}
-.kb-chip button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
-.kb-chip button:hover{border-color:#00ff66;color:#00ff66}
-.kb-chip .kb-del{border-left:0;color:#ff5d8f}
-.kb-chip.kb-capturing button{border-color:#ff5d8f;color:#ff5d8f}
-.kb-add,.kb-reset{background:transparent;color:#9aa79f;border:1px solid #333;font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
-.kb-add:hover,.kb-reset:hover{border-color:#00ff66;color:#00ff66}
-.kb-fixed-note{color:#9aa79f;font-size:12px}
-.kb-warn{color:#ff5d8f}
-.kb-warn button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:4px 10px;min-height:32px;margin-left:8px}
-.kb-reset-all{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:6px 12px;min-height:36px;margin-top:8px}
-.kb-reset-all:hover{border-color:#00ff66;color:#00ff66}
+.kb-chip button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
+.kb-chip button:hover{border-color:var(--green);color:var(--green)}
+.kb-chip .kb-del{border-left:0;color:var(--red)}
+.kb-chip.kb-capturing button{border-color:var(--red);color:var(--red)}
+.kb-add,.kb-reset{background:transparent;color:var(--muted);border:1px solid var(--line-strong);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
+.kb-add:hover,.kb-reset:hover{border-color:var(--green);color:var(--green)}
+.kb-fixed-note{color:var(--muted);font-size:12px}
+.kb-warn{color:var(--red)}
+.kb-warn button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px;margin-left:8px}
+.kb-reset-all{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px;margin-top:8px}
+.kb-reset-all:hover{border-color:var(--green);color:var(--green)}
+/* font + theme picker (assets/appearance.js wires the selects) */
+#appearance{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
+#appearance h2{margin:0 0 8px;border:0}
 /* full-screen player overlay — jetaudio-like: back nav on top, song
    info + art in the middle (scrolls), controls anchored to the bottom
    and always visible. the queue is NOT listed here: it lives in the
    slide-up sheet, opened from the queue button in the bottom bar. */
-#fs{position:fixed;inset:0;background:#050505;z-index:80;display:flex;flex-direction:column;overscroll-behavior:contain}
+#fs{position:fixed;inset:0;background:var(--bg);z-index:80;display:flex;flex-direction:column;overscroll-behavior:contain}
 #fs .fs-top{padding:calc(16px + env(safe-area-inset-top)) 16px 0;max-width:640px;width:100%;margin:0 auto}
 #fs .fs-mid{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:0 16px;max-width:640px;width:100%;margin:0 auto}
-#fs .fs-bottom{flex:none;border-top:1px solid #00e5d0;background:#0a0a0a;padding:12px 16px calc(12px + env(safe-area-inset-bottom));max-width:640px;width:100%;margin:0 auto}
+#fs .fs-bottom{flex:none;border-top:1px solid var(--cyan);background:var(--pane);padding:12px 16px calc(12px + env(safe-area-inset-bottom));max-width:640px;width:100%;margin:0 auto}
 html.fs-open,html.fs-open body{overflow:hidden}
-#fs-close{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 16px;min-height:44px}
-.fs-art{margin:20px 0;padding:32px 16px;text-align:center;overflow:hidden}
+#fs-close{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 16px;min-height:44px}
+.fs-art{position:relative;margin:20px 0;padding:32px 16px;text-align:center;overflow:hidden}
 .fs-art img{display:block;max-width:100%;max-height:38vh;margin:0 auto}
-.fs-art span{display:block;font-size:clamp(28px,7vw,44px);color:#00ff66;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;animation:flick 9s infinite}
+.fs-art span{display:block;font-size:clamp(28px,7vw,44px);color:var(--green);letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;animation:flick 9s infinite}
 #fs h2{border:0;margin:8px 0 4px;font-size:clamp(20px,5vw,28px)}
 .fs-controls{display:flex;gap:4px;align-items:center;justify-content:space-between;margin:12px 0}
-.fs-controls button{background:transparent;color:#00e5d0;border:0;cursor:pointer;min-width:52px;min-height:52px;padding:6px;display:flex;align-items:center;justify-content:center}
-.fs-controls button:hover{color:#00ff66}
-.fs-controls button.on{color:#050505;background:#00e5d0}
+.fs-controls button{background:transparent;color:var(--cyan);border:0;cursor:pointer;min-width:52px;min-height:52px;padding:6px;display:flex;align-items:center;justify-content:center}
+.fs-controls button:hover{color:var(--green)}
+.fs-controls button.on{color:var(--on-cyan);background:var(--cyan)}
 .fs-controls .ic{width:28px;height:28px;display:block}
-#fs-play{min-width:72px;min-height:72px;background:#00ff66;color:#050505}
-#fs-play:hover{background:#00e5d0;color:#050505}
+#fs-play{min-width:72px;min-height:72px;background:var(--green);color:var(--on-green)}
+#fs-play:hover{background:var(--cyan);color:var(--on-cyan)}
 #fs-play .ic{width:38px;height:38px}
 #fs-play .ic[hidden]{display:none}
 #fs-repeat{position:relative}
 #fs-repeat .rep-one{position:absolute;top:2px;right:8px;font-size:12px;line-height:1;font-weight:700}
 .fs-seek{height:44px}
-#fs-share,#fs-copy{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:10px 16px;min-height:48px}
-#fs-share:hover,#fs-copy:hover{border-color:#00ff66;color:#00ff66}
+#fs-share,#fs-copy{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:10px 16px;min-height:48px}
+#fs-share:hover,#fs-copy:hover{border-color:var(--green);color:var(--green)}
 #fs .fs-top{display:flex;justify-content:space-between;align-items:center}
-#fs-queue-btn{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;cursor:pointer;min-width:48px;min-height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;padding:0}
-#fs-queue-btn:hover{border-color:#00ff66;color:#00ff66}
+#fs-queue-btn{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);cursor:pointer;min-width:48px;min-height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;padding:0}
+#fs-queue-btn:hover{border-color:var(--green);color:var(--green)}
 #fs-queue-btn .ic{width:24px;height:24px;display:block}
+#fs-viz{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none;z-index:0}
+#fs .fs-top,#fs .fs-mid,#fs .fs-bottom,#fs .fs-viz-ctl{position:relative;z-index:1}
+#fs.viz-on .fs-art #fs-art-img,#fs.viz-on .fs-art #fs-art-title{display:none}
+#fs.viz-on .fs-art{min-height:38vh}
+.fs-top-btns{display:flex;gap:12px;align-items:center}
+#fs-viz-btn{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);cursor:pointer;min-width:48px;min-height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;padding:0}
+#fs-viz-btn:hover{border-color:var(--green);color:var(--green)}
+#fs-viz-btn[aria-pressed="true"]{border-color:var(--green);color:var(--green)}
+#fs-viz-btn .ic{width:24px;height:24px;display:block}
+.fs-viz-ctl{display:flex;gap:10px;align-items:center;padding:2px 16px 8px;font-size:13px;flex-wrap:wrap;max-width:640px;width:100%;margin:0 auto}
+#fs:not(.viz-on) .fs-viz-ctl{display:none}
+.fs-viz-ctl label{color:var(--muted)}
+.fs-viz-ctl select{background:var(--pane);color:var(--text);border:1px solid var(--line);font:inherit;padding:6px 8px;min-height:36px}
+.fs-viz-ctl input[type="range"]{accent-color:var(--green);width:120px}
+.fs-viz-ctl .fs-viz-sens-val{color:var(--muted);min-width:3ch}
+#fs-viz-fs-btn{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);cursor:pointer;min-width:44px;min-height:36px;border-radius:4px;display:flex;align-items:center;justify-content:center;padding:0 8px}
+#fs-viz-fs-btn:hover{border-color:var(--green);color:var(--green)}
+#fs-viz-fs-btn[aria-pressed="true"]{border-color:var(--green);color:var(--green)}
+#fs-viz-fs-btn .ic{width:20px;height:20px;display:block}
+#fs-viz-fs-exit{display:none;position:absolute;top:calc(12px + env(safe-area-inset-top));right:12px;z-index:2;background:rgba(0,0,0,.6);color:#fff;border:1px solid rgba(255,255,255,.5);border-radius:50%;width:48px;height:48px;cursor:pointer;font-size:20px;align-items:center;justify-content:center}
+#fs.viz-fs #fs-viz-fs-exit{display:flex}
 #fs .fs-bottom .jp-time{margin:0 0 4px}
 /* queue sheet: a bottom sheet, hidden unless engaged. slides up from
    the bottom, sits above the full-screen player so it can open from
    there too. the list scrolls inside; the handle chevron dismisses it,
    as does the backdrop. */
 #qs-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:84}
-#qsheet{position:fixed;left:0;right:0;bottom:0;max-height:78dvh;background:#0a0a0a;border-top:1px solid #00ff66;z-index:85;display:flex;flex-direction:column;transform:translateY(102%);transition:transform .25s ease;padding-bottom:env(safe-area-inset-bottom)}
+#qsheet{position:fixed;left:0;right:0;bottom:0;max-height:78dvh;background:var(--pane);border-top:1px solid var(--green);z-index:85;display:flex;flex-direction:column;transform:translateY(102%);transition:transform .25s ease;padding-bottom:env(safe-area-inset-bottom)}
 #qsheet.open{transform:translateY(0)}
 #qsheet .qs-handle{text-align:center;padding:4px 0 0}
-#qs-close{background:none;border:0;color:#00e5d0;font:inherit;font-size:22px;cursor:pointer;padding:4px 24px;min-height:36px}
+#qs-close{background:none;border:0;color:var(--cyan);font:inherit;font-size:22px;cursor:pointer;padding:4px 24px;min-height:36px}
+#qs-close .ic{width:22px;height:22px;display:block;margin:0 auto}
 #qsheet .qs-head{max-width:640px;width:100%;margin:0 auto;padding:0 16px}
 #qsheet .qs-head h2{border:0;margin:0 0 4px;font-size:clamp(20px,5vw,28px)}
-#qs-open-player{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
-#qs-open-player:hover{border-color:#00ff66;color:#00ff66}
+#qs-open-player{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
+#qs-open-player:hover{border-color:var(--green);color:var(--green)}
 #qs-list{flex:1;overflow-y:auto;max-width:640px;width:100%;margin:0 auto;padding:0 16px 16px}
 /* queue rows: the same table as the track lists */
 ul.queue{list-style:none;margin:0;padding:0}
-ul.queue li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid #111;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
-ul.queue li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:baseline;color:#d8ffe9}
-ul.queue li a.t:hover{color:#00ff66}
+ul.queue li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid var(--row);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+ul.queue li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:baseline;color:var(--text)}
+ul.queue li a.t:hover{color:var(--green)}
 ul.queue li .t-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-ul.queue li .q-artist{color:#9aa79f;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px}
-ul.queue li .dur{color:#9aa79f;white-space:nowrap}
-ul.queue li.playing{background:#0d2b18}
-ul.queue li.playing a.t{color:#00ff66}
-ul.queue li.played a.t{color:#9aa79f}
+ul.queue li .q-artist{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:140px}
+ul.queue li .dur{color:var(--muted);white-space:nowrap}
+ul.queue li.playing{background:var(--tint2)}
+ul.queue li.playing a.t{color:var(--green)}
+ul.queue li.played a.t{color:var(--muted)}
 /* albums */
 .album-list{list-style:none;margin:0;padding:0}
-.album-list li{padding:8px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
-.album-list li .count{color:#00e5d0;font-size:14px}
-.album-list li .artist{color:#9aa79f;font-size:14px}
-.album-cover{max-width:320px;border:1px solid #00ff66;margin:16px 0;display:block}
+.album-list li{padding:8px 0;border-bottom:1px solid var(--row);display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.album-list li .count{color:var(--cyan);font-size:14px}
+.album-list li .artist{color:var(--muted);font-size:14px}
+.album-cover{max-width:320px;border:1px solid var(--green);margin:16px 0;display:block}
 /* now-playing badge: a compact card — cover big, title + artist, a
    playing/paused dot. measured glitch: one hard teal shadow and one
    pulsing green dot while playing, nothing else moving. */
-.now-badge{max-width:420px;border:1px solid #00e5d0;background:#0a0a0a;padding:16px;box-shadow:6px 6px 0 rgba(0,229,208,.18);margin:16px 0}
+.now-badge{max-width:420px;border:1px solid var(--cyan);background:var(--pane);padding:16px;box-shadow:6px 6px 0 color-mix(in srgb,var(--cyan) 18%,transparent);margin:16px 0}
 .now-badge .album-cover{width:100%;max-width:none;margin:0 0 12px}
 .now-badge h2{margin:0 0 4px;font-size:22px;line-height:1.2}
 .now-badge .sub{margin:0 0 8px}
 .now-badge .meta{margin:8px 0 0}
-.now-art-ph{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;border:1px dashed #333;color:#555;font-size:64px;margin:0 0 12px}
-.now-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#555;vertical-align:1px;margin-right:6px}
-.now-dot.now-playing{background:#00ff66;animation:nowpulse 1.6s ease-in-out infinite}
+.now-art-ph{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;border:1px dashed var(--line-strong);color:var(--dim);font-size:64px;margin:0 0 12px}
+.now-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--dim);vertical-align:1px;margin-right:6px}
+.now-dot.now-playing{background:var(--green);animation:nowpulse 1.6s ease-in-out infinite}
 @keyframes nowpulse{0%,100%{opacity:1}50%{opacity:.3}}
 /* remote control page: same compact card as the now badge, plus big
    touch targets — this page is driven from a phone, one thumb. */
 .remote{max-width:420px;margin:16px 0}
 .remote-controls{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}
-.remote-btn{background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;font:inherit;font-size:18px;cursor:pointer;padding:14px 8px;min-height:56px}
-.remote-btn[aria-pressed="true"]{background:#00ff66;color:#050505;border-color:#00ff66}
+.remote-btn{background:var(--pane);color:var(--text);border:1px solid var(--cyan);font:inherit;font-size:18px;cursor:pointer;padding:14px 8px;min-height:56px}
+.remote-btn[aria-pressed="true"]{background:var(--green);color:var(--on-green);border-color:var(--green)}
 #remote-volume{width:100%;margin:8px 0;min-height:44px}
 .remote-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0}
-.remote-row input{flex:1;min-width:160px;background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;padding:12px;font:inherit}
-.remote-row button{background:#00ff66;color:#050505;border:0;font:inherit;font-weight:700;cursor:pointer;padding:12px 18px;min-height:48px}
+.remote-row input{flex:1;min-width:160px;background:var(--pane);color:var(--text);border:1px solid var(--cyan);padding:12px;font:inherit}
+.remote-row button{background:var(--green);color:var(--on-green);border:0;font:inherit;font-weight:700;cursor:pointer;padding:12px 18px;min-height:48px}
+/* login forms (/settings/, /remote/, /add/): stacked label + field
+   rows, large inputs, in the site's own chrome. the username field
+   is hidden again (dec 10, 2026) — the visible-username autofill
+   experiment did not make bitwarden fill, it only offered copy, so
+   it was reverted; the large-input styling was kept because oz
+   likes it. */
+.login-form{display:flex;flex-direction:column;gap:8px;max-width:420px;margin:16px 0}
+.login-form label{color:var(--muted);font-size:14px}
+.login-form input{background:var(--pane);color:var(--text);border:1px solid var(--cyan);padding:12px;font:inherit;min-height:48px}
+.login-form button{align-self:flex-start;background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;font-weight:700;cursor:pointer;padding:12px 18px;min-height:48px}
+.login-form button:hover{border-color:var(--green);color:var(--green)}
 /* add page: search + download queue + disk */
-#add-disk{border:1px dashed #333;padding:12px 16px;margin:16px 0;max-width:640px}
-#add-disk .bar{height:10px;background:#111;margin:8px 0}
-#add-disk .bar i{display:block;height:100%;background:#00ff66}
+#add-disk{border:1px dashed var(--line-strong);padding:12px 16px;margin:16px 0;max-width:640px}
+#add-disk .bar{height:10px;background:var(--pane2);margin:8px 0}
+#add-disk .bar i{display:block;height:100%;background:var(--green)}
 #add-search{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0;max-width:640px}
-#add-search input{flex:1;min-width:200px;background:#0a0a0a;color:#d8ffe9;border:1px solid #00e5d0;padding:10px 12px;font:inherit}
-#add-search button{background:#00ff66;color:#050505;border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
+#add-search input{flex:1;min-width:200px;background:var(--pane);color:var(--text);border:1px solid var(--cyan);padding:10px 12px;font:inherit}
+#add-search button{background:var(--green);color:var(--on-green);border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
 #add-results{max-width:640px}
-#add-results .r-sec h3{color:#00e5d0;font-size:16px;margin:24px 0 4px}
+#add-results .r-sec h3{color:var(--cyan);font-size:16px;margin:24px 0 4px}
 #add-results .r-list{list-style:none;margin:0;padding:0}
-#add-results .r-list li{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid #111;cursor:default}
-#add-results .r-list li.sel{background:#0a2418}
-#add-results img{width:96px;height:54px;object-fit:cover;flex:none;border:1px solid #222}
+#add-results .r-list li{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--row);cursor:default}
+#add-results .r-list li.sel{background:var(--tint2)}
+#add-results img{width:96px;height:54px;object-fit:cover;flex:none;border:1px solid var(--line)}
 #add-results .r-meta{flex:1;min-width:0}
 #add-results .r-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#add-results .r-sub{color:#9aa79f;font-size:12px}
-#add-results .r-list button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
-#add-results .r-list button:disabled{color:#555;border-color:#333;cursor:default}
-#add-results .r-more{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:10px 16px;min-height:44px;margin:12px 0}
-#add-results .r-more:disabled{color:#555;border-color:#333;cursor:default}
-#add-results .r-empty{color:#9aa79f;font-size:14px;padding:8px 0}
-#add-selbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0;max-width:640px;padding:10px 12px;border:1px solid #ff00c8;background:#0a0a0a}
-#add-selbar button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
-#add-select-toggle{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
+#add-results .r-sub{color:var(--muted);font-size:12px}
+#add-results .r-list button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
+#add-results .r-list button:disabled{color:var(--dim);border-color:var(--line-strong);cursor:default}
+#add-results .r-more{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:10px 16px;min-height:44px;margin:12px 0}
+#add-results .r-more:disabled{color:var(--dim);border-color:var(--line-strong);cursor:default}
+#add-results .r-empty{color:var(--muted);font-size:14px;padding:8px 0}
+#add-selbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0;max-width:640px;padding:10px 12px;border:1px solid var(--pink);background:var(--pane)}
+#add-selbar button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
+#add-select-toggle{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
 #add-queue-list{list-style:none;margin:0;padding:0;max-width:640px}
-#add-queue-list li{padding:8px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-#add-queue-list .st{font-size:12px;padding:1px 8px;border:1px solid #00e5d0;color:#00e5d0;white-space:nowrap}
-#add-queue-list .st.failed{border-color:#ff00c8;color:#ff00c8}
-#add-queue-list .st.done{border-color:#00ff66;color:#00ff66}
-#add-queue-list .st.downloading{border-color:#ffb000;color:#ffb000}
-#add-queue-list .st.tagging{border-color:#00e5d0;color:#00e5d0}
-#add-queue-list .st.cancelling{border-color:#ffb000;color:#ffb000}
-#add-queue-list button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
-#add-queue-list button:disabled{color:#555;border-color:#333;cursor:default}
-ul.tracks li button.r-del{background:#0a0a0a;color:#ff00c8;border:1px solid #ff00c8;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
-ul.tracks li button.r-del:disabled{color:#555;border-color:#333;cursor:default}
-#add-clear-done{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
-#add-clear-done:disabled{color:#555;border-color:#333;cursor:default}
+#add-queue-list li{padding:8px 0;border-bottom:1px solid var(--row);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#add-queue-list .st{font-size:12px;padding:1px 8px;border:1px solid var(--cyan);color:var(--cyan);white-space:nowrap}
+#add-queue-list .st.failed{border-color:var(--pink);color:var(--pink)}
+#add-queue-list .st.done{border-color:var(--green);color:var(--green)}
+#add-queue-list .st.downloading{border-color:var(--amber);color:var(--amber)}
+#add-queue-list .st.tagging{border-color:var(--cyan);color:var(--cyan)}
+#add-queue-list .st.cancelling{border-color:var(--amber);color:var(--amber)}
+#add-queue-list button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
+#add-queue-list button:disabled{color:var(--dim);border-color:var(--line-strong);cursor:default}
+ul.tracks li button.r-del{background:var(--pane);color:var(--pink);border:1px solid var(--pink);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
+ul.tracks li button.r-del:disabled{color:var(--dim);border-color:var(--line-strong);cursor:default}
+#add-clear-done{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
+#add-clear-done:disabled{color:var(--dim);border-color:var(--line-strong);cursor:default}
 #add-history-list{list-style:none;margin:0;padding:0;max-width:640px}
-#add-history-list li{padding:8px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-#add-history-list .st{font-size:12px;padding:1px 8px;border:1px solid #00ff66;color:#00ff66;white-space:nowrap}
-#add-pass{border:1px dashed #ff00c8;padding:16px;margin:16px 0;max-width:640px}
-#add-pass input{background:#0a0a0a;color:#d8ffe9;border:1px solid #ff00c8;padding:10px 12px;font:inherit;margin-right:8px}
-#add-pass button{background:#ff00c8;color:#050505;border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
+#add-history-list li{padding:8px 0;border-bottom:1px solid var(--row);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#add-history-list .st{font-size:12px;padding:1px 8px;border:1px solid var(--green);color:var(--green);white-space:nowrap}
+#add-pass{border:1px dashed var(--pink);padding:16px;margin:16px 0;max-width:640px}
+#add-pass input{background:var(--pane);color:var(--text);border:1px solid var(--pink);padding:10px 12px;font:inherit;margin-right:8px}
+#add-pass button{background:var(--pink);color:var(--on-pink);border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
 /* context menu + toast + multi-select bar */
-#ctx{position:fixed;z-index:90;background:#0a0a0a;border:1px solid #00ff66;padding:8px;min-width:240px;max-width:90vw}
-#ctx h3{margin:0 0 8px;color:#00ff66;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#ctx button{display:block;width:100%;background:none;border:0;color:#d8ffe9;font:inherit;cursor:pointer;padding:10px 8px;text-align:left}
-#ctx button:hover{background:#131a13;color:#00ff66}
-#ctx button:disabled{color:#555;cursor:default}
-#toast{position:fixed;left:50%;bottom:88px;transform:translateX(-50%);background:#0a0a0a;border:1px solid #00e5d0;color:#d8ffe9;padding:10px 16px;z-index:95;max-width:90vw}
-#selbar{position:fixed;left:0;right:0;bottom:0;background:#0a0a0a;border-top:1px solid #ff00c8;padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center;z-index:65;flex-wrap:wrap}
-#selbar button{background:#0a0a0a;color:#00e5d0;border:1px solid #00e5d0;font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
-#selbar button:hover{border-color:#00ff66;color:#00ff66}
-#selbar .sel-count{flex:1;color:#d8ffe9}
+#ctx{position:fixed;z-index:90;background:var(--pane);border:1px solid var(--green);padding:8px;min-width:240px;max-width:90vw}
+#ctx h3{margin:0 0 8px;color:var(--green);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ctx button{display:block;width:100%;background:none;border:0;color:var(--text);font:inherit;cursor:pointer;padding:10px 8px;text-align:left}
+#ctx button:hover{background:var(--tint);color:var(--green)}
+#ctx button:disabled{color:var(--dim);cursor:default}
+#toast{position:fixed;left:50%;bottom:88px;transform:translateX(-50%);background:var(--pane);border:1px solid var(--cyan);color:var(--text);padding:10px 16px;z-index:95;max-width:90vw}
+#selbar{position:fixed;left:0;right:0;bottom:0;background:var(--pane);border-top:1px solid var(--pink);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center;z-index:65;flex-wrap:wrap}
+#selbar button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
+#selbar button:hover{border-color:var(--green);color:var(--green)}
+#selbar .sel-count{flex:1;color:var(--text)}
 body.selecting #nowbar{bottom:64px}
 /* while selecting, the 64px selection bar sits under the now-playing
    bar, so the padding has to clear both. */
 body.selecting{padding-bottom:calc(252px + env(safe-area-inset-bottom))}
 body.selecting #toast{bottom:152px}
 .artist-list{list-style:none;margin:0;padding:0}
-.artist-list li{padding:8px 0;border-bottom:1px solid #111;display:flex;gap:10px;align-items:baseline}
-.artist-list li .count{color:#00e5d0;font-size:14px}
+.artist-list li{padding:8px 0;border-bottom:1px solid var(--row);display:flex;gap:10px;align-items:baseline}
+.artist-list li .count{color:var(--cyan);font-size:14px}
 /* artist rows on the index: the name is the link to the artist page;
    the chevron (added by index-player.js) expands the artist's tracks
    inline under the row, without leaving the page. */
 ul.artist-rows{list-style:none;margin:0;padding:0}
-ul.artist-rows li{padding:0;border-bottom:1px solid #111}
-ul.artist-rows li a{display:flex;gap:10px;align-items:baseline;padding:8px 4px;color:#d8ffe9}
-ul.artist-rows li a:hover{color:#00ff66;text-decoration:none}
-ul.artist-rows li a .count{color:#00e5d0;font-size:14px}
+ul.artist-rows li{padding:0;border-bottom:1px solid var(--row)}
+ul.artist-rows li a{display:flex;gap:10px;align-items:baseline;padding:8px 4px;color:var(--text)}
+ul.artist-rows li a:hover{color:var(--green);text-decoration:none}
+ul.artist-rows li a .count{color:var(--cyan);font-size:14px}
 .artist-row-head{display:flex;gap:2px;align-items:flex-start}
 .artist-row-head a{flex:1;min-width:0}
-.artist-expand{flex:none;width:32px;height:32px;margin-top:1px;background:none;border:1px solid #222;border-radius:8px;color:#00e5d0;font-size:17px;line-height:1;cursor:pointer;padding:0}
-.artist-expand:hover{border-color:#00ff66;color:#00ff66}
-.artist-expand[aria-expanded="true"]{color:#00ff66;border-color:#00e5d0}
+.artist-expand{flex:none;width:32px;height:32px;margin-top:1px;background:none;border:1px solid var(--line);border-radius:8px;color:var(--cyan);font-size:17px;line-height:1;cursor:pointer;padding:0}
+.artist-expand:hover{border-color:var(--green);color:var(--green)}
+.artist-expand[aria-expanded="true"]{color:var(--green);border-color:var(--cyan)}
 ul.artist-rows li ul.artist-tracks{margin:0 0 4px;padding-left:34px}
 /* lyrics: track pages + the full-screen player panel. plain text,
    pre-wrapped, readable — never a placeholder when there are none. */
 .lyrics{margin:24px 0;max-width:640px}
 .lyrics h2{margin:0 0 8px}
-.lyrics pre{white-space:pre-wrap;word-wrap:break-word;margin:0;color:#d8ffe9;font:inherit;font-size:14px;line-height:1.6}
-#fs-lyrics{margin:16px 0 24px;border-top:1px solid #222;padding-top:12px}
+.lyrics pre{white-space:pre-wrap;word-wrap:break-word;margin:0;color:var(--text);font:inherit;font-size:14px;line-height:1.6}
+#fs-lyrics{margin:16px 0 24px;border-top:1px solid var(--line);padding-top:12px}
 #fs-lyrics h2{border:0;margin:0 0 8px;font-size:16px}
-#fs-lyrics pre{white-space:pre-wrap;word-wrap:break-word;margin:0;color:#d8ffe9;font:inherit;font-size:14px;line-height:1.6;max-height:40vh;overflow-y:auto}
+#fs-lyrics pre{white-space:pre-wrap;word-wrap:break-word;margin:0;color:var(--text);font:inherit;font-size:14px;line-height:1.6;max-height:40vh;overflow-y:auto}
 /* desktop layout: at >=1024px the player stops being a narrow phone
    column and uses the screen. below 1024px NOTHING in this block
    applies — the mobile layout is exactly as-is. 1024px is the
@@ -958,9 +1022,15 @@ ul.artist-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column
 /* full-screen player: wider, art and info side by side. the art takes
    the left column and spans all rows; title, artist, buttons and
    lyrics stack in the right one. controls stay anchored at the bottom. */
-#fs .fs-top,#fs .fs-mid,#fs .fs-bottom{max-width:1100px}
+#fs .fs-top,#fs .fs-mid,#fs .fs-bottom,#fs .fs-viz-ctl{max-width:1100px}
+#fs .fs-seek{max-width:none}
 #fs .fs-mid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:32px;align-items:center;align-content:safe center}
-#fs .fs-mid .fs-art{grid-row:1 / span 4;grid-column:1;margin:8px 0;aspect-ratio:1/1;min-height:56vh;display:flex;flex-direction:column;align-items:center;justify-content:center}
+/* art panel: clamp to its grid track — aspect-ratio:1/1 from
+   min-height:56vh otherwise outgrows the 5fr column on wide screens,
+   and the viz iframe (which fills the panel's border box) then
+   reaches into the lyrics column. max-width bends the ratio a
+   little; the 32px column gap stays intact. */
+#fs .fs-mid .fs-art{grid-row:1 / span 4;grid-column:1;margin:8px 0;aspect-ratio:1/1;min-height:56vh;max-width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center}
 #fs .fs-mid .fs-art span{min-width:0;max-width:100%}
 .fs-art img{max-height:56vh}
 #fs-lyrics pre{max-height:56vh}
@@ -969,7 +1039,7 @@ ul.artist-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column
    (html.qs-open, set by openSheet/closeSheet) so no control slides
    under the panel. the panel width expression must match in both
    places. */
-#qsheet{left:auto;right:0;top:0;bottom:0;width:min(420px,36vw);max-height:none;border-top:0;border-left:1px solid #00ff66;transform:translateX(102%);padding-bottom:0}
+#qsheet{left:auto;right:0;top:0;bottom:0;width:min(420px,36vw);max-height:none;border-top:0;border-left:1px solid var(--green);transform:translateX(102%);padding-bottom:0}
 #qsheet.open{transform:translateX(0)}
 #qsheet .qs-head,#qs-list{max-width:none}
 html.qs-open #fs{right:min(420px,36vw)}
@@ -980,17 +1050,43 @@ body{max-width:1440px}
 ul.tracks{grid-template-columns:repeat(3,minmax(0,1fr))}
 ul.artist-rows{grid-template-columns:repeat(3,minmax(0,1fr))}
 .album-list{grid-template-columns:repeat(3,minmax(0,1fr))}
-#fs .fs-top,#fs .fs-mid,#fs .fs-bottom{max-width:1280px}
+#fs .fs-top,#fs .fs-mid,#fs .fs-bottom,#fs .fs-viz-ctl{max-width:1280px}
 }
+/* fullscreen visualizer: not full-bleed (the viz behind everything) —
+   the art panel itself goes fixed over the whole viewport, covering
+   every other control, while the audio keeps playing. a css overlay,
+   not the fullscreen api: ios safari only offers fullscreen for
+   <video>, so the api would do nothing on oz's phone. the selector
+   matches the desktop art rule's specificity and sits after every
+   media query, so it beats the desktop margin/min-height/ratio.
+   stacking-context trap (caught dec 10, 2026, live browser): .fs-mid
+   is position:relative + z-index:1, so it IS a stacking context, and
+   the panel's z-index:10 only competes inside it. .fs-bottom is also
+   z-index:1 but later in the dom, so it painted above the whole
+   .fs-mid subtree — the panel was full-viewport all along, the
+   transport just painted over it. the fix is to lift .fs-mid itself
+   above .fs-bottom while viz-fs is on; the panel then covers
+   everything, since it is opaque and fills the viewport. */
+#fs.viz-fs .fs-mid .fs-art{position:fixed;inset:0;z-index:10;margin:0;padding:0;min-height:0;max-width:none;aspect-ratio:auto;background:#000}
+#fs.viz-fs .fs-mid{z-index:20}
 """
 os.makedirs(os.path.join(SRC, "assets"), exist_ok=True)
 with open(os.path.join(SRC, "assets/style.css"), "w") as f:
     f.write(CSS)
 
 # ---- shared head -------------------------------------------------------
+# applied before first paint, so a stored font/theme never flashes the
+# default first. plain string (not an f-string) — the braces would break
+# head()'s f-string below. the palette is stored per theme
+# (player:palettes, a theme->palette json map); the script applies
+# the palette for the stored theme, falling back to the legacy
+# player:scheme key (terminal only) when the map has no terminal
+# entry yet. hub/playa have no palette, so no data-palette then.
+APPLY_SCRIPT = """<script>try{var d=document.documentElement;var f=localStorage.getItem('player:font');if(f)d.dataset.font=f;var t=localStorage.getItem('player:theme');if(t)d.dataset.theme=t;var p=localStorage.getItem('player:palettes');var pal='';if(p){try{var m=JSON.parse(p);if(m&&m[t||'hub'])pal=m[t||'hub'];}catch(e){}}if(!pal){var s=localStorage.getItem('player:scheme');if(s&&(t==='terminal'||!t))pal=s;}if(pal)d.dataset.palette=pal;}catch(e){}</script>"""
+
 def head(title, desc, url, og_img):
     return f"""<!doctype html>
-<html lang="en">
+<html lang="en" data-font="gohu" data-theme="hub">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -1016,6 +1112,11 @@ def head(title, desc, url, og_img):
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <link rel="manifest" href="/manifest.json" />
 <link rel="stylesheet" href="/assets/style.css" />
+<link rel="stylesheet" href="/assets/fonts.css" />
+<link rel="stylesheet" href="/assets/themes.css" />
+<link rel="stylesheet" href="/assets/themes-language.css" />
+<link rel="stylesheet" href="/assets/living-background.css" />
+{APPLY_SCRIPT}
 <link rel="icon" href="/apple-touch-icon.png" />
 </head>
 """
@@ -1119,9 +1220,10 @@ for a, alb in album_keys:
 def site_header(with_more=False, wordmark_h1=False):
     wm = '<h1 class="wordmark"><a href="/">la.playa</a></h1>' if wordmark_h1 else '<a class="wordmark" href="/">la.playa</a>'
     more = ('<button id="filter-btn" class="menu-btn" type="button" aria-label="filter"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>'
+            '<button id="sel-toggle" class="menu-btn" type="button" aria-label="select multiple" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>'
             '<details class="menu dots" id="more-menu"><summary aria-label="more options">&#8942;</summary>'
             '<div class="drawer">'
-            '<button id="more-select" type="button">select all</button>'
+            '<button id="more-select" type="button">select multiple</button>'
             '<a href="/settings/">settings</a></div></details>') if with_more else ''
     return (f'<header class="topbar">'
             f'<input type="checkbox" id="nav-toggle" class="nav-toggle" />'
@@ -1133,7 +1235,8 @@ def site_header(with_more=False, wordmark_h1=False):
             f'<a href="/recaps/">recaps</a><a href="/add/">add</a><a href="/playlists/">playlists</a>'
             f'<a href="/now/">now playing</a>'
             f'</nav><label for="nav-toggle" class="drawer-backdrop" aria-hidden="true"></label>'
-            f'{wm}{more}</header>')
+            f'{wm}{more}</header>'
+            f'<div id="oz-prompt" hidden><span>this browser has logged in as oz before — log in so your plays count as yours?</span><button id="oz-prompt-go" type="button">log in</button><button id="oz-prompt-x" type="button" aria-label="dismiss">&times;</button></div>')
 
 
 def filter_input():
@@ -1144,7 +1247,14 @@ def filter_input():
 
 # ---- settings markup (lives on /settings/ now, not on the index) ------
 def settings_markup():
-    return """<section id="settings">
+    return """<section id="oz-login">
+<h2>this device is oz</h2>
+<p class="sub" id="oz-status">not logged in as oz — plays from this browser count as a visitor, not as yours.</p>
+<form id="oz-login-form" class="login-form" method="post" action="/api/player/auth"><input type="text" name="username" autocomplete="username" value="oz" class="visually-hidden" aria-hidden="true" tabindex="-1" /><label for="oz-passcode">passcode</label><input id="oz-passcode" name="password" type="password" placeholder="passcode" autocomplete="current-password" aria-label="oz passcode" /> <button id="oz-login-btn" type="submit">log in as oz</button> <span class="sub" id="oz-msg"></span></form>
+<p><button id="oz-logout" type="button" hidden>log out</button></p>
+<p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there.</p>
+</section>
+<section id="settings">
 <h2>settings</h2>
 <div class="set-row"><span>tap a track:</span>
 <label><input type="radio" name="tap-action" value="replace" checked /> replace queue</label>
@@ -1154,7 +1264,7 @@ def settings_markup():
 </section>
 <section id="shortcuts">
 <h2>keyboard shortcuts</h2>
-<p class="sub">space or k — play / pause<br>j — previous track<br>l — next track<br>ctrl+shift+f — filter tracks / artists</p>
+<p class="sub">space or k — play / pause<br>j — previous track<br>l — next track<br>ctrl+alt+f — filter tracks / artists</p>
 <p class="sub">numpad: 5 — play / pause · 4 — previous · 6 — next<br>numpad 0 — stop · * — shuffle · + — repeat</p>
 <p class="sub">← / → — seek 5 seconds · ↑ / ↓ — volume<br>m — mute · q — queue · f — full-screen player</p>
 <p class="sub">shortcuts don't fire while you're typing in a text field.</p>
@@ -1164,13 +1274,50 @@ def settings_markup():
 <p class="sub">click a key to change it — press any key, esc cancels. + adds another key for the same thing. the list above shows the defaults; these are the keys in use right now. escape always closes things and can't be rebound.</p>
 <div id="keybind-list"></div>
 </section>
-<section id="oz-login">
-<h2>this device is oz</h2>
-<p class="sub" id="oz-status">not logged in as oz — plays from this browser count as a visitor, not as yours.</p>
-<p id="oz-login-form"><input id="oz-passcode" type="password" placeholder="passcode" autocomplete="off" aria-label="oz passcode" /> <button id="oz-login-btn" type="button">log in as oz</button> <span class="sub" id="oz-msg"></span></p>
-<p><button id="oz-logout" type="button" hidden>log out</button></p>
-<p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there.</p>
-</section>"""
+<section id="appearance">
+<h2>font + theme</h2>
+<p class="sub">picking a theme switches to that theme's preferred font; picking a font yourself after that sticks until the next theme change. themes with palettes get a palette picker — the palette is remembered per theme. fonts are self-hosted — no external loads. the symbols font sits behind every other font, so nerd glyphs render in any of them.</p>
+<div class="set-row"><label for="fontSelect">font</label>
+<select id="fontSelect">
+<option value="gohu">GohuFont</option>
+<option value="hack">Hack</option>
+<option value="3270">3270</option>
+<option value="bigblueterm">BigBlueTerm</option>
+<option value="daddytimemono">DaddyTimeMono</option>
+<option value="departuremono">DepartureMono</option>
+<option value="fantasquesansm">FantasqueSansM</option>
+<option value="heavydata">HeavyData</option>
+<option value="hurmit">Hurmit</option>
+<option value="iosevkatermslab">IosevkaTermSlab</option>
+<option value="lekton">Lekton</option>
+<option value="monofur">Monofur</option>
+<option value="monoid">Monoid</option>
+<option value="mononoki">Mononoki</option>
+<option value="mplus">M+</option>
+<option value="opendyslexic">OpenDyslexic</option>
+<option value="profont">ProFont</option>
+<option value="proggyclean">ProggyClean</option>
+<option value="shuretechmono">ShureTechMono</option>
+<option value="terminess">Terminess</option>
+<option value="system">System mono</option>
+</select></div>
+<div class="set-row"><label for="themeSelect">theme</label>
+<select id="themeSelect">
+<option value="hub">Hub (default)</option>
+<option value="playa">Playa</option>
+<option value="bbs">BBS</option>
+<option value="terminal">Terminal</option>
+</select></div>
+<div class="set-row" id="paletteRow" hidden><label for="paletteSelect">palette</label>
+<select id="paletteSelect">
+<!-- options are rendered per theme by assets/appearance.js: the 34
+     terminal palettes (dark/light groups) or the 5 bbs palettes.
+     single-palette themes (hub, playa) hide this row entirely. -->
+</select></div>
+<div class="set-row" id="livingBgRow"><label for="bgToggle">living background</label>
+<button id="bgToggle" type="button" aria-pressed="true">Living background · on</button></div>
+</section>
+"""
 
 
 # ---- shared player chrome (every browsing page) ----------------------
@@ -1193,18 +1340,33 @@ def settings_markup():
 # playback and lose the in-memory queue, so the sheet is an overlay
 # like the player.
 def player_chrome():
-    return f"""<div id="nowbar" hidden>
+    return f"""<!-- living background layers (hub theme only — the scripts
+     gate themselves on data-theme="hub"; the divs are empty and the
+     canvas blank on any other theme). ported from the hub's shared
+     files, see assets/living-background.css. -->
+<canvas id="glyphField" aria-hidden="true"></canvas>
+<div class="edge-noise" aria-hidden="true"></div>
+<div class="pulse" aria-hidden="true"></div>
+<div class="scanlines" aria-hidden="true"></div>
+<div class="tracking" aria-hidden="true"></div>
+<div id="scanSweep" aria-hidden="true"></div>
+<div id="matrixLayer" aria-hidden="true"></div>
+<div id="pockets" aria-hidden="true"></div>
+<div id="fx" aria-hidden="true"></div>
+<canvas id="vhsStatic" aria-hidden="true"></canvas>
+<div id="nowbar" hidden>
 <span class="np-art" id="nb-art"><img id="nb-art-img" alt="" hidden><svg class="np-art-ph" id="nb-art-ph" viewBox="0 0 64 64" aria-hidden="true"><rect x="1.5" y="1.5" width="61" height="61" rx="12" fill="#222" stroke="#3a3a3a"/><circle cx="27" cy="31" r="14" fill="#5a5a5a"/><circle cx="27" cy="31" r="5" fill="#222"/><rect x="43" y="16" width="3" height="24" fill="#9a9a9a"/><path d="M46 16l9 4-9 4z" fill="#9a9a9a"/><ellipse cx="40" cy="42" rx="5.5" ry="4.5" fill="#9a9a9a"/></svg></span>
 <span class="np-info" id="nb-info"><span class="np-title" id="nb-title">nothing playing</span><span class="np-sub"><span class="np-artist" id="nb-artist"></span><span class="np-qpos" id="nb-qpos" hidden></span></span></span>
 <button id="nb-prev" type="button" aria-label="previous"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="5" width="2.5" height="14"/></svg></button>
 <button id="nb-play" type="button" aria-label="play"><svg class="ic ic-play" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="7 4 20 12 7 20 7 4"/></svg><svg class="ic ic-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" hidden><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg></button>
 <button id="nb-next" type="button" aria-label="next"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="5 20 15 12 5 4 5 20"/><rect x="16.5" y="5" width="2.5" height="14"/></svg></button>
 </div>
-<audio id="player" preload="metadata"></audio>
+<audio id="player" preload="metadata" crossorigin="anonymous"></audio>
 <div id="fs" hidden role="dialog" aria-label="now playing">
-<div class="fs-top"><button id="fs-close" type="button">&larr; back</button><button id="fs-queue-btn" type="button" aria-label="show queue"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="6" x2="20" y2="6"/><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="12" x2="20" y2="12"/><circle cx="5" cy="18" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="18" x2="20" y2="18"/></svg></button></div>
+<div class="fs-top"><button id="fs-close" type="button">&larr; back</button><span class="fs-top-btns"><button id="fs-viz-btn" type="button" aria-label="toggle visualizer" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect x="4" y="10" width="3" height="10"/><rect x="10.5" y="4" width="3" height="16"/><rect x="17" y="8" width="3" height="12"/></svg></button><button id="fs-queue-btn" type="button" aria-label="show queue"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="6" x2="20" y2="6"/><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="12" x2="20" y2="12"/><circle cx="5" cy="18" r="1.5" fill="currentColor" stroke="none"/><line x1="10" y1="18" x2="20" y2="18"/></svg></button></span></div>
+<div class="fs-viz-ctl"><label for="fs-viz-mode">reactivity</label><select id="fs-viz-mode" aria-label="visualizer reactivity mode"></select><label for="fs-viz-sens">sensitivity</label><input id="fs-viz-sens" type="range" min="0.05" max="2.5" step="0.05" value="0.6" aria-label="visualizer sensitivity" /><span class="fs-viz-sens-val" id="fs-viz-sens-val">0.6&times;</span><button id="fs-viz-fs-btn" type="button" aria-label="fullscreen visualizer" aria-pressed="false" title="fullscreen visualizer"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div>
 <div class="fs-mid">
-<div class="fs-art" aria-hidden="true"><img id="fs-art-img" alt="" hidden /><span id="fs-art-title">la.playa</span></div>
+<div class="fs-art" aria-hidden="true"><iframe id="fs-viz" title="visualizer" aria-hidden="true" tabindex="-1" hidden></iframe><img id="fs-art-img" alt="" hidden /><span id="fs-art-title">la.playa</span><button id="fs-viz-fs-exit" type="button" aria-label="exit fullscreen visualizer" title="exit fullscreen (esc)">✕</button></div>
 <h2 id="fs-title">nothing playing</h2>
 <p class="sub" id="fs-artist"></p>
 <p><button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">copy link</button></p>
@@ -1224,7 +1386,7 @@ def player_chrome():
 </div>
 <div id="qs-backdrop" hidden></div>
 <div id="qsheet" hidden role="dialog" aria-label="queue">
-<div class="qs-handle"><button id="qs-close" type="button" aria-label="close queue">&or;</button></div>
+<div class="qs-handle"><button id="qs-close" type="button" aria-label="close queue"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button></div>
 <div class="qs-head"><h2>queue</h2><p class="sub" id="qs-now">nothing playing — tap a track to start.</p><button id="qs-open-player" type="button">open player</button></div>
 <ul class="queue" id="qs-list"></ul>
 </div>
@@ -1232,6 +1394,7 @@ def player_chrome():
 <div id="toast" hidden></div>
 <div id="selbar" hidden>
 <span class="sel-count" id="sel-count">0 selected</span>
+<button id="sel-all" type="button">select all</button>
 <button id="sel-play" type="button">play</button>
 <button id="sel-queue" type="button">add to queue</button>
 <button id="sel-playlist" type="button">add to playlist</button>
@@ -1239,6 +1402,10 @@ def player_chrome():
 </div>
 <script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
 <script defer src="/assets/keybinds.js"></script>
+<script defer src="/assets/appearance.js"></script>
+<script>window.DIRECTION04_QUIET_SEL = ".topbar, #oz-prompt, #nowbar, ul.tracks, details.group, .artist-row, #fs, #qsheet, .drawer, #appearance, #selbar, .queue";</script>
+<script defer src="/assets/glyph-field.js" data-quiet-sel=".topbar, #oz-prompt, #nowbar, ul.tracks, details.group, .artist-row, #fs, #qsheet, .drawer, #appearance, #selbar, .queue"></script>
+<script defer src="/assets/living-background.js"></script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
 <script defer src="/assets/settings.js"></script>
@@ -1574,7 +1741,7 @@ remote_html = head("remote — la.playa", "control what's playing from your phon
 <p class="sub">control the playing session from your phone. <a href="/">back to the library</a></p>
 <div id="remote-auth">
 <p class="sub">log in as oz to send commands.</p>
-<div class="remote-row"><input id="remote-passcode" type="password" placeholder="passcode" autocomplete="current-password" /><button id="remote-login-btn" type="button">log in</button></div>
+<form id="remote-auth-form" class="remote-row login-form" method="post" action="/api/player/auth"><input type="text" name="username" autocomplete="username" value="oz" class="visually-hidden" aria-hidden="true" tabindex="-1" /><label for="remote-passcode">passcode</label><input id="remote-passcode" name="password" type="password" placeholder="passcode" autocomplete="current-password" /><button id="remote-login-btn" type="submit">log in</button></form>
 <p class="sub" id="remote-auth-msg"></p>
 </div>
 <div id="remote-main" hidden>
@@ -1738,7 +1905,7 @@ for t in tracks:
 <h1>{esc(t['title'])}</h1>
 {cover_img}
 <p class="meta"><span class="tag">{esc(src_tag)}</span>{suno_tag} artist <b>{esc(t['artist'])}</b>{album_bit} &middot; duration <b>{dur(t['duration_ms'])}</b> &middot; <a href="{esc(t['permalink_url'])}">{pl_label}</a></p>
-<audio id="player" preload="metadata" src="{esc(t['audio_url'])}"></audio>
+<audio id="player" preload="metadata" crossorigin="anonymous" src="{esc(t['audio_url'])}"></audio>
 <div class="jp">
 <div class="jp-row"><button id="jp-play" type="button">play</button><span class="jp-time"><span id="jp-elapsed">0:00</span> / <span id="jp-total">{dur(t['duration_ms'])}</span></span></div>
 <input id="jp-seek" type="range" min="0" max="{t['duration_ms'] // 1000}" step="1" value="0" aria-label="seek" />

@@ -35,7 +35,7 @@ cd "$SRC"
 python3 build.py >> "$LOG" 2>&1
 rm -rf /tmp/player
 mkdir -p /tmp/player
-cp -r index.html data.json assets api track listen recaps artist artists settings files manifest.json apple-touch-icon.png add albums album playlists playlist now vercel.json .vercel /tmp/player/
+cp -r index.html data.json assets api track listen recaps artist artists settings files manifest.json apple-touch-icon.png add albums album playlists playlist now remote vercel.json .vercel /tmp/player/
 cd /tmp/player
 DEPLOY_URL="$("$VERCEL" deploy --prod --yes --scope ozmos --archive=tgz 2>> "$LOG" | grep -o "https://player-[a-z0-9-]*\.vercel\.app" | head -1)"
 log "deployed $DEPLOY_URL"

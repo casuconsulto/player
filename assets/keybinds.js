@@ -15,9 +15,8 @@
 // 'ArrowLeft'} etc. escape is fixed (it closes things) and is not
 // an op — it can't be rebound.
 //
-// the open-filter op joins when the filter branch lands (ctrl/cmd+shift+f
-// is that branch's); the visualizer op (default v) joins with the
-// lyrics-stage / visualizer wiring. neither exists in the player yet.
+// the open-filter op joins when the filter branch lands (ctrl/cmd+alt+f
+// is that branch's); it does not exist in the player yet.
 (function () {
   var LS_KEY = 'player:keybinds';
   var OPS = [
@@ -34,6 +33,7 @@
     { id: 'mute', label: 'mute', def: [{ key: 'm' }] },
     { id: 'toggleQueue', label: 'toggle queue', def: [{ key: 'q' }] },
     { id: 'toggleFS', label: 'toggle full-screen player', def: [{ key: 'f' }] },
+    { id: 'visualizer', label: 'toggle visualizer', def: [{ key: 'v' }] },
   ];
   var OP_BY_ID = {};
   OPS.forEach(function (op) { OP_BY_ID[op.id] = op; });

@@ -12,6 +12,7 @@
   var LS_TAP = 'player:tapAction';
   var LS_OPEN = 'player:openPlayer';
   var LS_OZ_TOKEN = 'player:ozToken';
+  var LS_KNOWN_OZ = 'player:knownOz'; // this browser has logged in as oz before — the shell offers a login prompt on later visits, never auto-login
 
   // oz login: a passcode in /settings/ marks this device as oz. the
   // token from /api/player/auth lives in localstorage and rides along
@@ -73,11 +74,17 @@
         save();
       });
     }
+    var loginForm = document.getElementById('oz-login-form');
     var loginBtn = document.getElementById('oz-login-btn');
     var input = document.getElementById('oz-passcode');
     var msg = document.getElementById('oz-msg');
-    if (loginBtn && input) {
-      loginBtn.addEventListener('click', function () {
+    // the login is a real <form> now (with a named password field and
+    // a username field, so bitwarden sees a complete login form and
+    // offers to fill it). submit — button click or enter — runs the
+    // same auth fetch; the form never posts natively.
+    if (loginForm && input) {
+      loginForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
         var passcode = (input.value || '').trim();
         if (!passcode) return;
         if (msg) msg.textContent = 'checking\u2026';
@@ -88,7 +95,12 @@
         }).then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d }; }); })
           .then(function (out) {
             if (out.status === 200 && out.d && out.d.token) {
-              try { window.localStorage.setItem(LS_OZ_TOKEN, out.d.token); } catch (e) {}
+              try {
+                window.localStorage.setItem(LS_OZ_TOKEN, out.d.token);
+                // mark this browser as oz's — later visits with no
+                // token get a "log in?" prompt, never an auto-login.
+                window.localStorage.setItem(LS_KNOWN_OZ, '1');
+              } catch (e) {}
               input.value = '';
               if (msg) msg.textContent = '';
               refreshOzUI();
@@ -101,9 +113,6 @@
           .catch(function () {
             if (msg) msg.textContent = 'login failed — try again.';
           });
-      });
-      input.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter') { ev.preventDefault(); loginBtn.click(); }
       });
     }
     var logoutBtn = document.getElementById('oz-logout');
@@ -118,6 +127,9 @@
     // list into #keybind-list when this page has it. guarded — the
     // editor is a no-op anywhere the section doesn't exist.
     if (window.__keybindsEditor) window.__keybindsEditor.init();
+    // font + theme picker (assets/appearance.js): wires the selects
+    // when this page has them, and re-applies the stored choices.
+    if (window.__appearance) window.__appearance.init();
     refreshOzUI();
   }
 

@@ -119,7 +119,7 @@ hand-edit them.
 real vercel cli from a clean temp dir (index.html + data.json + assets/ +
 api/ + track/ + listen/ + recaps/ + artist/ + artists/ + settings/ + files/ +
 manifest.json + apple-touch-icon.png + add/ + albums/ + album/ +
-playlists/ + playlist/ + now/ + vercel.json + .vercel/),
+playlists/ + playlist/ + now/ + remote/ + vercel.json + .vercel/),
 always with --archive=tgz (the plain multi-file upload hit vercel's
 free-tier api-upload-free rate limit in Dec 2026). vercel.json holds the
 /playlist/<id>/ and /now/<sid>/ rewrites — without it the share urls 404.
