@@ -130,6 +130,9 @@
     // font + theme picker (assets/appearance.js): wires the selects
     // when this page has them, and re-applies the stored choices.
     if (window.__appearance) window.__appearance.init();
+    // audio engine (assets/audio-engine.js): eq + crossfade
+    // toggles/sliders, diagnostics readout + persisted log.
+    if (window.PlayerAudio) window.PlayerAudio.initSettings();
     refreshOzUI();
   }
 

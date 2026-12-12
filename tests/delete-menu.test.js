@@ -28,10 +28,15 @@ try {
 const ROOT = path.join(__dirname, '..');
 const shellJs = fs.readFileSync(path.join(ROOT, 'assets/index-player.js'), 'utf8');
 const trackJs = fs.readFileSync(path.join(ROOT, 'assets/player.js'), 'utf8');
-// a baked artist page whose rows are all downloaded tracks
+// an ssr-rendered artist page whose rows are all downloaded tracks
 // (data-added="1"); a seed row is cloned in per scenario below.
-const artistHtml = fs.readFileSync(
-  path.join(ROOT, 'artist/glorb/index.html'), 'utf8');
+// (dec 12, 2026: artist pages are ssr, no baked tree to read.)
+process.env.SSR_NO_LIVE = '1';
+let artistHtml;
+test.before(async () => {
+  const ssr = require(path.join(ROOT, 'api/player/_ssr'));
+  artistHtml = (await ssr.renderPage('/artist/glorb/')).body;
+});
 const dataJson = JSON.parse(
   fs.readFileSync(path.join(ROOT, 'data.json'), 'utf8'));
 

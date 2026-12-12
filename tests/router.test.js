@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
 const API_DIR = path.join(ROOT, 'api/player');
-const ROUTES = [['auth', '/api/player/auth'], ['command', '/api/player/command'], ['listen', '/api/player/listen'], ['now', '/api/player/now'], ['play', '/api/player/play'], ['playlist', '/api/player/playlist'], ['playlists', '/api/player/playlists'], ['stats', '/api/player/stats']]; // [route, public url]
+const ROUTES = [['auth', '/api/player/auth'], ['command', '/api/player/command'], ['events', '/api/player/events'], ['listen', '/api/player/listen'], ['now', '/api/player/now'], ['play', '/api/player/play'], ['playlist', '/api/player/playlist'], ['playlists', '/api/player/playlists'], ['remix', '/api/player/remix'], ['stats', '/api/player/stats']]; // [route, public url]
 const router = require(path.join(API_DIR, 'router.js'));
 
 function mockRes() {

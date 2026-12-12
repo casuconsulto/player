@@ -32,3 +32,5 @@ added.json
 /api/player/_meta.js
 /offline/
 /local/
+/api/player/_tracks.js
+/api/player/_ssr-templates.js

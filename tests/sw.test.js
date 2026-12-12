@@ -116,11 +116,14 @@ function loadSW() {
   return { state, dispatch, req, code };
 }
 
-test('build products carry the stage-2 wiring', () => {
+test('build products carry the stage-2 wiring', async () => {
   const { code } = loadSW();
   assert.ok(!code.includes('__BUILD_ID__'), 'BUILD_ID substituted');
   assert.ok(!code.includes('__PRECACHE__'), 'precache substituted');
-  const index = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  // dec 12, 2026: / is ssr-rendered, no baked index.html to read.
+  process.env.SSR_NO_LIVE = '1';
+  const ssr = require(path.join(ROOT, 'api/player/_ssr'));
+  const index = (await ssr.renderPage('/')).body;
   assert.ok(index.includes("navigator.serviceWorker.register('/sw.js')"),
     'shell registers /sw.js');
   const remote = fs.readFileSync(path.join(ROOT, 'remote/index.html'), 'utf8');
@@ -135,8 +138,11 @@ test('build products carry the stage-2 wiring', () => {
   assert.ok(swHeaders.headers.some((h) =>
     h.key === 'Cache-Control' && h.value.includes('no-store')));
   const cron = fs.readFileSync(path.join(ROOT, 'tunes-add-rebuild.sh'), 'utf8');
-  assert.ok(/cp -r .*sw\.js .*offline\.html/.test(cron),
-    'cron deploy copy set includes sw.js + offline.html');
+  // dec 12 driver migration: the cron no longer hand-stages a copy
+  // set; it deploys through the deployment driver, whose registry
+  // manifest deploy_set carries sw.js + offline.html.
+  assert.ok(cron.includes('driver/deploy.py') && cron.includes('player'),
+    'cron deploys through the deployment driver');
 });
 
 test('precache urls all exist on disk', () => {
@@ -233,6 +239,27 @@ test('shell assets cache-first; data.json stale-while-revalidate', async () => {
   assert.strictEqual(
     state.caches.get('laplaya-data-v1').get(ORIGIN + '/data.json').body,
     'net:' + ORIGIN + '/data.json', 'revalidated in background');
+});
+
+test('data.json?fresh=1 bypasses stale cache, re-seeds canonical key', async () => {
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  // html/data skew (dec 11, 2026): cached registry predates the page
+  state.caches.get('laplaya-data-v1').set(ORIGIN + '/data.json',
+    { status: 200, body: 'stale-data' });
+  let r = await dispatch('fetch', req('/data.json?fresh=1'));
+  assert.ok(r.intercepted);
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/data.json',
+    'fresh copy from network, not the stale cache');
+  await new Promise((res) => setImmediate(res));
+  assert.strictEqual(
+    state.caches.get('laplaya-data-v1').get(ORIGIN + '/data.json').body,
+    'net:' + ORIGIN + '/data.json', 'canonical key re-seeded');
+  // offline: cached copy answers instead of failing
+  state.online = false;
+  r = await dispatch('fetch', req('/data.json?fresh=1'));
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/data.json',
+    'offline fresh falls back to cache');
 });
 
 test('cover art cache-first with cap; fonts cache-first', async () => {

@@ -95,8 +95,8 @@
   function checkAddAuth() {
     if (!ADD_SERVICE) return;
     fetch(ADD_SERVICE + '/api/queue', { credentials: 'include' })
-      .then(function (r) { addAuthed = !!r.ok; })
-      .catch(function () { addAuthed = false; });
+      .then(function (r) { addAuthed = !!r.ok; refreshTagAffordances(); })
+      .catch(function () { addAuthed = false; refreshTagAffordances(); });
   }
   checkAddAuth();
   // may this browser see the delete entry at all? knownOz()/ozToken()
@@ -105,6 +105,15 @@
   // open, so calling them from here is safe.
   function deleteOffered() {
     return !!ADD_SERVICE && (addAuthed || knownOz() || !!ozToken());
+  }
+  // tag editing / re-tagging gate (dec 11, 2026): stricter than
+  // delete — a live /add session only. known-oz with a dead session
+  // sees no edit affordance at all (no login nag); visitors never do.
+  // refreshTagAffordances is defined with the tag editor below; it is
+  // a function declaration, so calling it from the auth check above
+  // (which resolves after the whole script runs) is safe.
+  function tagsOffered() {
+    return !!ADD_SERVICE && addAuthed;
   }
 
   // ---- settings (localstorage, per device — a ui preference, not data) --
@@ -167,6 +176,11 @@
       // build-time "added" flag): the only tracks the service library
       // holds, so the only ones deletable from the library ui.
       added: a.getAttribute('data-added') === '1',
+      // tag-editor fields (dec 11, 2026): year / track number ride
+      // data-* attrs when build.py knows them; lyrics are too big for
+      // attrs and arrive via /data.json (lyricsById) instead.
+      year: a.getAttribute('data-year') || '',
+      trackNumber: a.getAttribute('data-track') || '',
       // opaque short id (data-short, 8-char base62 of the semantic
       // id): the compact /listen/<short>/ link. the client never
       // derives it — build.py bakes it into the row.
@@ -197,6 +211,8 @@
       existing.sunoClip = t.sunoClip;
       existing.onSuno = t.onSuno;
       existing.added = t.added;
+      if (t.year) existing.year = t.year;
+      if (t.trackNumber) existing.trackNumber = t.trackNumber;
       existing.shortId = t.shortId;
       existing.local = t.local;
       if (!t.local) addPlusButton(a, t.id);
@@ -236,6 +252,8 @@
   var selQueue = document.getElementById('sel-queue');
   var selPlaylist = document.getElementById('sel-playlist');
   var selDownload = document.getElementById('sel-download');
+  var selTags = document.getElementById('sel-tags');
+  var selRetag = document.getElementById('sel-retag');
   var selCancel = document.getElementById('sel-cancel');
   var fsEl = document.getElementById('fs');
   var fsClose = document.getElementById('fs-close');
@@ -254,6 +272,7 @@
   var fsShuffle = document.getElementById('fs-shuffle');
   var fsRepeat = document.getElementById('fs-repeat');
   var fsShare = document.getElementById('fs-share');
+  var fsRemix = document.getElementById('fs-remix');
   var fsDownload = document.getElementById('fs-download');
   var fsCopy = document.getElementById('fs-copy');
   var fsLyrics = document.getElementById('fs-lyrics');
@@ -309,6 +328,48 @@
   var lpFired = false; // a long-press just fired; swallow the next click
   var ctxId = null;
   var toastTimer = null;
+
+  // ---- crossfade decks (dec 12, 2026) -------------------------------
+  // two decks swap roles: `audio` always names the ACTIVE deck, so
+  // every existing reference (now-bar, fs, queue, media session,
+  // accounting, viz shadow) follows the incoming track from fade
+  // start. deckB is created lazily on first fade. the outgoing
+  // deck keeps playing under its gain ramp, then pauses; its
+  // events are ignored by the wireAudioEvents guard (el !== audio).
+  // accounting: finishTrack() flushes the outgoing track before
+  // the swap, counters reset for the incoming — a track faded out
+  // early counts exactly per the existing 30s rule, no double
+  // count on swap. media-session metadata updates at fade start
+  // (loadTrack's updateMediaSession runs on the incoming track).
+  var deckB = null;
+  var fading = null; // {outEl, timer} while a fade is in flight
+  var xfadeFiredKey = null; // queuePos+id the natural fade fired for
+  function otherDeck() {
+    if (!deckB) {
+      deckB = new Audio();
+      deckB.id = 'player-b';
+      deckB.crossOrigin = 'anonymous';
+      deckB.preload = 'auto';
+      wireAudioEvents(deckB);
+    }
+    return audio === deckB ? document.getElementById('player') : deckB;
+  }
+  function cancelFade() {
+    if (!fading) return;
+    clearTimeout(fading.timer);
+    var out = fading.outEl;
+    fading = null;
+    try { out.pause(); } catch (e) {}
+    if (window.PlayerAudio) {
+      window.PlayerAudio.setDeckLevel(out, 1);
+      window.PlayerAudio.setDeckLevel(audio, 1);
+    }
+  }
+  function xfadeSettings() {
+    if (!window.PlayerAudio) return { on: false, secs: 0 };
+    var st = window.PlayerAudio.settings();
+    return { on: st.xfadeOn && st.xfadeSecs > 0, secs: st.xfadeSecs };
+  }
 
   function fmt(s) {
     s = Math.max(0, Math.floor(s || 0));
@@ -372,8 +433,13 @@
   }
   function toggle() {
     if (!currentId) return;
-    if (audio.paused) audio.play().catch(function () {});
-    else audio.pause();
+    if (audio.paused) {
+      if (window.PlayerAudio) window.PlayerAudio.ensureDeck(audio, 'play toggle');
+      audio.play().catch(function () {});
+    } else {
+      cancelFade(); // pausing mid-fade ends the fade, incoming stays
+      audio.pause();
+    }
   }
   window.__playerToast = function (msg) { showToast(msg); };
   function showToast(msg) {
@@ -761,11 +827,64 @@
       }
       return;
     }
+    // crossfade (dec 12): when enabled and something is actually
+    // playing, the incoming track loads on the other deck and the
+    // gains ramp equal-power. triggerable at any point — natural
+    // end (timeupdate below), next/prev, tap-to-play all land here.
+    // any failure to build the graph falls through to the hard cut.
+    var xf = xfadeSettings();
+    var canFade = autoplay && xf.on && currentId && id !== currentId
+      && !audio.paused && window.PlayerAudio;
+    if (canFade) {
+      var incoming = otherDeck();
+      var outgoing = audio;
+      if (window.PlayerAudio.ensureDeck(outgoing, 'crossfade')
+          && window.PlayerAudio.ensureDeck(incoming, 'crossfade')) {
+        cancelFade();
+        finishTrack();
+        stopNowHeartbeat();
+        audio = incoming;
+        currentId = id;
+        xfadeFiredKey = null;
+        nowStartedAt = new Date().toISOString();
+        listened = 0; reported = 0; logged = false; lastTime = null;
+        audio.src = t.audioUrl;
+        audio.load();
+        if (nbTitle) nbTitle.textContent = t.title;
+        if (nbArtist) nbArtist.textContent = t.artist;
+        updateNbArt();
+        updateNbQpos();
+        if (nowbar) nowbar.hidden = false;
+        markPlayingRow();
+        updateMediaSession(t);
+        renderFS();
+        postNowPlaying(false);
+        postLaPlayaState();
+        audio.play().catch(function () {});
+        if (window.PlayerAudio.fade(outgoing, incoming, xf.secs)) {
+          fading = { outEl: outgoing, timer: setTimeout(function () {
+            fading = null;
+            try { outgoing.pause(); } catch (e) {}
+            window.PlayerAudio.setDeckLevel(outgoing, 1);
+            window.PlayerAudio.setDeckLevel(incoming, 1);
+          }, xf.secs * 1000 + 100) };
+        } else {
+          try { outgoing.pause(); } catch (e) {}
+        }
+        return;
+      }
+    }
+    cancelFade();
     finishTrack();
     stopNowHeartbeat();
     currentId = id;
+    xfadeFiredKey = null;
     nowStartedAt = new Date().toISOString();
     listened = 0; reported = 0; logged = false; lastTime = null;
+    if (window.PlayerAudio) {
+      window.PlayerAudio.ensureDeck(audio, 'loadTrack');
+      window.PlayerAudio.setDeckLevel(audio, 1);
+    }
     audio.src = t.audioUrl;
     audio.load();
     if (nbTitle) nbTitle.textContent = t.title;
@@ -869,6 +988,7 @@
     // reset directly so it reads 0:00 at once instead of waiting for
     // the next timeupdate. the pause event flips the play icons.
     if (!currentId) return;
+    cancelFade();
     audio.currentTime = 0;
     lastTime = 0;
     if (!fsScrubbing && fsSeek) fsSeek.value = 0;
@@ -1266,6 +1386,12 @@
     if (typeof id !== 'string' || !id) return null;
     return ensureFullRegistry().then(function () {
       var t = tracks[id];
+      if (t) return t;
+      // html/data skew (see refreshFullRegistry): a just-downloaded
+      // track can be missing from the sw-cached registry. one fresh
+      // fetch + recheck before calling it unknown.
+      return refreshFullRegistry().then(function () { return tracks[id]; });
+    }).then(function (t) {
       if (!t) { showToast('remote: unknown track'); return; }
       var title = (typeof args.title === 'string' && args.title) || t.title || id;
       if (cmd === 'play-track') {
@@ -1492,6 +1618,11 @@
       fsDownload.textContent = saved
         ? 'saved for offline — remove' : 'download for offline';
     }
+    if (fsRemix) {
+      // remix (dec 11, 2026): oz-token browsers only, current
+      // track, never local files. visitors keep fs-share.
+      fsRemix.hidden = !t || !!t.local || !ozToken();
+    }
     renderFSLyrics();
     renderQueueSheet();
   }
@@ -1655,33 +1786,63 @@
   // every track on detached anchors (addPlusButton skips anchors with
   // no parent); rows rendered later re-point the entry at the real link.
   var fullRegistryPromise = null;
+  function registerDataList(list) {
+    (Array.isArray(list) ? list : []).forEach(function (t) {
+      if (!t || !t.id || !t.audio_url) return;
+      var a = document.createElement('a');
+      a.className = 't';
+      a.setAttribute('data-id', t.id);
+      a.setAttribute('data-url', t.audio_url);
+      a.setAttribute('data-dur', String(t.duration_ms || 0));
+      a.setAttribute('data-artist', t.artist || '');
+      a.setAttribute('data-source', t.source || '');
+      a.setAttribute('href', '/track/' + (t.slug || '') + '/');
+      if (t.suno_clip_id) a.setAttribute('data-suno-clip', t.suno_clip_id);
+      else if (t.source === 'suno') a.setAttribute('data-suno-clip', t.id.slice(5));
+      if (t.album) a.setAttribute('data-album', t.album);
+      if (t.cover_url) a.setAttribute('data-cover', t.cover_url);
+      if (t.added) a.setAttribute('data-added', '1');
+      if (t.year) a.setAttribute('data-year', String(t.year));
+      if (t.track_number) a.setAttribute('data-track', String(t.track_number));
+      if (t.short_id) a.setAttribute('data-short', t.short_id);
+      var titleEl = document.createElement('span');
+      titleEl.className = 't-title';
+      titleEl.textContent = t.title || '';
+      a.appendChild(titleEl);
+      registerRow(a);
+    });
+  }
   function ensureFullRegistry() {
     if (fullRegistryPromise) return fullRegistryPromise;
-    fullRegistryPromise = fetchDataJson().then(function (list) {
-      (Array.isArray(list) ? list : []).forEach(function (t) {
-        if (!t || !t.id || !t.audio_url) return;
-        var a = document.createElement('a');
-        a.className = 't';
-        a.setAttribute('data-id', t.id);
-        a.setAttribute('data-url', t.audio_url);
-        a.setAttribute('data-dur', String(t.duration_ms || 0));
-        a.setAttribute('data-artist', t.artist || '');
-        a.setAttribute('data-source', t.source || '');
-        a.setAttribute('href', '/track/' + (t.slug || '') + '/');
-        if (t.suno_clip_id) a.setAttribute('data-suno-clip', t.suno_clip_id);
-        else if (t.source === 'suno') a.setAttribute('data-suno-clip', t.id.slice(5));
-        if (t.album) a.setAttribute('data-album', t.album);
-        if (t.cover_url) a.setAttribute('data-cover', t.cover_url);
-        if (t.added) a.setAttribute('data-added', '1');
-        if (t.short_id) a.setAttribute('data-short', t.short_id);
-        var titleEl = document.createElement('span');
-        titleEl.className = 't-title';
-        titleEl.textContent = t.title || '';
-        a.appendChild(titleEl);
-        registerRow(a);
-      });
-    }).catch(function () { /* registry stays partial; lists still render */ });
+    fullRegistryPromise = fetchDataJson().then(registerDataList)
+      .catch(function () { /* registry stays partial; lists still render */ });
     return fullRegistryPromise;
+  }
+  // html/data skew escape hatch (dec 11, 2026): navigations are
+  // network-first but /data.json is stale-while-revalidate in the
+  // service worker, so right after a cron rebuild the page can name
+  // a just-added artist the registry doesn't know yet (expand ->
+  // "no tracks here"). on a registry miss, fetch ?fresh=1 (the sw
+  // treats it network-first and re-seeds its cache), re-register,
+  // and let the caller retry once. throttled: at most one fresh
+  // fetch per 30s, so a genuinely-empty result can't loop.
+  var lastFreshRegistryAt = 0;
+  var freshRegistryPromise = null;
+  function refreshFullRegistry() {
+    var now = Date.now();
+    if (freshRegistryPromise && now - lastFreshRegistryAt < 30000) {
+      return freshRegistryPromise;
+    }
+    lastFreshRegistryAt = now;
+    freshRegistryPromise = fetch('/data.json?fresh=1')
+      .then(function (r) { return r.json(); })
+      .then(function (list) {
+        dataJsonPromise = Promise.resolve(list);
+        registerDataList(list);
+        fullRegistryPromise = Promise.resolve();
+      })
+      .catch(function () { /* offline/stale: registry unchanged */ });
+    return freshRegistryPromise;
   }
   // one track row, as the static pages render it — same classes and
   // data attributes, so the delegated list wiring and the registry
@@ -1701,6 +1862,8 @@
     if (t.album) a.setAttribute('data-album', t.album);
     if (t.cover) a.setAttribute('data-cover', t.cover);
     if (t.added) a.setAttribute('data-added', '1');
+    if (t.year) a.setAttribute('data-year', String(t.year));
+    if (t.trackNumber) a.setAttribute('data-track', String(t.trackNumber));
     if (t.shortId) a.setAttribute('data-short', t.shortId);
     var title = document.createElement('span');
     title.className = 't-title';
@@ -2020,7 +2183,13 @@
     ];
     if (t.local) {
       // local file: no server surfaces (playlist/share/copy), just
-      // removal from this device.
+      // removal from this device. remix is listed for oz so the
+      // tap explains itself instead of the entry silently missing.
+      if (ozToken()) {
+        items.push(['remix…', function () {
+          closeCtx(); openRemixConfirm(id);
+        }]);
+      }
       items.push(['remove local file', function () {
         closeCtx();
         if (window.PlayerOffline) {
@@ -2048,10 +2217,18 @@
       items.push(['add to playlist…', function () {
         closeCtx(); openChooser([id]);
       }]);
-      items.push([t.onSuno
-        ? 'share to tacitus · remix on suno'
-        : 'share to tacitus · remix on suno (not on suno yet)',
-       function () { closeCtx(); shareTrack(id); }]);
+      // remix (dec 11, 2026): oz-token browsers fire the bidipoqo
+      // job directly; everyone else keeps the manual share sheet.
+      if (ozToken()) {
+        items.push(['remix…', function () {
+          closeCtx(); openRemixConfirm(id);
+        }]);
+      } else {
+        items.push([t.onSuno
+          ? 'share to tacitus · remix on suno'
+          : 'share to tacitus · remix on suno (not on suno yet)',
+         function () { closeCtx(); shareTrack(id); }]);
+      }
       items.push(['copy track link', function () {
         closeCtx(); copyLink(id);
       }]);
@@ -2067,6 +2244,18 @@
     // nothing is added.
     if (settings.tap === 'add') {
       items.splice(1, 0, ['replace queue with this view', function () { closeCtx(); playFromList(id); }]);
+    }
+    // tag editor + re-tagging (dec 11, 2026): downloaded tracks only,
+    // live /add session only (tagsOffered) — the manual escape hatch
+    // for pond tagging mistakes, plus the automation re-run beside
+    // it. visitors and dead-session browsers never see either entry.
+    if (t.added && tagsOffered()) {
+      items.push(['edit tags…', function () {
+        closeCtx(); openTagEditor(id);
+      }]);
+      items.push(['re-run tagging…', function () {
+        closeCtx(); openRetagConfirm([id]);
+      }]);
     }
     // delete is offered only for downloaded tracks, and only to an
     // oz browser (deleteOffered): with a live /add session it deletes
@@ -2158,6 +2347,622 @@
       }
       showToast('deleted ' + (t.title || id) + '.');
     }).catch(function () { showToast('could not delete it — try again.'); });
+  }
+
+  // ---- tag editor + re-tagging (dec 11, 2026) -------------------------
+  // manual escape hatch for pond tagging mistakes (artist/title swaps,
+  // uploader-as-artist) plus the automation re-run beside it. pond owns
+  // the write side; this is the player ui against the confirmed
+  // contract:
+  //   POST {ADD}/api/tags {id, artist?, title?, album?, year?,
+  //     track_number?, lyrics?} -> updated library entry
+  //   POST {ADD}/api/tags {ids:[...], set:{artist?, album?}}
+  //     -> {results:[{id, ok, entry?|error?}]}
+  //   POST {ADD}/api/retag {ids:[...]} | {all:true} [, force:true]
+  //     -> {job_id, queued}; GET {ADD}/api/retag/<job_id>
+  //     -> {state, done, total, changed, skipped_manual, errors}
+  // auth is the /add session cookie, same as /api/delete. manual edits
+  // are recorded pond-side (tag_source:"manual") and automation never
+  // overwrites them unless force is explicitly checked. gating:
+  // downloaded tracks + live session only (tagsOffered above).
+  var tagSheet = null;
+  function refreshTagAffordances() {
+    var offered = tagsOffered();
+    if (selTags) selTags.hidden = !offered;
+    if (selRetag) selRetag.hidden = !offered;
+    // library-level re-tag lives in settings; the section ships hidden
+    // in the markup and only a live-session browser ever sees it. spa
+    // swaps recreate the section, so this runs on auth resolve and
+    // after every content swap (see spaNavigate).
+    var sec = document.getElementById('library-tags');
+    if (sec) {
+      sec.hidden = !offered;
+      var btn = sec.querySelector('#retag-library');
+      if (btn && !btn.dataset.wired) {
+        btn.dataset.wired = '1';
+        btn.addEventListener('click', function () { openRetagConfirm(null); });
+      }
+    }
+  }
+  window.__playerTagsOffered = tagsOffered;
+
+  function addServiceJson(path, payload) {
+    var opts = { credentials: 'include' };
+    if (payload !== undefined) {
+      opts.method = 'POST';
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(payload);
+    }
+    return fetch(ADD_SERVICE + path, opts).then(function (r) {
+      return r.json().catch(function () { return {}; })
+        .then(function (d) { return { status: r.status, body: d || {} }; });
+    });
+  }
+  // a 401 mid-edit means the session died: flip the flag so every tag
+  // affordance disappears instead of erroring repeatedly.
+  function noteTagAuthFailure(status) {
+    if (status === 401) { addAuthed = false; refreshTagAffordances(); }
+  }
+
+  // apply a pond library entry to the registry + every rendered row,
+  // regrouping artist membership in place — no reload. fields absent
+  // from the entry are left alone; explicit null/'' clears optionals.
+  function applyTagEntry(id, entry) {
+    var t = tracks[id];
+    if (!t || !entry) return;
+    var oldArtist = t.artist || '';
+    if (entry.title != null) t.title = String(entry.title);
+    if (entry.artist != null) t.artist = String(entry.artist);
+    if ('album' in entry) t.album = entry.album ? String(entry.album) : '';
+    if ('year' in entry) t.year = entry.year ? String(entry.year) : '';
+    if ('track_number' in entry) {
+      t.trackNumber = entry.track_number ? String(entry.track_number) : '';
+    }
+    if ('lyrics' in entry && lyricsById) {
+      if (entry.lyrics) lyricsById[id] = String(entry.lyrics);
+      else delete lyricsById[id];
+    }
+    document.querySelectorAll('a.t[data-id="' + cssEscapeId(id) + '"]')
+      .forEach(function (a) { paintRowFromRegistry(a, t); });
+    if ((t.artist || '') !== oldArtist) {
+      regroupArtist(id, oldArtist, t.artist || '', t.source);
+    }
+    if (currentId === id) {
+      if (nbTitle) nbTitle.textContent = t.title;
+      if (nbArtist) nbArtist.textContent = t.artist;
+      updateMediaSession(t);
+      renderFS();
+    }
+    renderQueueSheet();
+  }
+  function cssEscapeId(id) {
+    return String(id).replace(/["\\]/g, '\\$&');
+  }
+  function paintRowFromRegistry(a, t) {
+    a.setAttribute('data-artist', t.artist || '');
+    if (t.album) a.setAttribute('data-album', t.album);
+    else a.removeAttribute('data-album');
+    if (t.year) a.setAttribute('data-year', t.year);
+    else a.removeAttribute('data-year');
+    if (t.trackNumber) a.setAttribute('data-track', t.trackNumber);
+    else a.removeAttribute('data-track');
+    var titleEl = a.querySelector('.t-title');
+    if (titleEl) titleEl.textContent = t.title;
+    var artistEl = a.querySelector('.t-artist');
+    if (artistEl) artistEl.textContent = t.artist;
+    var li = a.closest('li');
+    if (li) {
+      li.setAttribute('data-title',
+        (t.title + ' ' + t.artist + ' ' + (t.album || '')).toLowerCase());
+    }
+  }
+  // artist membership on the index lives in li.artist-row sections
+  // (soundcloud/youtube) with expandable track sublists; counts there
+  // span all sources. move the row between expanded sublists when both
+  // sides are rendered, adjust counts + filter text either way. a
+  // brand-new artist has no row until the next rebuild — the track
+  // still shows correctly everywhere it already sits.
+  function regroupArtist(id, oldArtist, newArtist, source) {
+    document.querySelectorAll('li.artist-row').forEach(function (li) {
+      var name = li.getAttribute('data-artist') || '';
+      if (name !== oldArtist && name !== newArtist) return;
+      var delta = name === newArtist ? 1 : -1;
+      var count = li.querySelector(':scope > a .count, .artist-row-head a .count');
+      if (count) {
+        var m = count.textContent.match(/(\d+)/);
+        if (m) {
+          var n = Math.max(0, parseInt(m[1], 10) + delta);
+          count.textContent = '(' + n + (n === 1 ? ' track)' : ' tracks)');
+        }
+      }
+    });
+    var t = tracks[id];
+    document.querySelectorAll('ul.artist-tracks').forEach(function (ul) {
+      var row = ul.closest('li.artist-row');
+      if (!row) return;
+      var name = row.getAttribute('data-artist') || '';
+      var li = ul.querySelector('a.t[data-id="' + cssEscapeId(id) + '"]');
+      li = li && li.closest('li');
+      if (name === oldArtist && li) li.parentNode.removeChild(li);
+      if (name === newArtist && !li && t &&
+          (row.getAttribute('data-source') || '') === source) {
+        ul.appendChild(playlistTrackRow(t));
+        window.__playerRegisterRows(ul);
+        wireTrackList(ul);
+        reorderRegistry();
+        markPlayingRow();
+      }
+    });
+  }
+  // after a re-tag job: registry was refreshed from /data.json, so
+  // repaint every connected row + artist counts from it and drop
+  // expanded-sublist rows whose artist no longer matches the section.
+  function refreshRowsFromRegistry() {
+    document.querySelectorAll('a.t[data-id]').forEach(function (a) {
+      var t = tracks[a.getAttribute('data-id')];
+      if (t) paintRowFromRegistry(a, t);
+    });
+    var counts = {};
+    order.forEach(function (id) {
+      var t = tracks[id];
+      if (t && t.artist) counts[t.artist] = (counts[t.artist] || 0) + 1;
+    });
+    document.querySelectorAll('li.artist-row').forEach(function (li) {
+      var name = li.getAttribute('data-artist') || '';
+      var count = li.querySelector('.count');
+      if (count && counts[name] != null) {
+        var n = counts[name];
+        count.textContent = '(' + n + (n === 1 ? ' track)' : ' tracks)');
+      }
+      var ul = li.querySelector(':scope > ul.artist-tracks');
+      if (ul) {
+        ul.querySelectorAll('a.t[data-id]').forEach(function (a) {
+          var t = tracks[a.getAttribute('data-id')];
+          if (t && t.artist !== name) {
+            var rowLi = a.closest('li');
+            if (rowLi) rowLi.parentNode.removeChild(rowLi);
+          }
+        });
+      }
+    });
+    if (currentId && tracks[currentId]) {
+      if (nbTitle) nbTitle.textContent = tracks[currentId].title;
+      if (nbArtist) nbArtist.textContent = tracks[currentId].artist;
+      renderFS();
+    }
+    renderQueueSheet();
+  }
+
+  // ---- sheet shell (editor / bulk / retag confirm share it) ----------
+  function closeTagSheet() {
+    if (tagSheet && tagSheet.parentNode) {
+      tagSheet.parentNode.removeChild(tagSheet);
+    }
+    tagSheet = null;
+  }
+  function openTagSheet(label, heading) {
+    closeTagSheet();
+    closeChooser();
+    var sheet = document.createElement('div');
+    sheet.id = 'tag-sheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-label', label);
+    var h = document.createElement('h3');
+    h.textContent = heading;
+    sheet.appendChild(h);
+    var err = document.createElement('p');
+    err.className = 'tag-err';
+    err.hidden = true;
+    sheet.appendChild(err);
+    document.body.appendChild(sheet);
+    tagSheet = sheet;
+    return {
+      sheet: sheet,
+      error: function (msg) {
+        err.textContent = msg || '';
+        err.hidden = !msg;
+      },
+    };
+  }
+  function tagField(sheet, labelText, value, opts) {
+    opts = opts || {};
+    var wrap = document.createElement('label');
+    wrap.className = 'tag-field';
+    var span = document.createElement('span');
+    span.textContent = labelText;
+    wrap.appendChild(span);
+    var input = document.createElement(opts.textarea ? 'textarea' : 'input');
+    if (!opts.textarea) input.type = 'text';
+    if (opts.textarea) input.rows = 6;
+    if (opts.inputMode) input.setAttribute('inputmode', opts.inputMode);
+    if (!opts.textarea) input.maxLength = 300;
+    input.value = value || '';
+    input.setAttribute('aria-label', labelText);
+    wrap.appendChild(input);
+    sheet.appendChild(wrap);
+    return input;
+  }
+  function tagSheetButtons(sheet, saveLabel, onSave) {
+    var row = document.createElement('div');
+    row.className = 'tag-btns';
+    var save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'tag-save';
+    save.textContent = saveLabel;
+    save.addEventListener('click', onSave);
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'tag-cancel';
+    cancel.textContent = 'cancel';
+    cancel.addEventListener('click', closeTagSheet);
+    row.appendChild(save);
+    row.appendChild(cancel);
+    sheet.appendChild(row);
+    return save;
+  }
+
+  // ---- single-track editor ---------------------------------------------
+  // only changed fields are sent: year/track/lyrics may be unknown to
+  // the client (not in the registry), and an untouched blank must mean
+  // "leave it", never "clear it". clearing a prefilled optional sends
+  // '' explicitly, which the service treats as clear.
+  function openTagEditor(id) {
+    var t = tracks[id];
+    if (!t || !t.added || !tagsOffered()) return;
+    var ui = openTagSheet('edit tags', 'edit tags — ' + t.title);
+    var artist = tagField(ui.sheet, 'artist', t.artist);
+    var title = tagField(ui.sheet, 'title', t.title);
+    var album = tagField(ui.sheet, 'album', t.album);
+    var year = tagField(ui.sheet, 'year', t.year, { inputMode: 'numeric' });
+    var trackNo = tagField(ui.sheet, 'track number', t.trackNumber,
+      { inputMode: 'numeric' });
+    var lyrics = tagField(ui.sheet, 'lyrics',
+      (lyricsById && lyricsById[id]) || '', { textarea: true });
+    var initial = {
+      artist: artist.value, title: title.value, album: album.value,
+      year: year.value, track_number: trackNo.value, lyrics: lyrics.value,
+    };
+    var lyricsTouched = false;
+    lyrics.addEventListener('input', function () { lyricsTouched = true; });
+    if (!lyricsById) {
+      // lyrics live in /data.json; fill in when it lands, unless oz
+      // already started typing over the blank.
+      fetchLyrics();
+      var fill = setInterval(function () {
+        if (!tagSheet) { clearInterval(fill); return; }
+        if (lyricsById) {
+          clearInterval(fill);
+          if (!lyricsTouched && lyricsById[id]) {
+            lyrics.value = lyricsById[id];
+            initial.lyrics = lyrics.value;
+          }
+        }
+      }, 300);
+    }
+    var save = tagSheetButtons(ui.sheet, 'save tags', function () {
+      var payload = { id: id };
+      var fields = {
+        artist: artist.value.trim(), title: title.value.trim(),
+        album: album.value.trim(), year: year.value.trim(),
+        track_number: trackNo.value.trim(), lyrics: lyrics.value,
+      };
+      Object.keys(fields).forEach(function (k) {
+        var was = k === 'lyrics' ? initial[k] : initial[k].trim();
+        if (fields[k] !== was) payload[k] = fields[k];
+      });
+      if (Object.keys(payload).length === 1) {
+        ui.error('nothing changed.');
+        return;
+      }
+      if (payload.year && !/^\d{4}$/.test(payload.year)) {
+        ui.error('year must be four digits (or blank to clear).');
+        return;
+      }
+      if (payload.track_number && !/^\d+$/.test(payload.track_number)) {
+        ui.error('track number must be a number (or blank to clear).');
+        return;
+      }
+      // pond 1.5.0 wants ints ('' still clears): convert before send.
+      if (payload.year) payload.year = parseInt(payload.year, 10);
+      if (payload.track_number) {
+        payload.track_number = parseInt(payload.track_number, 10);
+      }
+      save.disabled = true;
+      ui.error('');
+      addServiceJson('/api/tags', payload).then(function (res) {
+        save.disabled = false;
+        if (res.body.error || res.status >= 400) {
+          noteTagAuthFailure(res.status);
+          ui.error(res.body.error || ('save failed (' + res.status + ')'));
+          return;
+        }
+        applyTagEntry(id, res.body.entry || res.body);
+        closeTagSheet();
+        showToast('tags saved — ' + (tracks[id].artist || '') +
+          ' · ' + tracks[id].title);
+      }).catch(function () {
+        save.disabled = false;
+        ui.error('could not reach the tagging service — try again.');
+      });
+    });
+    function validate() {
+      save.disabled = !artist.value.trim() || !title.value.trim();
+    }
+    artist.addEventListener('input', validate);
+    title.addEventListener('input', validate);
+    validate();
+    artist.focus();
+  }
+
+  // ---- bulk set artist/album (select mode) ------------------------------
+  function openBulkTags(ids) {
+    var added = ids.filter(function (id) {
+      return tracks[id] && tracks[id].added;
+    });
+    var skipped = ids.length - added.length;
+    if (!added.length) {
+      showToast('no downloaded tracks selected — seed tracks have no ' +
+        'editable tags.');
+      return;
+    }
+    var ui = openTagSheet('set tags',
+      'set tags on ' + added.length + ' track' +
+      (added.length === 1 ? '' : 's') +
+      (skipped ? ' (' + skipped + ' seed track' +
+        (skipped === 1 ? '' : 's') + ' skipped)' : ''));
+    var artist = tagField(ui.sheet, 'artist (blank = leave)', '');
+    var album = tagField(ui.sheet, 'album (blank = leave)', '');
+    var save = tagSheetButtons(ui.sheet, 'apply to ' + added.length,
+      function () {
+        var set = {};
+        if (artist.value.trim()) set.artist = artist.value.trim();
+        if (album.value.trim()) set.album = album.value.trim();
+        if (!Object.keys(set).length) {
+          ui.error('fill in artist and/or album first.');
+          return;
+        }
+        save.disabled = true;
+        ui.error('');
+        // chunk at 100 ids: the service caps bulk batches, and a
+        // partial failure should not sink the whole selection.
+        var chunks = [];
+        for (var i = 0; i < added.length; i += 100) {
+          chunks.push(added.slice(i, i + 100));
+        }
+        var okCount = 0;
+        var failures = [];
+        var chain = Promise.resolve();
+        chunks.forEach(function (chunk) {
+          chain = chain.then(function () {
+            return addServiceJson('/api/tags', { ids: chunk, set: set })
+              .then(function (res) {
+                if (res.body.error || res.status >= 400) {
+                  noteTagAuthFailure(res.status);
+                  chunk.forEach(function (cid) {
+                    failures.push(cid + ': ' +
+                      (res.body.error || ('failed (' + res.status + ')')));
+                  });
+                  return;
+                }
+                (res.body.results || []).forEach(function (r) {
+                  if (r.ok) {
+                    okCount += 1;
+                    if (r.entry) applyTagEntry(r.id, r.entry);
+                  } else {
+                    failures.push(r.id + ': ' + (r.error || 'failed'));
+                  }
+                });
+              })
+              .catch(function () {
+                chunk.forEach(function (cid) {
+                  failures.push(cid + ': service unreachable');
+                });
+              });
+          });
+        });
+        chain.then(function () {
+          save.disabled = false;
+          if (okCount) closeTagSheet();
+          var msg = 'tags set on ' + okCount + ' of ' + added.length +
+            ' tracks' + (skipped ? ' (' + skipped + ' skipped)' : '');
+          if (failures.length) {
+            msg += ' — failed: ' + failures.slice(0, 3).join('; ') +
+              (failures.length > 3
+                ? ' (+' + (failures.length - 3) + ' more)' : '');
+          }
+          showToast(msg);
+          if (!okCount && failures.length) ui.error(msg);
+        });
+      });
+    artist.focus();
+  }
+
+  // ---- re-run tagging (musicbrainz / acoustid) ---------------------------
+  // one place owns the retag wire shape; if pond's contract moves,
+  // this is the only edit. ids null = whole library.
+  function retagStart(ids, force) {
+    var payload = ids ? { ids: ids } : { all: true };
+    if (force) payload.force = true;
+    return addServiceJson('/api/retag', payload);
+  }
+  function retagStatus(jobId) {
+    return addServiceJson('/api/retag/' + encodeURIComponent(jobId));
+  }
+  function openRetagConfirm(ids) {
+    if (!tagsOffered()) return;
+    var added = ids ? ids.filter(function (id) {
+      return tracks[id] && tracks[id].added;
+    }) : null;
+    var skipped = ids ? ids.length - added.length : 0;
+    if (ids && !added.length) {
+      showToast('no downloaded tracks selected — seed tracks are not ' +
+        're-tagged.');
+      return;
+    }
+    var ui = openTagSheet('re-run tagging', 're-run tagging');
+    var p = document.createElement('p');
+    p.className = 'sub';
+    p.textContent = ids
+      ? 're-run musicbrainz/acoustid tagging on ' + added.length +
+        ' track' + (added.length === 1 ? '' : 's') +
+        (skipped ? ' (' + skipped + ' seed track' +
+          (skipped === 1 ? '' : 's') + ' skipped)' : '') +
+        '? manual edits are kept unless force is checked.'
+      : 're-run musicbrainz/acoustid tagging on the whole downloaded ' +
+        'library? this is a long, rate-limited pass. manual edits are ' +
+        'kept unless force is checked.';
+    ui.sheet.appendChild(p);
+    var forceWrap = document.createElement('label');
+    forceWrap.className = 'tag-force';
+    var force = document.createElement('input');
+    force.type = 'checkbox';
+    forceWrap.appendChild(force);
+    forceWrap.appendChild(document.createTextNode(
+      ' force — overwrite manual edits too'));
+    ui.sheet.appendChild(forceWrap);
+    var save = tagSheetButtons(ui.sheet, 'start re-tagging', function () {
+      save.disabled = true;
+      ui.error('');
+      retagStart(added, force.checked).then(function (res) {
+        save.disabled = false;
+        if (res.status === 409) {
+          // one retag at a time pond-side: say so and get out of the
+          // way instead of error-spamming retries.
+          closeTagSheet();
+          showToast('re-tagging already running — wait for it to finish.');
+          return;
+        }
+        if (res.body.error || res.status >= 400 || !res.body.job_id) {
+          noteTagAuthFailure(res.status);
+          ui.error(res.body.error ||
+            ('could not start re-tagging (' + res.status + ')'));
+          return;
+        }
+        closeTagSheet();
+        showToast('re-tagging queued (' +
+          (res.body.queued != null ? res.body.queued : '?') + ' tracks)…');
+        pollRetag(res.body.job_id);
+      }).catch(function () {
+        save.disabled = false;
+        ui.error('could not reach the tagging service — try again.');
+      });
+    });
+  }
+  function pollRetag(jobId) {
+    var errors = 0;
+    var lastDone = -1;
+    function tick() {
+      retagStatus(jobId).then(function (res) {
+        if (res.body.error || res.status >= 400) {
+          noteTagAuthFailure(res.status);
+          errors += 1;
+          if (errors >= 3) {
+            showToast('re-tagging status lost — ' +
+              (res.body.error || res.status));
+            return;
+          }
+          setTimeout(tick, 5000);
+          return;
+        }
+        errors = 0;
+        var s = res.body;
+        if (s.state === 'done' || s.state === 'error' ||
+            s.state === 'failed' || s.state === 'interrupted') {
+          var msg = 're-tagging ' + s.state + ': ' + (s.changed || 0) +
+            ' changed, ' + (s.skipped_manual || 0) +
+            ' manual kept, ' + (s.errors || 0) + ' errors (' +
+            (s.done || 0) + '/' + (s.total || 0) + ')';
+          showToast(msg);
+          // pull the fresh library into the registry and repaint —
+          // data.json is rebuilt by the cron, so a just-retagged
+          // track may still show old tags until the next rebuild;
+          // the refresh at least picks up everything already built.
+          refreshFullRegistry().then(refreshRowsFromRegistry);
+          return;
+        }
+        if (s.done !== lastDone) {
+          lastDone = s.done;
+          showToast('re-tagging… ' + (s.done || 0) + '/' +
+            (s.total || 0) + ' (' + (s.changed || 0) + ' changed)');
+        }
+        setTimeout(tick, 3000);
+      }).catch(function () {
+        errors += 1;
+        if (errors >= 3) {
+          showToast('re-tagging status lost — service unreachable');
+          return;
+        }
+        setTimeout(tick, 5000);
+      });
+    }
+    setTimeout(tick, 1500);
+  }
+
+  // ---- remix button (dec 11, 2026) ---------------------------------------
+  // oz-token browsers only: the menu entry replaces the manual
+  // share-to-tacitus item, and the server enforces the token
+  // regardless (POST /api/player/remix). a tap mints real agent
+  // work, so a small confirm sheet names the track first; the job
+  // lands on the main agent, who opens a per-remix suno.remix
+  // chat, uploads to suno first if needed, and proposes settings
+  // — generation still waits for oz's explicit confirmation.
+  var remixInFlight = false;
+  function openRemixConfirm(id) {
+    var t = tracks[id];
+    if (!t || !ozToken()) return;
+    if (t.local) {
+      showToast('local files can\'t be remixed — no server audio ' +
+        'to upload to suno.');
+      return;
+    }
+    var ui = openTagSheet('remix', 'remix — ' + t.title);
+    var p = document.createElement('p');
+    p.className = 'sub';
+    p.textContent = 'remix "' + t.title + '" by ' + (t.artist || '?') +
+      '? sends to a new suno.remix chat — tacitus uploads it to ' +
+      'suno first if needed, then proposes settings. nothing ' +
+      'generates without your confirmation.';
+    ui.sheet.appendChild(p);
+    var send = tagSheetButtons(ui.sheet, 'send remix request', function () {
+      if (remixInFlight) return;
+      remixInFlight = true;
+      send.disabled = true;
+      ui.error('');
+      fetch('/api/player/remix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ oztoken: ozToken(), track_id: id }),
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; })
+          .then(function (d) { return { status: r.status, body: d }; });
+      }).then(function (res) {
+        remixInFlight = false;
+        send.disabled = false;
+        if (res.status === 200 && res.body.ok) {
+          closeTagSheet();
+          showToast('remix requested — watch for the suno.remix chat' +
+            (res.body.job_id
+              ? ' (job ' + String(res.body.job_id).slice(0, 8) + ')'
+              : ''));
+          return;
+        }
+        if (res.status === 429) {
+          closeTagSheet();
+          showToast('remix already requested recently for this track.');
+          return;
+        }
+        if (res.status === 503) {
+          ui.error('remix is not configured yet — try again later.');
+          return;
+        }
+        ui.error(res.body.error ||
+          ('remix request failed (' + res.status + ')'));
+      }).catch(function () {
+        remixInFlight = false;
+        send.disabled = false;
+        ui.error('could not reach the player api — try again.');
+      });
+    });
   }
 
   // ---- multi-select --------------------------------------------------------
@@ -2618,11 +3423,29 @@
     return ensureFullRegistry().then(function () {
       // the row may have been collapsed or left while loading.
       if (!ul.isConnected) return;
-      ul.innerHTML = '';
       var ids = order.filter(function (id) {
         var t = tracks[id];
         return t && t.artist === artist && t.source === source;
       });
+      if (!ids.length) {
+        // html/data skew (see refreshFullRegistry): the page may be
+        // newer than the sw-cached registry. one fresh fetch + retry
+        // before declaring the group empty.
+        return refreshFullRegistry().then(function () {
+          if (!ul.isConnected) return;
+          renderArtistTracks(order.filter(function (id) {
+            var t = tracks[id];
+            return t && t.artist === artist && t.source === source;
+          }));
+        });
+      }
+      renderArtistTracks(ids);
+    }).catch(function () {
+      if (!ul.isConnected) return;
+      ul.innerHTML = '<li><span class="sub">couldn’t load these tracks.</span></li>';
+    });
+    function renderArtistTracks(ids) {
+      ul.innerHTML = '';
       if (!ids.length) {
         ul.innerHTML = '<li><span class="sub">no tracks here.</span></li>';
         return;
@@ -2641,10 +3464,7 @@
       // keystroke. skipped with no query, so view-state restore
       // (which expands saved artists) is untouched.
       if (currentQuery()) applyFilterRows();
-    }).catch(function () {
-      if (!ul.isConnected) return;
-      ul.innerHTML = '<li><span class="sub">couldn’t load these tracks.</span></li>';
-    });
+    }
   }
   function restoreViewState(scrollTopIfEmpty) {
     var path = window.location.pathname;
@@ -2681,65 +3501,96 @@
   }
 
   // ---- audio events --------------------------------------------------------
-  audio.addEventListener('loadedmetadata', function () {
-    if (audio.duration && isFinite(audio.duration)) {
-      if (fsSeek) fsSeek.max = audio.duration;
-      if (fsTotal) fsTotal.textContent = fmt(audio.duration);
-    }
-  });
-  audio.addEventListener('timeupdate', function () {
-    if (!audio.paused) {
-      if (lastTime !== null) {
-        var d = audio.currentTime - lastTime;
-        // timeupdate fires ~4x a second; anything bigger is a seek or a
-        // throttled timer, not listened time.
-        if (d >= 0 && d <= 1.5) listened += d;
+  // wired per deck; the guard makes only the ACTIVE deck drive ui,
+  // accounting and queue advance. the outgoing deck's pause/ended
+  // during a fade are ignored.
+  function wireAudioEvents(el) {
+    el.addEventListener('loadedmetadata', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      if (audio.duration && isFinite(audio.duration)) {
+        if (fsSeek) fsSeek.max = audio.duration;
+        if (fsTotal) fsTotal.textContent = fmt(audio.duration);
       }
+    });
+    el.addEventListener('timeupdate', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      if (!audio.paused) {
+        if (lastTime !== null) {
+          var d = audio.currentTime - lastTime;
+          // timeupdate fires ~4x a second; anything bigger is a seek or a
+          // throttled timer, not listened time.
+          if (d >= 0 && d <= 1.5) listened += d;
+        }
+        lastTime = audio.currentTime;
+      }
+      if (!fsScrubbing && fsSeek) fsSeek.value = audio.currentTime;
+      if (fsElapsed) fsElapsed.textContent = fmt(audio.currentTime);
+      maybeLogPlay();
+      // natural-end crossfade: start the fade one fade-length
+      // before the track ends. needs a next track (or repeat-all),
+      // a known duration comfortably longer than the fade (short
+      // tracks hard-cut rather than fade from their first seconds),
+      // and fires once per queue position.
+      var xf = xfadeSettings();
+      if (xf.on && !fading && repeatMode !== 'one' && currentId
+          && audio.duration && isFinite(audio.duration)
+          && audio.duration > xf.secs * 1.5
+          && (queuePos + 1 < queue.length
+            || (repeatMode === 'all' && queue.length > 1))) {
+        var remaining = audio.duration - audio.currentTime;
+        var key = queuePos + ':' + currentId;
+        if (remaining <= xf.secs && remaining > 0.2
+            && xfadeFiredKey !== key) {
+          xfadeFiredKey = key;
+          playNext();
+        }
+      }
+    });
+    el.addEventListener('play', function () {
+      if (el !== audio) return; // outgoing deck: ignore
       lastTime = audio.currentTime;
-    }
-    if (!fsScrubbing && fsSeek) fsSeek.value = audio.currentTime;
-    if (fsElapsed) fsElapsed.textContent = fmt(audio.currentTime);
-    maybeLogPlay();
-  });
-  audio.addEventListener('play', function () {
-    lastTime = audio.currentTime;
-    setButtons('playing');
-    setPlaybackState();
-    startNowHeartbeat();
-    postNowPlaying(false);
-    postLaPlayaState();
-    if (vizOn) {
-      var va = ensureVizAudio();
-      if (va && va.ctx.state === 'suspended') va.ctx.resume().catch(function () {});
-      if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
-      vizStartLoop();
-    }
-  });
-  audio.addEventListener('pause', function () {
-    lastTime = null;
-    setButtons('paused');
-    setPlaybackState();
-    postListen(false);
-    stopNowHeartbeat();
-    postNowPlaying(false);
-    postLaPlayaState();
-    if (vizOn) {
-      vizStopLoop();
-      vizPost({ type: '343-viz', cmd: 'pause' });
-    }
-  });
-  audio.addEventListener('ended', function () {
-    finishTrack();
-    if (repeatMode === 'one') {
-      loadTrack(currentId, true);
-      return;
-    }
-    playNext();
-  });
-  audio.addEventListener('error', function () {
-    // unplayable file (404 etc.) — skip ahead instead of stalling.
-    if (audio.error && queuePos >= 0 && queuePos + 1 < queue.length) playNext();
-  });
+      setButtons('playing');
+      setPlaybackState();
+      startNowHeartbeat();
+      postNowPlaying(false);
+      postLaPlayaState();
+      if (vizOn) {
+        var va = ensureVizAudio();
+        if (va && va.ctx.state === 'suspended') va.ctx.resume().catch(function () {});
+        if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
+        vizStartLoop();
+      }
+    });
+    el.addEventListener('pause', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      lastTime = null;
+      setButtons('paused');
+      setPlaybackState();
+      postListen(false);
+      stopNowHeartbeat();
+      postNowPlaying(false);
+      postLaPlayaState();
+      if (vizOn) {
+        vizStopLoop();
+        vizPost({ type: '343-viz', cmd: 'pause' });
+      }
+    });
+    el.addEventListener('ended', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      finishTrack();
+      if (repeatMode === 'one') {
+        loadTrack(currentId, true);
+        return;
+      }
+      playNext();
+    });
+    el.addEventListener('error', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      // unplayable file (404 etc.) — skip ahead instead of stalling.
+      if (audio.error && queuePos >= 0 && queuePos + 1 < queue.length) playNext();
+    });
+  }
+  wireAudioEvents(audio);
 
   // ---- controls --------------------------------------------------------------
   if (fsSeek) {
@@ -2760,6 +3611,7 @@
   if (fsShuffle) fsShuffle.addEventListener('click', toggleShuffle);
   if (fsRepeat) fsRepeat.addEventListener('click', cycleRepeat);
   if (fsShare) fsShare.addEventListener('click', function () { if (currentId) shareTrack(currentId); });
+  if (fsRemix) fsRemix.addEventListener('click', function () { if (currentId) openRemixConfirm(currentId); });
   if (fsCopy) fsCopy.addEventListener('click', function () { if (currentId) copyLink(currentId); });
   if (fsDownload) fsDownload.addEventListener('click', function () {
     if (!currentId || !window.PlayerOffline) return;
@@ -2958,6 +3810,20 @@
     downloadTracks(ids);
     exitSelect();
   });
+  // tag actions (dec 11, 2026): buttons ship hidden in the chrome and
+  // refreshTagAffordances unhides them only for a live /add session.
+  if (selTags) selTags.addEventListener('click', function () {
+    var ids = orderedSelection();
+    if (!ids.length) return;
+    openBulkTags(ids);
+    exitSelect();
+  });
+  if (selRetag) selRetag.addEventListener('click', function () {
+    var ids = orderedSelection();
+    if (!ids.length) return;
+    openRetagConfirm(ids);
+    exitSelect();
+  });
   if (selCancel) selCancel.addEventListener('click', exitSelect);
   // dismiss overlays
   document.addEventListener('click', function (ev) {
@@ -3092,6 +3958,9 @@
     else if (activePageModule === 'offline' && window.__spaOffline) window.__spaOffline.init();
     else if (activePageModule === 'local' && window.__spaLocal) window.__spaLocal.init();
     if (window.__spaOfflineSettings) window.__spaOfflineSettings.init();
+    // settings library-tags section is recreated by the swap; re-apply
+    // the live-session gate + button wiring (dec 11, 2026).
+    refreshTagAffordances();
   }
   function isSpaPath(path) {
     return /^\/(?:files\/|artists\/|albums\/|artist\/[^/]+\/|album\/[^/]+\/|playlists\/|settings\/|recaps\/|add\/|now\/|now\/[^/]+\/|offline\/|local\/)?$/.test(path);
@@ -3104,6 +3973,7 @@
     exitSelect();
     closeCtx();
     closeChooser();
+    closeTagSheet();
     closeSheet();
     closeMenus();
     setVizFullscreen(false);

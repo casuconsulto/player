@@ -25,6 +25,8 @@
 //     (batch ingest, _events.js), SET NX EX 90 days. events
 //     themselves land on player:plays with event_id + client_ts +
 //     received_at added; ts = client_ts for day attribution.
+//   player:remix:<track_id> — remix-button cooldown mark
+//     (_remix.js), SET NX EX 300; rolled back on upstream failure.
 //   player:cmd:oz — ordered queue of pending remote-control
 //     commands for oz's playing session (see api/player/_command.js):
 //     JSON array of { id, cmd, args, created_at }, cap 20. senders
