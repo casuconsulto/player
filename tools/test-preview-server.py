@@ -24,12 +24,17 @@ def check(name, ok, extra=""):
 
 with tempfile.TemporaryDirectory() as root:
     os.makedirs(os.path.join(root, "offline"))
-    with open(os.path.join(root, "index.html"), "w") as f:
-        f.write("<title>la.playa</title>")
+    # no index.html: / is ssr now. stub the node handler in the dist.
+    os.makedirs(os.path.join(root, "api", "player"))
+    with open(os.path.join(root, "api", "player", "_ssr.js"), "w") as f:
+        f.write("module.exports.renderPage = async (p) => ({"
+                "status: p === '/track/nope/' ? 404 : 200,"
+                "contentType: p === '/data.json' ? 'application/json'"
+                " : 'text/html; charset=utf-8',"
+                "body: 'ssr:' + p});")
     with open(os.path.join(root, "offline", "index.html"), "w") as f:
         f.write("offline page")
-    with open(os.path.join(root, "data.json"), "w") as f:
-        f.write("[]")
+    # data.json is ssr-served too; no static file
     mod.Preview.root = os.path.abspath(root)
     server = ThreadingHTTPServer(("127.0.0.1", 0), mod.Preview)
     port = server.server_address[1]
@@ -45,12 +50,16 @@ with tempfile.TemporaryDirectory() as root:
         return r.status, headers, body
 
     s, h, b = get("/")
-    check("root serves index", s == 200 and "la.playa" in b)
+    check("root renders ssr", s == 200 and b == "ssr:/")
     check("noindex on root", h.get("x-robots-tag") == "noindex, nofollow")
     s, h, b = get("/offline/")
     check("directory index", s == 200 and "offline page" in b)
     s, h, b = get("/data.json?fresh=1")
-    check("data.json?fresh=1 serves file", s == 200 and b == "[]")
+    check("data.json renders ssr", s == 200 and b == "ssr:/data.json")
+    s, h, b = get("/track/abc/")
+    check("track renders ssr", s == 200 and b == "ssr:/track/abc/")
+    s, h, b = get("/track/nope/")
+    check("ssr 404 passes through", s == 404)
     s, h, b = get("/tunes/offline/")
     check("prefix 302 to root path", s == 302 and h.get("location") == "/offline/")
     s, h, b = get("/preview/tunes/")
@@ -64,5 +73,5 @@ with tempfile.TemporaryDirectory() as root:
     check("unknown route 404", s == 404)
     server.shutdown()
 
-print(f"{9 - len(fails)}/9 passed")
+print(f"{11 - len(fails)}/11 passed")
 sys.exit(1 if fails else 0)

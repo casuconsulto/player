@@ -12,11 +12,16 @@ trackist preview pattern (renoise-tracker/docs/preview-environment.md):
 - X-Robots-Tag: noindex, nofollow on every response;
 - og:url in the built html already points at the production
   canonical (tunes.casuconsulto.click) and is left untouched;
+- library pages are ssr (dec 12, 2026): /, /files/, /artists/,
+  /albums/, /artist/<slug>/, /album/<slug>/, /track/<slug>/,
+  /listen/<id>/ and /data.json render through the real node handler
+  (dist/api/player/_ssr.js, subprocess, 60s per-path cache) — the
+  same code production runs, live /add downloads merged included.
 - /api/* is NOT shimmed: the player api needs KV + secrets that do
   not live on this box, so it degrades honestly with 501 JSON
-  instead of faking responses. static surfaces (library, expand,
-  downloads ui, local files) work; listen ingest, command polling,
-  playlists api etc. do not — that is what production is for.
+  instead of faking responses. listen ingest, command polling,
+  playlists api etc. do not work here — that is what production
+  is for.
 
 Usage: preview-server.py --root /srv/preview/player/dist --port 8012
 """
@@ -24,10 +29,56 @@ import argparse
 import json
 import mimetypes
 import os
+import subprocess
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
 PREFIXES = ("/tunes", "/preview/tunes")
+
+# ssr urls (docs/ssr-migration.md): rendered by the node handler in
+# the dist, never from baked page trees (there are none anymore).
+SSR_EXACT = {"/", "/files/", "/files", "/artists/", "/artists",
+             "/albums/", "/albums", "/data.json"}
+SSR_PREFIXES = ("/artist/", "/album/", "/track/", "/listen/")
+_ssr_cache = {}  # path -> (expires_at, status, ctype, body_bytes)
+
+_NODE_RENDER = """
+const ssr = require(process.argv[1]);
+ssr.renderPage(process.argv[2]).then((r) => {
+  process.stdout.write(JSON.stringify(
+    {status: r.status, contentType: r.contentType})
+    + String.fromCharCode(10));
+  process.stdout.write(r.body);
+}).catch((e) => { console.error(String(e)); process.exit(1); });
+"""
+
+
+def render_ssr(root, path):
+    """(status, ctype, body) from dist/api/player/_ssr.js, or None."""
+    now = time.time()
+    hit = _ssr_cache.get(path)
+    if hit and hit[0] > now:
+        return hit[1], hit[2], hit[3]
+    handler = os.path.join(root, "api", "player", "_ssr.js")
+    if not os.path.isfile(handler):
+        return None
+    try:
+        out = subprocess.run(
+            ["node", "-e", _NODE_RENDER, handler, path],
+            capture_output=True, timeout=30)
+    except Exception:
+        return None
+    if out.returncode != 0:
+        return None
+    head, _, body = out.stdout.partition(b"\n")
+    try:
+        meta = json.loads(head)
+    except Exception:
+        return None
+    result = (int(meta["status"]), meta["contentType"], body)
+    _ssr_cache[path] = (now + 60,) + result
+    return result
 
 
 class Preview(BaseHTTPRequestHandler):
@@ -77,6 +128,16 @@ class Preview(BaseHTTPRequestHandler):
                 return self.redirect(rest)
         if path.startswith("/api/"):
             return self.api_unavailable()
+        if path in SSR_EXACT or path.startswith(SSR_PREFIXES):
+            rendered = render_ssr(self.root, path)
+            if rendered is None:
+                body = json.dumps({
+                    "ok": False,
+                    "error": "ssr handler unavailable on preview",
+                }).encode()
+                return self.send_bytes(501, body, "application/json")
+            status, ctype, body = rendered
+            return self.send_bytes(status, body, ctype)
         # static file, directory -> index.html; no traversal
         rel = path.lstrip("/")
         full = os.path.normpath(os.path.join(self.root, rel))
