@@ -1,0 +1,166 @@
+// ssr checks (dec 12, 2026): library pages render on demand from
+// track data — same urls, titles, og meta, and rows the baked page
+// trees served — and live /add downloads merge without a redeploy.
+// run after build.py (needs generated _tracks.js/_ssr-templates.js):
+// node --test tests/ssr.test.js
+'use strict';
+process.env.SSR_NO_LIVE = '1'; // baked snapshot: deterministic
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const ssr = require(path.join(ROOT, 'api/player/_ssr'));
+const tracks = require(path.join(ROOT, 'api/player/_tracks'));
+const { esc, dur, slugify, shortIdFor, uuidAliasFor, transformAdded,
+  assemble } = ssr._internals;
+
+const sample = tracks.find((t) => t.lyrics) || tracks[0];
+
+test('index renders groups with every suno/yin row and sc artist rows', async () => {
+  const r = await ssr.renderPage('/');
+  assert.strictEqual(r.status, 200);
+  assert.match(r.body, /<title>la\.playa<\/title>/);
+  assert.match(r.body, /property="og:url" content="https:\/\/tunes\.casuconsulto\.click\/"/);
+  for (const g of ['soundcloud', 'suno-v45-originals', 'suno-published',
+    'yung-innanet'])
+    assert.ok(r.body.includes(`data-group="${g}"`), g);
+  assert.ok(r.body.includes('id="spa-content"'));
+  const rows = (r.body.match(/class="t has-artist"/g) || []).length;
+  // index rows: suno groups + suno-added + yung innanet
+  // (soundcloud/youtube are artist rows, expanded client-side)
+  const expected = tracks.filter(
+    (t) => t.source === 'suno' || t.source === 'yung-innanet').length;
+  assert.strictEqual(rows, expected);
+});
+
+test('files lists every track once', async () => {
+  const r = await ssr.renderPage('/files/');
+  assert.strictEqual(r.status, 200);
+  assert.match(r.body, /<title>files — la\.playa<\/title>/);
+  const rows = (r.body.match(/data-id="/g) || []).length;
+  assert.strictEqual(rows, tracks.length);
+});
+
+test('artists and albums indexes link every page', async () => {
+  const artists = [...new Set(tracks.map((t) => t.artist))];
+  const r = await ssr.renderPage('/artists/');
+  for (const a of artists)
+    assert.ok(r.body.includes(`href="/artist/${slugify(a)}/"`), a);
+  const albums = await ssr.renderPage('/albums/');
+  assert.strictEqual(albums.status, 200);
+  assert.ok((albums.body.match(/href="\/album\//g) || []).length >= artists.length);
+});
+
+test('artist and album pages carry their rows', async () => {
+  const a = sample.artist;
+  const r = await ssr.renderPage('/artist/' + slugify(a) + '/');
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.body.includes(`<title>${esc(a)} | la.playa</title>`));
+  const mine = tracks.filter((t) => t.artist === a).length;
+  assert.strictEqual((r.body.match(/data-id="/g) || []).length, mine);
+  const alb = (sample.album || 'Unknown Album');
+  const albumSlug = slugify(a + ' - ' + alb);
+  const ra = await ssr.renderPage('/album/' + albumSlug + '/');
+  assert.strictEqual(ra.status, 200, albumSlug);
+  assert.ok(ra.body.includes(`<h1>${esc(alb)}</h1>`));
+});
+
+test('track page: title, og, lyrics, prev/next, no spa shell', async () => {
+  const r = await ssr.renderPage('/track/' + sample.slug + '/');
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.body.includes(
+    `<title>${esc(sample.title)} — ${esc(sample.artist)} | la.playa</title>`));
+  assert.ok(r.body.includes(
+    `og:url" content="https://tunes.casuconsulto.click/track/${sample.slug}/"`));
+  assert.ok(r.body.includes(`data-track-id="${esc(sample.id)}"`));
+  if (sample.lyrics) assert.ok(r.body.includes('<section class="lyrics">'));
+  assert.ok(!r.body.includes('id="spa-content"')); // shell hole kept, parity
+});
+
+test('listen pages: semantic, short, and legacy uuid forms', async () => {
+  const sem = await ssr.renderPage('/listen/' + sample.id + '/');
+  assert.strictEqual(sem.status, 200);
+  assert.ok(sem.body.includes(
+    `og:url" content="https://tunes.casuconsulto.click/listen/${sample.id}/"`));
+  assert.ok(sem.body.includes(
+    'window.__listenId = ' + JSON.stringify(sample.id)));
+  assert.ok(sem.body.includes('id="spa-content"'));
+  const short = await ssr.renderPage('/listen/' + sample.short_id + '/');
+  assert.strictEqual(short.status, 200);
+  assert.ok(short.body.includes('/listen/' + sample.short_id + '/'));
+  const uuid = await ssr.renderPage(
+    '/listen/' + uuidAliasFor(sample.id) + '/');
+  assert.strictEqual(uuid.status, 200);
+  assert.ok(uuid.body.includes('http-equiv="refresh"'));
+  assert.ok(uuid.body.includes('/listen/' + sample.short_id + '/'));
+});
+
+test('unknown slug/id 404s like the static trees did', async () => {
+  for (const p of ['/track/nope/', '/listen/nope/', '/artist/nope/',
+    '/album/nope/', '/nope/'])
+    assert.strictEqual((await ssr.renderPage(p)).status, 404, p);
+});
+
+test('data.json serves the merged library', async () => {
+  const r = await ssr.renderPage('/data.json');
+  assert.strictEqual(r.status, 200);
+  const data = JSON.parse(r.body);
+  assert.strictEqual(data.length, tracks.length);
+  assert.strictEqual(data[0].id, tracks[0].id);
+});
+
+test('helpers match build.py semantics', () => {
+  assert.strictEqual(dur(194046), '3:14');
+  assert.strictEqual(dur(1500), '0:02'); // python round(1.5) -> 2
+  assert.strictEqual(dur(2500), '0:02'); // python round(2.5) -> 2 (banker's)
+  assert.strictEqual(esc('<a href="x">\''), '&lt;a href=&quot;x&quot;&gt;&#x27;');
+  assert.strictEqual(shortIdFor(sample.id), sample.short_id);
+  assert.match(uuidAliasFor(sample.id),
+    /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test('live added transform + merge: new download appears, seed dedupes', () => {
+  const entry = {
+    id: 'yt:TESTVIDEO01', title: 'brand new', artist: 'someone',
+    album: '', duration: 61.5, audio_url: 'https://example.com/a.mp3',
+    cover_url: null, added_at: '2026-12-12T20:00:00Z',
+    origin_url: 'https://youtube.com/watch?v=TESTVIDEO01',
+    source: 'youtube', lyrics: '', synced_lyrics: '',
+  };
+  const t = transformAdded(entry);
+  assert.strictEqual(t.slug, 'yt-TESTVIDEO01');
+  assert.strictEqual(t.duration_ms, 61500);
+  assert.strictEqual(t.album, null);
+  assert.strictEqual(t.short_id, shortIdFor('yt:TESTVIDEO01'));
+  const seed = tracks.filter((x) => !x.added).map((x) => ({ ...x }));
+  const merged = assemble(seed, [t, { ...seed[0], added: true }]);
+  assert.ok(merged.some((x) => x.id === 'yt:TESTVIDEO01'));
+  assert.strictEqual(
+    merged.filter((x) => x.id === seed[0].id).length, 1);
+  const yt = merged.filter((x) => x.source === 'youtube');
+  assert.strictEqual(yt[0].id, 'yt:TESTVIDEO01'); // newest first
+});
+
+test('vercel.json rewrites ssr urls to the router', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  const bySource = Object.fromEntries(
+    cfg.rewrites.map((r) => [r.source, r.destination]));
+  assert.strictEqual(bySource['/'],
+    '/api/player/router?route=ssr&page=index');
+  assert.strictEqual(bySource['/data.json'],
+    '/api/player/router?route=ssr&page=data');
+  for (const kind of ['artist', 'album', 'track', 'listen'])
+    assert.strictEqual(bySource[`/${kind}/:slug/`],
+      `/api/player/router?route=ssr&page=${kind}&slug=:slug`, kind);
+});
+
+test('build.py no longer writes page trees', () => {
+  const build = fs.readFileSync(path.join(ROOT, 'build.py'), 'utf8');
+  for (const tree of ['"track"', '"listen"', '"artist"', '"album"'])
+    assert.ok(!build.includes(`os.path.join(SRC, ${tree},`),
+      'build.py still writes ' + tree);
+  assert.ok(build.includes('_ssr-templates.js'));
+  assert.ok(build.includes('_tracks.js'));
+});

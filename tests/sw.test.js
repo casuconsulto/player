@@ -116,11 +116,14 @@ function loadSW() {
   return { state, dispatch, req, code };
 }
 
-test('build products carry the stage-2 wiring', () => {
+test('build products carry the stage-2 wiring', async () => {
   const { code } = loadSW();
   assert.ok(!code.includes('__BUILD_ID__'), 'BUILD_ID substituted');
   assert.ok(!code.includes('__PRECACHE__'), 'precache substituted');
-  const index = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  // dec 12, 2026: / is ssr-rendered, no baked index.html to read.
+  process.env.SSR_NO_LIVE = '1';
+  const ssr = require(path.join(ROOT, 'api/player/_ssr'));
+  const index = (await ssr.renderPage('/')).body;
   assert.ok(index.includes("navigator.serviceWorker.register('/sw.js')"),
     'shell registers /sw.js');
   const remote = fs.readFileSync(path.join(ROOT, 'remote/index.html'), 'utf8');
