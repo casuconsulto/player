@@ -135,8 +135,11 @@ test('build products carry the stage-2 wiring', () => {
   assert.ok(swHeaders.headers.some((h) =>
     h.key === 'Cache-Control' && h.value.includes('no-store')));
   const cron = fs.readFileSync(path.join(ROOT, 'tunes-add-rebuild.sh'), 'utf8');
-  assert.ok(/cp -r .*sw\.js .*offline\.html/.test(cron),
-    'cron deploy copy set includes sw.js + offline.html');
+  // dec 12 driver migration: the cron no longer hand-stages a copy
+  // set; it deploys through the deployment driver, whose registry
+  // manifest deploy_set carries sw.js + offline.html.
+  assert.ok(cron.includes('driver/deploy.py') && cron.includes('player'),
+    'cron deploys through the deployment driver');
 });
 
 test('precache urls all exist on disk', () => {
