@@ -130,9 +130,9 @@
     // font + theme picker (assets/appearance.js): wires the selects
     // when this page has them, and re-applies the stored choices.
     if (window.__appearance) window.__appearance.init();
-    // webaudio background probe (assets/webaudio-probe.js): toggle,
-    // eq sliders, readout + persisted transition log.
-    if (window.__webaudioProbe) window.__webaudioProbe.initSettings();
+    // audio engine (assets/audio-engine.js): eq + crossfade
+    // toggles/sliders, diagnostics readout + persisted log.
+    if (window.PlayerAudio) window.PlayerAudio.initSettings();
     refreshOzUI();
   }
 
