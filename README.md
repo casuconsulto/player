@@ -1,40 +1,50 @@
 # la.playa
 
-web media player for oz's own music. every play tracked, year-end recaps.
+the beach where oz's own music goes to be counted. a web media player
+for his catalog, and it keeps receipts: every play tracked, year-end
+recaps rendered like a tiny awards show nobody else was invited to.
 
 - library seed: 626 soundcloud tracks (on ec2 at audio.casuconsulto.click)
-  + 605 published suno tracks (also on ec2, split suno/v45-originals + suno/published)
-- no videos, no unpublished suno, no drive files, no gemini descriptions
+  + 605 published suno tracks (also on ec2, split suno/v45-originals + suno/published).
+  yes, the seed counts are load-bearing trivia; no, they will not stay
+  true forever, but they are true as written.
+- no videos, no unpublished suno, no drive files, no gemini descriptions.
+  the beach has a dress code and it is audio only.
 - a play counts once you've listened for 30 seconds (or heard the whole
-  track, for tracks under 30s) — seeking past 30 seconds does not count.
-  the play event sends only the seconds not already reported as listen
-  deltas, so listen time is never double-counted.
+  track, for tracks under 30s) — seeking past 30 seconds does not count,
+  because scrubbing to the chorus is not listening, it's skipping with
+  extra steps. the play event sends only the seconds not already reported
+  as listen deltas, so listen time is never double-counted.
 - inline player on the index: tap a track row to play it right there, no
   new page. rows are full-width table rows (title, source, duration) and
-  the whole row is the tap target; track pages stay as permalinks and the
-  no-js fallback, and taps during playback never navigate away.
+  the whole row is the tap target, because aiming is a tax; track pages
+  stay as permalinks and the no-js fallback, and taps during playback
+  never navigate away.
 - tap settings (on the index, saved in localstorage on the device):
   tap action — play here (queue = tapped track + visible list after it),
   add to queue &amp; play (append to the end, jump to it, play now),
   replace queue &amp; play (queue = just that song); plus a toggle to open
-  the full-screen player whenever a song starts.
+  the full-screen player whenever a song starts. your thumb, your law.
 - full-screen player: an overlay, not a page — big title and glitch art
   panel, big seek bar, prev/play/next plus shuffle and repeat, the queue
   listed below (tap to jump), share button. opens by tapping the
   now-playing bar or automatically when the toggle above is on; close
-  returns to the list, music keeps playing. media session is wired up, so
-  the track shows in ios control center / lock screen. shuffle keeps the
-  current track first and shuffles the rest; repeat cycles off → all → one.
+  returns to the list, music keeps playing, because closing a curtain
+  should not fire the band. media session is wired up, so the track
+  shows in ios control center / lock screen. shuffle keeps the current
+  track first and shuffles the rest; repeat cycles off → all → one.
 - long-press a row (~500ms, or right-click on desktop) for a context
   menu: play now, play next, add to queue, add to playlist, share to
-  tacitus · remix on suno, copy track link, select.
+  tacitus · remix on suno, copy track link, select. the secret handshake
+  is just holding still.
 - multi-select: the select button enters it; tap rows to pick several; a
   bottom bar offers play (queue = selection in order), add to queue
   (append the selection), add to playlist (all at once), cancel.
 - lazy reveal: opening a group renders the first 50 rows and loads more
   as you scroll. progressive enhancement only — the static html still
   ships every row (no-js rule), so the win is scroll smoothness for the
-  534-track group, not download size.
+  534-track group, not download size. the whole ocean is in the page;
+  we just don't splash it all at once.
 - artist pages: /artists/ lists all 29 artists; /artist/&lt;slug&gt;/ has
   that artist's tracks with the same rows, tap behavior and inline play.
 - share to tacitus · remix on suno (long-press menu + full-screen
@@ -44,31 +54,35 @@ web media player for oz's own music. every play tracked, year-end recaps.
   plus `(on Suno: https://suno.com/song/&lt;clip&gt;)` for soundcloud
   tracks matched to a suno clip, or `(not on Suno yet)` for unmatched
   ones. whether a track is "on suno" comes from a build-time match
-  (below), not from the source field alone.
+  (below), not from the source field alone — the source field has lied
+  before and will lie again.
 - suno match (build-time only, no live suno calls at runtime): each
   soundcloud track is joined to ~/workspace/suno/ozmos.db (table
   suno_songs) on equal normalized titles (lowercase, alphanumeric only,
   unicode-aware) and durations within 3 seconds; closest duration wins,
-  ties match nothing. matched tracks get a `suno_clip_id` in data.json,
-  an "on suno" marker on their row, and a suno link on their track page.
-  last build: 64 of 626 soundcloud tracks matched (all 64 are
-  upload/upload clips in the db), 9 ambiguous skipped; the db held 2,898
-  songs (429 uploads), newest 2026-12-08T19:23:34Z. note: the db lags the
-  very newest uploads — the "my song 41" clip (865697f0-...) was not in
-  it at build time, so a rebuild after the db syncs is needed for it to
-  be flagged.
+  ties match nothing, because a coin flip is not a join condition.
+  matched tracks get a `suno_clip_id` in data.json, an "on suno" marker
+  on their row, and a suno link on their track page. last build: 64 of
+  626 soundcloud tracks matched (all 64 are upload/upload clips in the
+  db), 9 ambiguous skipped; the db held 2,898 songs (429 uploads),
+  newest 2026-12-08T19:23:34Z. note: the db lags the very newest
+  uploads — the "my song 41" clip (865697f0-...) was not in it at build
+  time, so a rebuild after the db syncs is needed for it to be flagged.
 - playlists: named, stored server-side in the same kv store. they live
   on their own page (/playlists/); create one there, tap + on any track
   to add it, play loads the playlist as the queue in order.
 - custom js player on track pages: the audio element streams, js owns
   the controls (play/pause, seek bar, elapsed/total) and the tracking.
   listened time is raw seconds actually played — pause-aware, replays
-  count again — sent as deltas to /api/player/listen on pause, ended and
-  pagehide (sendbeacon). recaps show total minutes listened next to the
-  play counts. the direct mp3 link stays on the page as the fallback.
-- play log lives in the shared hardchats-kv store under the `player:` prefix
+  count again, as they should — sent as deltas to /api/player/listen on
+  pause, ended and pagehide (sendbeacon). recaps show total minutes
+  listened next to the play counts. the direct mp3 link stays on the
+  page as the fallback, the life raft under the cruise ship.
+- play log lives in the shared hardchats-kv store under the `player:`
+  prefix, a labeled drawer in a shared dresser.
 - the library is static and works with js off; the player chrome, play
-  logging and recaps are progressive enhancement
+  logging and recaps are progressive enhancement. javascript is the
+  garnish, not the meal.
 
 ## build
 
@@ -77,10 +91,11 @@ python3 build.py
 ```
 
 regenerates `data.json`, `index.html`, `recaps/index.html`, all
-`track/<slug>/` pages, all `listen/<id>/` share pages, all `artist/<slug>/` pages and `artists/index.html`
-from the two source indexes, plus the suno db match (see above).
-api/player/_meta.js and api/player/_ids.js are generated too — do not
-hand-edit them.
+`track/<slug>/` pages, all `listen/<id>/` share pages, all
+`artist/<slug>/` pages and `artists/index.html` from the two source
+indexes, plus the suno db match (see above). api/player/_meta.js and
+api/player/_ids.js are generated too — do not hand-edit them, they will
+be overwritten and your edits will die unmourned.
 
 ## config
 
@@ -89,25 +104,32 @@ hand-edit them.
   note: the 626 soundcloud `audio_url` values pass through verbatim
   from the music source data (`vercel-apps/music/data.json`) and do not
   follow this var — a fork needs its own music source data, or the
-  soundcloud tracks keep pointing at oz's audio host.
+  soundcloud tracks keep pointing at oz's audio host, which is either
+  a feature or a haunting depending on your intentions.
 - `PLAYER_SITE_URL` — this site's own url: og urls and every
   track/artist page url `build.py` generates. default
   `https://tunes.casuconsulto.click`.
-- `VERCEL_SCOPE` — the vercel scope in the deploy line above
-  (default `ozmos`).
+- `VERCEL_SCOPE` — the vercel scope (default `ozmos`).
 
 ## deploy
 
-real vercel cli from a clean temp dir (index.html + data.json + assets/ +
-api/ + track/ + listen/ + recaps/ + artist/ + artists/ + settings/ + files/ +
-manifest.json + apple-touch-icon.png + add/ + albums/ + album/ +
-playlists/ + .vercel/),
-always with --archive=tgz (the plain multi-file upload hit vercel's
-free-tier api-upload-free rate limit in Dec 2026):
+deploys go through the deployment driver, like everything else that
+wants to reach production with its papers in order. preview first at
+tunes.preview.casuconsulto.click, then prod at tunes.casuconsulto.click
+as a deliberate, batched release:
 
 ```
-~/workspace/vercel-cli/node_modules/.bin/vercel deploy --prod --yes --scope ozmos --archive=tgz
+~/workspace/deploy-budget/driver/deploy.py player --channel preview --what "..." --why-prod "..." --verified "..."
+~/workspace/deploy-budget/driver/deploy.py player --what "..." --why-prod "..." --verified "..."
 ```
+
+the `--what` / `--why-prod` / `--verified` fields are the reason ledger:
+what changed, why it earns prod, and how it was verified. a deployment
+counts as successful only when the driver-minted token is observed live
+at `/.deploy-token` on the deployed surface — a green command with no
+token is a rumor, not a deploy. (the old hand-staged copy set and direct
+vercel cli line are retired; the manifest in the deploy-budget registry
+under slug `player` is the contract now.)
 
 ## api
 
@@ -122,11 +144,13 @@ free-tier api-upload-free rate limit in Dec 2026):
 
 kv keys (shared hardchats-kv store, `player:` prefix): `player:plays`
 (play + listen events, newest first), `player:playlist_ids` (playlist
-ids, newest first), `player:playlist:<id>` (json playlist).
+ids, newest first), `player:playlist:<id>` (json playlist). three keys,
+one drawer, no mystery.
 
 ## known gaps
 
 - the play-log and playlist POST endpoints are unauthenticated for now,
   same standing as the music explorer's notes api. a passcode gate can
-  come later.
+  come later. yes, we know. the beach is public; the worst a stranger
+  can do is inflate a play count, which is arguably a compliment.
 - live at tunes.casuconsulto.click (oz's call, Dec 7 2026).
