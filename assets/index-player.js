@@ -329,6 +329,48 @@
   var ctxId = null;
   var toastTimer = null;
 
+  // ---- crossfade decks (dec 12, 2026) -------------------------------
+  // two decks swap roles: `audio` always names the ACTIVE deck, so
+  // every existing reference (now-bar, fs, queue, media session,
+  // accounting, viz shadow) follows the incoming track from fade
+  // start. deckB is created lazily on first fade. the outgoing
+  // deck keeps playing under its gain ramp, then pauses; its
+  // events are ignored by the wireAudioEvents guard (el !== audio).
+  // accounting: finishTrack() flushes the outgoing track before
+  // the swap, counters reset for the incoming — a track faded out
+  // early counts exactly per the existing 30s rule, no double
+  // count on swap. media-session metadata updates at fade start
+  // (loadTrack's updateMediaSession runs on the incoming track).
+  var deckB = null;
+  var fading = null; // {outEl, timer} while a fade is in flight
+  var xfadeFiredKey = null; // queuePos+id the natural fade fired for
+  function otherDeck() {
+    if (!deckB) {
+      deckB = new Audio();
+      deckB.id = 'player-b';
+      deckB.crossOrigin = 'anonymous';
+      deckB.preload = 'auto';
+      wireAudioEvents(deckB);
+    }
+    return audio === deckB ? document.getElementById('player') : deckB;
+  }
+  function cancelFade() {
+    if (!fading) return;
+    clearTimeout(fading.timer);
+    var out = fading.outEl;
+    fading = null;
+    try { out.pause(); } catch (e) {}
+    if (window.PlayerAudio) {
+      window.PlayerAudio.setDeckLevel(out, 1);
+      window.PlayerAudio.setDeckLevel(audio, 1);
+    }
+  }
+  function xfadeSettings() {
+    if (!window.PlayerAudio) return { on: false, secs: 0 };
+    var st = window.PlayerAudio.settings();
+    return { on: st.xfadeOn && st.xfadeSecs > 0, secs: st.xfadeSecs };
+  }
+
   function fmt(s) {
     s = Math.max(0, Math.floor(s || 0));
     return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
@@ -391,8 +433,13 @@
   }
   function toggle() {
     if (!currentId) return;
-    if (audio.paused) audio.play().catch(function () {});
-    else audio.pause();
+    if (audio.paused) {
+      if (window.PlayerAudio) window.PlayerAudio.ensureDeck(audio, 'play toggle');
+      audio.play().catch(function () {});
+    } else {
+      cancelFade(); // pausing mid-fade ends the fade, incoming stays
+      audio.pause();
+    }
   }
   window.__playerToast = function (msg) { showToast(msg); };
   function showToast(msg) {
@@ -780,11 +827,64 @@
       }
       return;
     }
+    // crossfade (dec 12): when enabled and something is actually
+    // playing, the incoming track loads on the other deck and the
+    // gains ramp equal-power. triggerable at any point — natural
+    // end (timeupdate below), next/prev, tap-to-play all land here.
+    // any failure to build the graph falls through to the hard cut.
+    var xf = xfadeSettings();
+    var canFade = autoplay && xf.on && currentId && id !== currentId
+      && !audio.paused && window.PlayerAudio;
+    if (canFade) {
+      var incoming = otherDeck();
+      var outgoing = audio;
+      if (window.PlayerAudio.ensureDeck(outgoing, 'crossfade')
+          && window.PlayerAudio.ensureDeck(incoming, 'crossfade')) {
+        cancelFade();
+        finishTrack();
+        stopNowHeartbeat();
+        audio = incoming;
+        currentId = id;
+        xfadeFiredKey = null;
+        nowStartedAt = new Date().toISOString();
+        listened = 0; reported = 0; logged = false; lastTime = null;
+        audio.src = t.audioUrl;
+        audio.load();
+        if (nbTitle) nbTitle.textContent = t.title;
+        if (nbArtist) nbArtist.textContent = t.artist;
+        updateNbArt();
+        updateNbQpos();
+        if (nowbar) nowbar.hidden = false;
+        markPlayingRow();
+        updateMediaSession(t);
+        renderFS();
+        postNowPlaying(false);
+        postLaPlayaState();
+        audio.play().catch(function () {});
+        if (window.PlayerAudio.fade(outgoing, incoming, xf.secs)) {
+          fading = { outEl: outgoing, timer: setTimeout(function () {
+            fading = null;
+            try { outgoing.pause(); } catch (e) {}
+            window.PlayerAudio.setDeckLevel(outgoing, 1);
+            window.PlayerAudio.setDeckLevel(incoming, 1);
+          }, xf.secs * 1000 + 100) };
+        } else {
+          try { outgoing.pause(); } catch (e) {}
+        }
+        return;
+      }
+    }
+    cancelFade();
     finishTrack();
     stopNowHeartbeat();
     currentId = id;
+    xfadeFiredKey = null;
     nowStartedAt = new Date().toISOString();
     listened = 0; reported = 0; logged = false; lastTime = null;
+    if (window.PlayerAudio) {
+      window.PlayerAudio.ensureDeck(audio, 'loadTrack');
+      window.PlayerAudio.setDeckLevel(audio, 1);
+    }
     audio.src = t.audioUrl;
     audio.load();
     if (nbTitle) nbTitle.textContent = t.title;
@@ -888,6 +988,7 @@
     // reset directly so it reads 0:00 at once instead of waiting for
     // the next timeupdate. the pause event flips the play icons.
     if (!currentId) return;
+    cancelFade();
     audio.currentTime = 0;
     lastTime = 0;
     if (!fsScrubbing && fsSeek) fsSeek.value = 0;
@@ -3400,65 +3501,96 @@
   }
 
   // ---- audio events --------------------------------------------------------
-  audio.addEventListener('loadedmetadata', function () {
-    if (audio.duration && isFinite(audio.duration)) {
-      if (fsSeek) fsSeek.max = audio.duration;
-      if (fsTotal) fsTotal.textContent = fmt(audio.duration);
-    }
-  });
-  audio.addEventListener('timeupdate', function () {
-    if (!audio.paused) {
-      if (lastTime !== null) {
-        var d = audio.currentTime - lastTime;
-        // timeupdate fires ~4x a second; anything bigger is a seek or a
-        // throttled timer, not listened time.
-        if (d >= 0 && d <= 1.5) listened += d;
+  // wired per deck; the guard makes only the ACTIVE deck drive ui,
+  // accounting and queue advance. the outgoing deck's pause/ended
+  // during a fade are ignored.
+  function wireAudioEvents(el) {
+    el.addEventListener('loadedmetadata', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      if (audio.duration && isFinite(audio.duration)) {
+        if (fsSeek) fsSeek.max = audio.duration;
+        if (fsTotal) fsTotal.textContent = fmt(audio.duration);
       }
+    });
+    el.addEventListener('timeupdate', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      if (!audio.paused) {
+        if (lastTime !== null) {
+          var d = audio.currentTime - lastTime;
+          // timeupdate fires ~4x a second; anything bigger is a seek or a
+          // throttled timer, not listened time.
+          if (d >= 0 && d <= 1.5) listened += d;
+        }
+        lastTime = audio.currentTime;
+      }
+      if (!fsScrubbing && fsSeek) fsSeek.value = audio.currentTime;
+      if (fsElapsed) fsElapsed.textContent = fmt(audio.currentTime);
+      maybeLogPlay();
+      // natural-end crossfade: start the fade one fade-length
+      // before the track ends. needs a next track (or repeat-all),
+      // a known duration comfortably longer than the fade (short
+      // tracks hard-cut rather than fade from their first seconds),
+      // and fires once per queue position.
+      var xf = xfadeSettings();
+      if (xf.on && !fading && repeatMode !== 'one' && currentId
+          && audio.duration && isFinite(audio.duration)
+          && audio.duration > xf.secs * 1.5
+          && (queuePos + 1 < queue.length
+            || (repeatMode === 'all' && queue.length > 1))) {
+        var remaining = audio.duration - audio.currentTime;
+        var key = queuePos + ':' + currentId;
+        if (remaining <= xf.secs && remaining > 0.2
+            && xfadeFiredKey !== key) {
+          xfadeFiredKey = key;
+          playNext();
+        }
+      }
+    });
+    el.addEventListener('play', function () {
+      if (el !== audio) return; // outgoing deck: ignore
       lastTime = audio.currentTime;
-    }
-    if (!fsScrubbing && fsSeek) fsSeek.value = audio.currentTime;
-    if (fsElapsed) fsElapsed.textContent = fmt(audio.currentTime);
-    maybeLogPlay();
-  });
-  audio.addEventListener('play', function () {
-    lastTime = audio.currentTime;
-    setButtons('playing');
-    setPlaybackState();
-    startNowHeartbeat();
-    postNowPlaying(false);
-    postLaPlayaState();
-    if (vizOn) {
-      var va = ensureVizAudio();
-      if (va && va.ctx.state === 'suspended') va.ctx.resume().catch(function () {});
-      if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
-      vizStartLoop();
-    }
-  });
-  audio.addEventListener('pause', function () {
-    lastTime = null;
-    setButtons('paused');
-    setPlaybackState();
-    postListen(false);
-    stopNowHeartbeat();
-    postNowPlaying(false);
-    postLaPlayaState();
-    if (vizOn) {
-      vizStopLoop();
-      vizPost({ type: '343-viz', cmd: 'pause' });
-    }
-  });
-  audio.addEventListener('ended', function () {
-    finishTrack();
-    if (repeatMode === 'one') {
-      loadTrack(currentId, true);
-      return;
-    }
-    playNext();
-  });
-  audio.addEventListener('error', function () {
-    // unplayable file (404 etc.) — skip ahead instead of stalling.
-    if (audio.error && queuePos >= 0 && queuePos + 1 < queue.length) playNext();
-  });
+      setButtons('playing');
+      setPlaybackState();
+      startNowHeartbeat();
+      postNowPlaying(false);
+      postLaPlayaState();
+      if (vizOn) {
+        var va = ensureVizAudio();
+        if (va && va.ctx.state === 'suspended') va.ctx.resume().catch(function () {});
+        if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
+        vizStartLoop();
+      }
+    });
+    el.addEventListener('pause', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      lastTime = null;
+      setButtons('paused');
+      setPlaybackState();
+      postListen(false);
+      stopNowHeartbeat();
+      postNowPlaying(false);
+      postLaPlayaState();
+      if (vizOn) {
+        vizStopLoop();
+        vizPost({ type: '343-viz', cmd: 'pause' });
+      }
+    });
+    el.addEventListener('ended', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      finishTrack();
+      if (repeatMode === 'one') {
+        loadTrack(currentId, true);
+        return;
+      }
+      playNext();
+    });
+    el.addEventListener('error', function () {
+      if (el !== audio) return; // outgoing deck: ignore
+      // unplayable file (404 etc.) — skip ahead instead of stalling.
+      if (audio.error && queuePos >= 0 && queuePos + 1 < queue.length) playNext();
+    });
+  }
+  wireAudioEvents(audio);
 
   // ---- controls --------------------------------------------------------------
   if (fsSeek) {
