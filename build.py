@@ -1433,6 +1433,19 @@ def settings_markup():
 </div>
 <p class="sub">the cap is a guard against filling the device, not a promise the browser grants the space — it may evict under storage pressure, and the offline page shows what is actually there.</p>
 </section>
+<section id="webaudio-probe">
+<h2>webaudio probe (eq path)</h2>
+<p class="sub">experiment, dec 12: captures the main player through webaudio (gain + 3-band eq) with the audio session claimed as playback, to test whether ios keeps it running through lock/background. that gates crossfade + eq. off = untouched playback. once captured, toggling off only flattens the graph — reload the page to fully detach. the visualizer keeps its own shadow path either way.</p>
+<div class="set-row"><label><input type="checkbox" id="set-webaudio-probe" /> webaudio probe (eq path)</label></div>
+<div class="set-row"><label for="probe-eq-gain">gain</label><input id="probe-eq-gain" type="range" min="-12" max="12" step="1" value="0" aria-label="probe gain db" /><span id="probe-eq-gain-val">0 db</span></div>
+<div class="set-row"><label for="probe-eq-low">low</label><input id="probe-eq-low" type="range" min="-12" max="12" step="1" value="0" aria-label="probe low eq db" /><span id="probe-eq-low-val">0 db</span></div>
+<div class="set-row"><label for="probe-eq-mid">mid</label><input id="probe-eq-mid" type="range" min="-12" max="12" step="1" value="0" aria-label="probe mid eq db" /><span id="probe-eq-mid-val">0 db</span></div>
+<div class="set-row"><label for="probe-eq-high">high</label><input id="probe-eq-high" type="range" min="-12" max="12" step="1" value="0" aria-label="probe high eq db" /><span id="probe-eq-high-val">0 db</span></div>
+<p class="sub" id="probe-readout">audioSession: ?</p>
+<p class="sub">test: turn it on, play a track (move a slider — you should hear it), lock the phone for a minute, switch apps, come back and read the log. context staying "running" while hidden = pass.</p>
+<pre id="probe-log" class="sub" style="white-space:pre-wrap;max-height:240px;overflow:auto">(no probe events yet)</pre>
+<div class="set-row"><button id="probe-log-clear" type="button">clear probe log</button></div>
+</section>
 <section id="appearance">
 <h2>font + theme</h2>
 <p class="sub">the shared casuconsulto.click selector — your pick is remembered across the whole site. picking a theme switches to that theme's preferred font; picking a font yourself after that sticks until the next theme change, or lock it to keep it across themes. themes with palettes get a palette picker — the palette is remembered per theme. fonts are self-hosted — no external loads. the symbols font sits behind every other font, so nerd glyphs render in any of them.</p>
@@ -1535,6 +1548,7 @@ def player_chrome():
 <script defer src="/assets/living-background.js"></script>
 <script defer src="/assets/event-outbox.js"></script>
 <script defer src="/assets/offline.js"></script>
+<script defer src="/assets/webaudio-probe.js"></script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
 <script defer src="/assets/settings.js"></script>
@@ -2383,6 +2397,7 @@ SW_PRECACHE = [
     "/assets/appearance.js",
     "/assets/event-outbox.js",
     "/assets/offline.js",
+    "/assets/webaudio-probe.js",
     "/assets/keybinds.js",
     "/assets/glyph-field.js",
     "/assets/living-background.js",
