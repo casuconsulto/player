@@ -1,6 +1,70 @@
 {
   "rewrites": [
     {
+      "source": "/",
+      "destination": "/api/player/router?route=ssr&page=index"
+    },
+    {
+      "source": "/files/",
+      "destination": "/api/player/router?route=ssr&page=files"
+    },
+    {
+      "source": "/files",
+      "destination": "/api/player/router?route=ssr&page=files"
+    },
+    {
+      "source": "/artists/",
+      "destination": "/api/player/router?route=ssr&page=artists"
+    },
+    {
+      "source": "/artists",
+      "destination": "/api/player/router?route=ssr&page=artists"
+    },
+    {
+      "source": "/albums/",
+      "destination": "/api/player/router?route=ssr&page=albums"
+    },
+    {
+      "source": "/albums",
+      "destination": "/api/player/router?route=ssr&page=albums"
+    },
+    {
+      "source": "/data.json",
+      "destination": "/api/player/router?route=ssr&page=data"
+    },
+    {
+      "source": "/artist/:slug/",
+      "destination": "/api/player/router?route=ssr&page=artist&slug=:slug"
+    },
+    {
+      "source": "/artist/:slug",
+      "destination": "/api/player/router?route=ssr&page=artist&slug=:slug"
+    },
+    {
+      "source": "/album/:slug/",
+      "destination": "/api/player/router?route=ssr&page=album&slug=:slug"
+    },
+    {
+      "source": "/album/:slug",
+      "destination": "/api/player/router?route=ssr&page=album&slug=:slug"
+    },
+    {
+      "source": "/track/:slug/",
+      "destination": "/api/player/router?route=ssr&page=track&slug=:slug"
+    },
+    {
+      "source": "/track/:slug",
+      "destination": "/api/player/router?route=ssr&page=track&slug=:slug"
+    },
+    {
+      "source": "/listen/:slug/",
+      "destination": "/api/player/router?route=ssr&page=listen&slug=:slug"
+    },
+    {
+      "source": "/listen/:slug",
+      "destination": "/api/player/router?route=ssr&page=listen&slug=:slug"
+    },
+    {
       "source": "/api/player/auth",
       "destination": "/api/player/router?route=auth"
     },
