@@ -26,6 +26,12 @@ web media player for oz's own music. every play tracked, year-end recaps.
   appends just that track, nothing playing is interrupted); ctrl/cmd-
   click on desktop always does the other action; plus a toggle to open
   the full-screen player whenever a song starts.
+- eq + crossfade (settings → audio, dec 12, 2026): 3-band eq and
+  equal-power crossfade (0–12s) through a webaudio graph with the
+  audio session claimed as playback — the dec 12 probe proved ios
+  keeps that context running through lock/background. both default
+  off; off is untouched hard-cut playback. design note:
+  docs/crossfade-eq.md.
 - desktop layout: at >=1024px the player uses the screen instead of a
   narrow phone column — library rows flow into 2 columns (3 at
   >=1440px), the full-screen player puts art and info side by side
