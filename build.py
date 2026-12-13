@@ -622,6 +622,18 @@ CSS = """:root{--bg:#050505;--pane:#0b0b0a;--pane2:#0e0e0c;--row:#111010;--line:
    player vars, so they follow theme + palette automatically.
    attention has no player var; amber is the closest signal. */
 :root{--theme-background:var(--bg);--theme-surface:var(--pane);--theme-surface-raised:var(--pane2);--theme-separator:var(--row);--theme-border:var(--line);--theme-border-strong:var(--line-strong);--theme-dim:var(--dim);--theme-text:var(--text);--theme-muted:var(--muted);--theme-positive:var(--green);--theme-warning:var(--amber);--theme-attention:var(--amber);--theme-highlight:var(--pink);--theme-info:var(--cyan);--theme-danger:var(--red);--theme-tint:var(--tint);--theme-tint-active:var(--tint2);--theme-on-positive:var(--on-green);--theme-on-info:var(--on-cyan);--theme-on-highlight:var(--on-pink)}
+/* material role aliases (dec 13, 2026 pilot): --mat-* is this
+   stylesheet's vocabulary for the canonical --theme-* material
+   vars the vendored theme css emits (panel/control/separator
+   border roles, card radius/shadow, heading case/spacing/shadow,
+   density, texture). fallbacks are playa's material (dotted
+   panel + separator, solid controls), so a theme with no
+   material vars still renders playa-shaped. hub/bbs/terminal
+   hand-set the canonical vars in themes-language.css.
+   --mat-motion is deliberately NOT the theme motion token: that
+   token is the texture animation (7s tracking drift), not a ui
+   transition duration. */
+:root{--mat-panel-border-width:var(--theme-card-border-width,1px);--mat-panel-border-style:var(--theme-border-panel-style,dotted);--mat-panel-radius:var(--theme-radius-card,0px);--mat-panel-shadow:var(--theme-card-shadow,4px 4px 0 var(--tint));--mat-control-border-width:var(--theme-border-width,1px);--mat-control-border-style:var(--theme-border-control-style,solid);--mat-separator-border-width:var(--theme-border-width,1px);--mat-separator-border-style:var(--theme-border-separator-style,dotted);--mat-surface-texture:var(--theme-texture-image,none);--mat-surface-texture-size:var(--theme-texture-size,auto);--mat-heading-letter-spacing:var(--theme-typography-heading-letter-spacing,.04em);--mat-heading-case:var(--theme-typography-heading-case,lowercase);--mat-heading-shadow:var(--theme-heading-text-shadow,none);--mat-density-row-padding:var(--theme-density-row-padding-y,10px);--mat-motion:.15s}
 /* theme vars: the base :root above holds the hub defaults (the global
    default). --mono is gohufont: gohu is the default font for the
    entire site (oz, Dec 10) — every project starts on gohu unless a
@@ -629,12 +641,18 @@ CSS = """:root{--bg:#050505;--pane:#0b0b0a;--pane2:#0e0e0c;--row:#111010;--line:
    rules in assets/themes.css override the colors per theme and per
    palette; :root[data-font] rules in assets/fonts.css swap --mono.
    playa's rule is vendored from the central themes repo
-   (ozmos343/themes) as assets/themes-playa.css, and the other ten
-   catalogue themes as assets/themes-central.css, both linked after
-   themes.css (full 14-theme parity, dec 13, 2026). the reskin
-   layer lives in assets/themes-language.css (linked after all):
-   hub/bbs/terminal restate the chrome there, the rest ride this
-   base with their vendored colors + structure tokens. (the old .fs-art border line this comment used to
+   (ozmos343/themes) as assets/themes-playa.css, and the other
+   twelve catalogue themes as assets/themes-central.css, both
+   linked after themes.css (full 16-theme parity, dec 13, 2026
+   material pilot). assets/material.css (vendored from the same
+   repo) links after them and binds the canonical --theme-*
+   material vars to generic roles; the --mat-* aliases below map
+   those vars onto this stylesheet's components (settings surface
+   especially). the reskin layer lives in
+   assets/themes-language.css (linked after material.css, higher
+   specificity): hub/bbs/terminal restate the chrome there and
+   hand-set their material vars, the rest ride this base with
+   their vendored colors + structure tokens. (the old .fs-art border line this comment used to
    protect is gone — the art-border branch removed it.) */
 *{box-sizing:border-box}
 /* themed scrollbars site-wide (oz, dec 13 2026): native chrome bars
@@ -667,9 +685,9 @@ a:hover{color:var(--green);text-decoration:underline}
 h1{color:var(--green);font-size:clamp(28px,6vw,56px);margin:24px 0 4px;letter-spacing:.04em}
 h1.glitch{animation:flick 9s infinite}
 @keyframes flick{0%,93%,96%,100%{opacity:1}94%,95%{opacity:.55}}
-h2{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
+h2{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);padding-bottom:4px}
 h2 .count{color:var(--cyan);font-size:14px}
-details.group summary.ghead{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px;cursor:pointer;list-style:none}
+details.group summary.ghead{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);padding-bottom:4px;cursor:pointer;list-style:none}
 details.group summary.ghead::-webkit-details-marker{display:none}
 details.group summary.ghead::before{content:"▸  ";color:var(--cyan)}
 details.group[open] summary.ghead::before{content:"▾  ";color:var(--cyan)}
@@ -718,7 +736,7 @@ select,input[type=number]{background:var(--pane);color:var(--text);border:1px so
 table.stats{border-collapse:collapse;margin:16px 0;max-width:640px;width:100%}
 table.stats td,table.stats th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}
 table.stats td.n,table.stats th.n{text-align:right;color:var(--cyan)}
-.empty{border:1px dashed var(--line-strong);padding:24px;margin:24px 0;color:var(--muted);max-width:640px}
+.empty{border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);border-radius:var(--mat-panel-radius);padding:24px;margin:24px 0;color:var(--muted);max-width:640px}
 .visually-hidden{position:absolute;width:1px;height:1px;margin:0;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 [hidden]{display:none!important}
 ul.tracks li.playing a.t{color:var(--green)}
@@ -873,22 +891,20 @@ ul.tracks li.pg-hidden{display:none}
    imported from win3). section cards, label-left/control-right
    rows, custom toggles + range sliders in theme vars so every
    theme reskins it. ids/functionality unchanged. */
-/* material roles (themes pilot coordination, dec 13): panels /
-   controls / separators / heading bind to --mat-* vars; playa
-   defaults here, shared material.css overrides per theme when it
-   lands — no component rework needed then. */
+/* material roles (dec 13, 2026 pilot): panels / controls /
+   separators / headings bind to the --mat-* aliases of the
+   canonical material vars (defined at :root above), so the
+   settings surface reskins with the theme's material — playa
+   dotted, vhs dashed separators + chroma headings, gameboy/lsdj
+   3px solid + hard shadow, paper dotted + ruled texture. */
 #oz-login,#device-session,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{
-  --mat-panel-border-width:1px;--mat-panel-border-style:solid;
-  --mat-control-border-width:1px;--mat-control-border-style:solid;
-  --mat-separator-border-width:1px;--mat-separator-border-style:dotted;
-  --mat-surface-texture:none;--mat-heading-letter-spacing:.04em;
-  --mat-density-row-padding:10px;--mat-motion:.15s;
   margin:20px 0;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);
-  background:var(--pane);background-image:var(--mat-surface-texture);
-  padding:18px 20px 14px;box-shadow:4px 4px 0 var(--tint)}
+  border-radius:var(--mat-panel-radius);
+  background:var(--pane);background-image:var(--mat-surface-texture);background-size:var(--mat-surface-texture-size);
+  padding:18px 20px 14px;box-shadow:var(--mat-panel-shadow)}
 #oz-login h2,#device-session h2,#settings h2,#shortcuts h2,#keybinds h2,#library-tags h2,#storage h2,#audio h2,#appearance h2{
-  margin:0 0 14px;border:0;padding:0 0 8px;border-bottom:1px solid var(--line);
-  color:var(--green);text-transform:lowercase;letter-spacing:var(--mat-heading-letter-spacing)}
+  margin:0 0 14px;border:0;padding:0 0 8px;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);
+  color:var(--green);text-transform:var(--mat-heading-case);letter-spacing:var(--mat-heading-letter-spacing);text-shadow:var(--mat-heading-shadow)}
 #oz-login h2::before,#device-session h2::before,#settings h2::before,#shortcuts h2::before,#keybinds h2::before,#library-tags h2::before,#storage h2::before,#audio h2::before,#appearance h2::before{content:"▸ ";color:var(--pink)}
 .set-row{margin:0;padding:var(--mat-density-row-padding) 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line)}
 .set-row:last-child{border-bottom:0}
@@ -909,7 +925,7 @@ ul.tracks li.pg-hidden{display:none}
 .set-row input[type=checkbox]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
 /* radio pills */
 .set-row input[type=radio]{appearance:none;-webkit-appearance:none;width:18px;height:18px;flex:none;margin:0;
-  border:1px solid var(--cyan);border-radius:50%;background:var(--bg);cursor:pointer;position:relative}
+  border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);border-radius:50%;background:var(--bg);cursor:pointer;position:relative}
 .set-row input[type=radio]:checked{border-color:var(--green)}
 .set-row input[type=radio]:checked::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--green)}
 .set-row input[type=radio]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
@@ -939,32 +955,32 @@ ul.tracks li.pg-hidden{display:none}
 .eq-band-val{font-size:11px;color:var(--muted)}
 .eq-band-freq{font-size:11px;color:var(--cyan)}
 .eq-band-slider{writing-mode:vertical-lr;direction:rtl;width:24px;height:140px;accent-color:var(--green);cursor:pointer}
-#eq-band-count{width:64px;background:var(--pane);color:var(--fg,inherit);border:1px solid var(--cyan);font:inherit;padding:4px 6px}
-#eq-canvas{width:100%;max-width:640px;height:auto;background:var(--pane);border:1px solid var(--line-strong);touch-action:none;cursor:crosshair}
+#eq-band-count{width:64px;background:var(--pane);color:var(--fg,inherit);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;padding:4px 6px}
+#eq-canvas{width:100%;max-width:640px;height:auto;background:var(--pane);border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);border-radius:var(--mat-panel-radius);touch-action:none;cursor:crosshair}
 .eq-filter-chip.sel{border-color:var(--green);color:var(--green)}
 @media (max-width:600px){.eq-band-slider{height:110px}.eq-band{min-width:30px}}
 
 /* custom keybinds editor (assets/keybinds.js renders the rows) */
-#keybinds{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
+#keybinds{margin:24px 0;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);padding:12px 16px}
 #keybinds h2{margin:0 0 8px;border:0}
 .kb-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0}
 .kb-label{width:190px;color:var(--muted)}
 .kb-binds{display:flex;gap:6px;flex-wrap:wrap}
 .kb-chip{display:inline-flex}
-.kb-chip button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
+.kb-chip button{background:var(--pane);color:var(--cyan);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
 .kb-chip button:hover{border-color:var(--green);color:var(--green)}
 .kb-chip .kb-del{border-left:0;color:var(--red)}
 .kb-chip.kb-capturing button{border-color:var(--red);color:var(--red)}
-.kb-add,.kb-reset{background:transparent;color:var(--muted);border:1px solid var(--line-strong);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
+.kb-add,.kb-reset{background:transparent;color:var(--muted);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--line-strong);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
 .kb-add:hover,.kb-reset:hover{border-color:var(--green);color:var(--green)}
 .kb-fixed-note{color:var(--muted);font-size:12px}
 .kb-warn{color:var(--red)}
-.kb-warn button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px;margin-left:8px}
-.kb-reset-all{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px;margin-top:8px}
+.kb-warn button{background:var(--pane);color:var(--cyan);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px;margin-left:8px}
+.kb-reset-all{background:var(--pane);color:var(--cyan);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px;margin-top:8px}
 .kb-reset-all:hover{border-color:var(--green);color:var(--green)}
 /* font + theme picker (shared selector component mounts here;
    assets/appearance.js wires the mount + living-bg toggle) */
-#appearance{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
+#appearance{margin:24px 0;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);padding:12px 16px}
 #appearance h2{margin:0 0 8px;border:0}
 /* full-screen player overlay — jetaudio-like: back nav on top, song
    info + art in the middle (scrolls), controls anchored to the bottom
@@ -1060,7 +1076,7 @@ ul.queue li.played a.t{color:var(--muted)}
 .now-badge h2{margin:0 0 4px;font-size:22px;line-height:1.2}
 .now-badge .sub{margin:0 0 8px}
 .now-badge .meta{margin:8px 0 0}
-.now-art-ph{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;border:1px dashed var(--line-strong);color:var(--dim);font-size:64px;margin:0 0 12px}
+.now-art-ph{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);color:var(--dim);font-size:64px;margin:0 0 12px}
 .now-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--dim);vertical-align:1px;margin-right:6px}
 .now-dot.now-playing{background:var(--green);animation:nowpulse 1.6s ease-in-out infinite}
 @keyframes nowpulse{0%,100%{opacity:1}50%{opacity:.3}}
@@ -1086,7 +1102,7 @@ ul.queue li.played a.t{color:var(--muted)}
 .login-form button{align-self:flex-start;background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;font-weight:700;cursor:pointer;padding:12px 18px;min-height:48px}
 .login-form button:hover{border-color:var(--green);color:var(--green)}
 /* add page: search + download queue + disk */
-#add-disk{border:1px dashed var(--line-strong);padding:12px 16px;margin:16px 0;max-width:640px}
+#add-disk{border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);border-radius:var(--mat-panel-radius);padding:12px 16px;margin:16px 0;max-width:640px}
 #add-disk .bar{height:10px;background:var(--pane2);margin:8px 0}
 #add-disk .bar i{display:block;height:100%;background:var(--green)}
 #add-delegates{max-width:640px;margin:0 0 16px}
@@ -1139,7 +1155,7 @@ ul.tracks li button.r-del:disabled{color:var(--dim);border-color:var(--line-stro
 #add-skipped-deleted .r-deleted-name{flex:1;min-width:0;color:var(--amber)}
 #add-skipped-deleted button.r-redownload{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
 #add-skipped-deleted button.r-redownload:disabled{color:var(--dim);border-color:var(--line-strong);cursor:default}
-#add-pass{border:1px dashed var(--pink);padding:16px;margin:16px 0;max-width:640px}
+#add-pass{border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--pink);border-radius:var(--mat-panel-radius);padding:16px;margin:16px 0;max-width:640px}
 #add-pass input{background:var(--pane);color:var(--text);border:1px solid var(--pink);padding:10px 12px;font:inherit;margin-right:8px}
 #add-pass button{background:var(--pink);color:var(--on-pink);border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
 /* context menu + toast + multi-select bar */
@@ -1166,7 +1182,7 @@ ul.tracks li.dl-missing .dl-meta{color:var(--amber)}
 .offline-actions button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
 .offline-actions button:hover{border-color:var(--green);color:var(--green)}
 .offline-actions button.danger{color:var(--pink);border-color:var(--pink)}
-#local-drop{border:2px dashed var(--line-strong);padding:28px 16px;margin:16px 0;text-align:center;color:var(--muted)}
+#local-drop{border:2px var(--mat-panel-border-style) var(--line-strong);border-radius:var(--mat-panel-radius);padding:28px 16px;margin:16px 0;text-align:center;color:var(--muted)}
 #local-drop.dragging{border-color:var(--green);color:var(--green);background:var(--tint)}
 #local-drop label{color:var(--cyan);cursor:pointer;text-decoration:underline;min-height:44px;display:inline-flex;align-items:center}
 #local-input{max-width:100%;color:var(--text);font:inherit;margin-top:10px}
@@ -1283,9 +1299,9 @@ with open(os.path.join(SRC, "assets/style.css"), "w") as f:
 #    re-fetching that url when definitions change) reads the
 #    casu-theme cookie and sets data-theme/data-palette/data-font on
 #    <html>. config rides on the script tag: host la.playa, the full
-#    14-theme catalogue (dec 13, 2026 parity), all 21 vendored font
-#    slugs, hub default. a cookie pick outside the catalogue (e.g. a
-#    trackist-only theme) falls back to hub, cookie preserved.
+#    16-theme catalogue (dec 13, 2026 parity + lsdj/nanoloop from
+#    trackist), all 21 vendored font slugs, hub default. a cookie
+#    pick outside the catalogue falls back to hub, cookie preserved.
 # 2. the legacy/columns script: with no casu-theme cookie yet, the
 #    pre-adoption player:* keys paint the stored pick (the adoption
 #    shim in assets/appearance.js transcribes them into the cookie
@@ -1296,7 +1312,7 @@ with open(os.path.join(SRC, "assets/style.css"), "w") as f:
 with open(os.path.join(SRC, "assets/theme-boot.js")) as _f:
     _BOOT_BODY = _f.read().strip()
 BOOT_SCRIPT = ('<script data-host="la.playa" data-default-theme="hub" '
-               'data-themes="hub,phosphor,terminal,bbs,classic,gameboy,c64,vhs,paper,midnight,synthwave,studio,helm,playa" '
+               'data-themes="hub,phosphor,terminal,bbs,classic,gameboy,c64,vhs,paper,midnight,synthwave,studio,helm,playa,lsdj,nanoloop" '
                'data-fonts="gohu,hack,3270,bigblueterm,daddytimemono,'
                'departuremono,fantasquesansm,heavydata,hurmit,'
                'iosevkatermslab,lekton,monofur,monoid,mononoki,mplus,'
@@ -1338,6 +1354,7 @@ def head(title, desc, url, og_img):
 <link rel="stylesheet" href="/assets/themes.css" />
 <link rel="stylesheet" href="/assets/themes-playa.css" />
 <link rel="stylesheet" href="/assets/themes-central.css" />
+<link rel="stylesheet" href="/assets/material.css" />
 <link rel="stylesheet" href="/assets/themes-language.css" />
 <link rel="stylesheet" href="/assets/living-background.css" />
 <link rel="stylesheet" href="https://themes.casuconsulto.click/selector.css" />
@@ -2116,6 +2133,7 @@ SW_PRECACHE = [
     "/assets/themes.css",
     "/assets/themes-playa.css",
     "/assets/themes-central.css",
+    "/assets/material.css",
     "/assets/themes-language.css",
     "/assets/living-background.css",
     "/assets/index-player.js",

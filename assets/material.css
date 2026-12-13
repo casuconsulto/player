@@ -1,0 +1,152 @@
+/* vendored verbatim from ozmos343/themes material.css @ e753fc6
+   (dec 13, 2026 material pilot) — regenerate by copying that
+   file under this header, don't hand-edit. linked after the
+   theme css (themes.css / themes-playa.css / themes-central.css
+   define the canonical --theme-* material vars it consumes) and
+   before themes-language.css, whose hub/bbs/terminal rules are
+   higher-specificity (:root[data-theme=...] ...) and keep
+   winning over this file's one-class/element-deep roles. */
+/* material.css — the shared material layer for casuconsulto.click
+   themes (dec 13 2026 pilot, oz approved).
+
+   why this file exists: theme structure tokens were emitted as
+   --theme-* vars and then nothing rendered them, so themes felt
+   like palette+font swaps. vhs said "tracking lines" and did not
+   feel like vhs. this stylesheet is the renderer: it consumes
+   ONLY the canonical --theme-* material vars generate.py emits
+   (border roles, texture/motion recipes, heading shadow, card
+   chrome) and binds them to generic roles. no per-theme selectors,
+   no external fonts, no colors of its own — swap the vars and the
+   material swaps with them.
+
+   adopter obligations (CONTRACT.md, "the material layer"):
+   - vendor this file next to your generated theme css, link both.
+     theme css first (it defines the vars), material.css after.
+   - stacking: the texture layer is body::before, position fixed,
+     z-index: -1, pointer-events: none. it paints behind body
+     content but above the html background. if your body (or a
+     wrapper) paints its own opaque background, the texture hides
+     behind it — put the page ground on html, or on body with the
+     understanding that body::before at z-index -1 still paints
+     above body's own background but below body's content. do not
+     give body a transform/filter/will-change: that creates a
+     containing block and the fixed layer stops covering the
+     viewport on scroll.
+   - roles: add .card/.panel/.pane/.sheet or data-material="panel"
+     to panels, .material-separator to hairline dividers. headings,
+     controls, hr, dialog, ::selection, and :focus-visible bind
+     automatically. your own component css can override any of
+     this — specificity here is deliberately one class/element
+     deep, so a later rule of equal weight wins.
+   - every var has a neutral fallback: with no theme css at all,
+     this file renders solid 1px borders, no texture, no motion. */
+
+/* --- texture layer ------------------------------------------------
+   behind content, never interactive, animated only when the theme
+   asks (motion token -> --theme-motion-animation). */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--theme-texture-image, none);
+  background-size: var(--theme-texture-size, auto);
+  opacity: var(--theme-texture-opacity, 0);
+  animation: var(--theme-motion-animation, none);
+}
+
+/* tracking-drift: the mis-tracked band crawls downward. 168px is
+   a multiple of the tracking recipe's band period at the default
+   6px scale (6 * 14 * 2), so the loop point is invisible there;
+   other scales loop with a small jump, which reads as a tracking
+   glitch — acceptable, arguably correct. */
+@keyframes theme-tracking-drift {
+  from { background-position: 0 0; }
+  to { background-position: 0 168px; }
+}
+
+/* flicker: brightness wobble expressed through the texture's own
+   opacity, so it scales with the theme's intensity and can never
+   exceed it. */
+@keyframes theme-flicker {
+  0%, 100% { opacity: var(--theme-texture-opacity, 0); }
+  8% { opacity: calc(var(--theme-texture-opacity, 0) * 0.55); }
+  10% { opacity: var(--theme-texture-opacity, 0); }
+  46% { opacity: calc(var(--theme-texture-opacity, 0) * 0.75); }
+  48% { opacity: var(--theme-texture-opacity, 0); }
+  79% { opacity: calc(var(--theme-texture-opacity, 0) * 0.6); }
+  81% { opacity: var(--theme-texture-opacity, 0); }
+}
+
+/* motion is decoration; the user's setting wins over the theme. */
+@media (prefers-reduced-motion: reduce) {
+  body::before {
+    animation: none;
+  }
+}
+
+/* --- headings ------------------------------------------------------
+   case, spacing, and the rendered shadow (chroma/glow/offset/none
+   are already resolved into --theme-heading-text-shadow). */
+h1, h2, h3 {
+  text-transform: var(--theme-typography-heading-case, none);
+  letter-spacing: var(--theme-typography-heading-letter-spacing, 0);
+  text-shadow: var(--theme-heading-text-shadow, none);
+}
+
+/* --- controls ------------------------------------------------------
+   the control border role: style/width/radius from tokens, color
+   rendered by the generator. background and text color stay the
+   project's business. */
+button, input, select, textarea {
+  border-width: var(--theme-border-width, 1px);
+  border-style: var(--theme-border-control-style, solid);
+  border-color: var(--theme-control-border-color, currentColor);
+  border-radius: var(--theme-radius-control, 8px);
+  text-transform: var(--theme-typography-button-case, none);
+  letter-spacing: var(--theme-typography-button-letter-spacing, 0);
+}
+
+/* --- separators ---------------------------------------------------- */
+hr, .material-separator {
+  border: 0;
+  border-top-width: var(--theme-border-width, 1px);
+  border-top-style: var(--theme-border-separator-style, solid);
+  border-top-color: var(--theme-separator-color, currentColor);
+}
+
+/* --- panels / cards --------------------------------------------------
+   the panel border role plus chrome: card shadow (flat/boxed/
+   beveled/glass/accent-edge already rendered), backdrop blur for
+   glass, surface ground. */
+.card, .panel, .pane, .sheet, dialog, [data-material="panel"] {
+  border-width: var(--theme-card-border-width, 1px);
+  border-style: var(--theme-border-panel-style, solid);
+  border-color: var(--theme-card-border-color, currentColor);
+  border-radius: var(--theme-radius-card, 8px);
+  background: var(--theme-card-background, transparent);
+  box-shadow: var(--theme-card-shadow, none);
+  backdrop-filter: var(--theme-card-backdrop-filter, none);
+  -webkit-backdrop-filter: var(--theme-card-backdrop-filter, none);
+}
+
+/* sheets take the sheet radius, not the card radius */
+.sheet, dialog {
+  border-radius: var(--theme-radius-sheet, 14px);
+}
+
+/* --- selection + focus ---------------------------------------------
+   rendered colors, not token names; defaults are the system
+   Highlight pair, so an unthemed page keeps browser selection. */
+::selection {
+  background: var(--theme-selection-bg, Highlight);
+  color: var(--theme-selection-fg, HighlightText);
+}
+
+:focus-visible {
+  outline-width: var(--theme-focus-outline-width, 2px);
+  outline-style: solid;
+  outline-color: var(--theme-focus-color, currentColor);
+  outline-offset: var(--theme-focus-outline-offset, 2px);
+}
