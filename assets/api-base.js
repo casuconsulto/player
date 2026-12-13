@@ -1,12 +1,27 @@
-// assets/api-base.js — point /api/player/* fetches at a configured api
-// base (api box) instead of same-origin. default: same-origin, no-op.
-// set localStorage player:apiBase = 'https://api.casuconsulto.click/player'
-// (docs/api-box-migration.md). loaded before other player scripts.
+// assets/api-base.js — point /api/player/* fetches at the api box
+// (cutover dec 13 2026, oz approved; docs/api-box-migration.md).
+// default: https://api.casuconsulto.click/player
+// override: localStorage player:apiBase = '<base>' or 'same-origin'
+// (rollback: 'same-origin' restores vercel /api/player/* exactly).
+// loaded before other player scripts.
 (function () {
   'use strict';
-  var base = '';
-  try { base = (localStorage.getItem('player:apiBase') || '').replace(/\/$/, ''); } catch (e) { base = ''; }
-  if (!base || !window.fetch) return;
+  var DEFAULT_BASE = 'https://api.casuconsulto.click/player';
+  var base = DEFAULT_BASE;
+  try {
+    var v = localStorage.getItem('player:apiBase');
+    if (v === 'same-origin' || v === '') base = '';
+    else if (v) base = v.replace(/\/$/, '');
+  } catch (e) { /* keep default */ }
+  if (!base) return;
+  if (navigator.sendBeacon) {
+    var origBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function (url, data) {
+      var m = String(url).match(/^(?:https?:\/\/[^/]+)?\/api\/player(\/.*)?$/);
+      return origBeacon(m ? base + (m[1] || '') : url, data);
+    };
+  }
+  if (!window.fetch) return;
   var orig = window.fetch.bind(window);
   window.fetch = function (input, init) {
     try {
