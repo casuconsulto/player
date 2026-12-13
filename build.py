@@ -869,14 +869,71 @@ ul.tracks li.playing{background:var(--tint2)}
 ul.tracks li.selected{background:var(--tint);outline:1px solid var(--green)}
 ul.tracks li.pg-hidden{display:none}
 .pg-sentinel{color:var(--muted);font-size:12px}
-/* settings */
-#settings{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
-#settings h2{margin:0 0 8px;border:0}
-#settings .set-row{margin:10px 0;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-#settings label{cursor:pointer}
-#settings input[type=radio],#settings input[type=checkbox]{accent-color:var(--green);width:18px;height:18px}
-#settings button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
-#settings button:hover{border-color:var(--green);color:var(--green)}
+/* settings page (redesign dec 13, 2026 — oz: native chrome felt
+   imported from win3). section cards, label-left/control-right
+   rows, custom toggles + range sliders in theme vars so every
+   theme reskins it. ids/functionality unchanged. */
+#oz-login,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{
+  margin:20px 0;border:1px solid var(--line-strong);background:var(--pane);
+  padding:18px 20px 14px;box-shadow:4px 4px 0 var(--tint)}
+#oz-login h2,#settings h2,#shortcuts h2,#keybinds h2,#library-tags h2,#storage h2,#audio h2,#appearance h2{
+  margin:0 0 14px;border:0;padding:0 0 8px;border-bottom:1px solid var(--line);
+  color:var(--green);text-transform:lowercase;letter-spacing:.04em}
+#oz-login h2::before,#settings h2::before,#shortcuts h2::before,#keybinds h2::before,#library-tags h2::before,#storage h2::before,#audio h2::before,#appearance h2::before{content:"▸ ";color:var(--pink)}
+.set-row{margin:0;padding:10px 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap;border-bottom:1px dotted var(--line)}
+.set-row:last-child{border-bottom:0}
+.set-row>label:first-child,.set-row>span:first-child{min-width:150px;color:var(--text)}
+.set-row label{cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+#oz-login button,#settings button,#keybinds button,#library-tags button,#storage button,#audio button,#appearance button{
+  background:transparent;color:var(--cyan);border:1px solid var(--cyan);font:inherit;
+  cursor:pointer;padding:7px 14px;min-height:38px;text-transform:lowercase}
+#oz-login button:hover,#settings button:hover,#keybinds button:hover,#library-tags button:hover,#storage button:hover,#audio button:hover,#appearance button:hover{
+  border-color:var(--green);color:var(--green);background:var(--tint)}
+/* custom toggle switch for checkboxes */
+.set-row input[type=checkbox]{appearance:none;-webkit-appearance:none;width:44px;height:24px;flex:none;
+  border:1px solid var(--cyan);background:var(--bg);cursor:pointer;position:relative;margin:0;transition:background .15s}
+.set-row input[type=checkbox]::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;
+  background:var(--cyan);transition:left .15s,background .15s}
+.set-row input[type=checkbox]:checked{background:var(--tint);border-color:var(--green)}
+.set-row input[type=checkbox]:checked::after{left:22px;background:var(--green)}
+.set-row input[type=checkbox]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+/* radio pills */
+.set-row input[type=radio]{appearance:none;-webkit-appearance:none;width:18px;height:18px;flex:none;margin:0;
+  border:1px solid var(--cyan);border-radius:50%;background:var(--bg);cursor:pointer;position:relative}
+.set-row input[type=radio]:checked{border-color:var(--green)}
+.set-row input[type=radio]:checked::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--green)}
+.set-row input[type=radio]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+/* themed range sliders */
+.set-row input[type=range]{appearance:none;-webkit-appearance:none;flex:1 1 160px;max-width:340px;height:24px;background:transparent;cursor:pointer}
+.set-row input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line-strong)}
+.set-row input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;
+  background:var(--bg);border:2px solid var(--green);border-radius:0}
+.set-row input[type=range]::-moz-range-track{height:4px;background:var(--line-strong)}
+.set-row input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--bg);border:2px solid var(--green);border-radius:0}
+.set-row input[type=range]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+.set-row select,.set-row input[type=number],.set-row input[type=text],.set-row input[type=password]{
+  background:var(--bg);color:var(--text);border:1px solid var(--cyan);font:inherit;padding:8px 10px;min-height:38px}
+.set-row select:focus,.set-row input[type=number]:focus{outline:2px solid var(--pink);outline-offset:1px}
+#audio .sub,#settings .sub{color:var(--muted);line-height:1.5}
+#audio-diagnostics{margin-top:12px;border-top:1px dotted var(--line);padding-top:10px}
+#audio-diagnostics summary{cursor:pointer;color:var(--cyan);text-transform:lowercase;padding:6px 0}
+@media (max-width:600px){
+  #oz-login,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{padding:14px 14px 10px}
+  .set-row{gap:10px}
+  .set-row>label:first-child,.set-row>span:first-child{min-width:0;flex:1 1 100%}
+  .set-row input[type=range]{max-width:none}
+}
+/* eq v2 (dec 13): graphic bands + parametric canvas */
+#eq-bands{display:flex;gap:4px;overflow-x:auto;padding:8px 2px;align-items:flex-end}
+.eq-band{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:34px}
+.eq-band-val{font-size:11px;color:var(--muted)}
+.eq-band-freq{font-size:11px;color:var(--cyan)}
+.eq-band-slider{writing-mode:vertical-lr;direction:rtl;width:24px;height:140px;accent-color:var(--green);cursor:pointer}
+#eq-band-count{width:64px;background:var(--pane);color:var(--fg,inherit);border:1px solid var(--cyan);font:inherit;padding:4px 6px}
+#eq-canvas{width:100%;max-width:640px;height:auto;background:var(--pane);border:1px solid var(--line-strong);touch-action:none;cursor:crosshair}
+.eq-filter-chip.sel{border-color:var(--green);color:var(--green)}
+@media (max-width:600px){.eq-band-slider{height:110px}.eq-band{min-width:30px}}
+
 /* custom keybinds editor (assets/keybinds.js renders the rows) */
 #keybinds{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
 #keybinds h2{margin:0 0 8px;border:0}
@@ -1465,12 +1522,36 @@ def settings_markup():
 </section>
 <section id="audio">
 <h2>audio — eq + crossfade</h2>
-<p class="sub">eq and crossfade run through webaudio (gain + 3-band eq) with the audio session claimed as playback — proven on ios dec 12, context stays running through lock/background. off = untouched playback, hard cuts exactly as before. once captured, toggling off only flattens the graph — reload the page to fully detach. on browsers without the audio session api (older ios) the graph works in the foreground but background playback may stop. the visualizer keeps its own shadow path either way.</p>
-<div class="set-row"><label><input type="checkbox" id="set-audio-eq" /> eq (3-band)</label></div>
-<div class="set-row"><label for="audio-eq-gain">gain</label><input id="audio-eq-gain" type="range" min="-12" max="12" step="1" value="0" aria-label="gain db" /><span id="audio-eq-gain-val">0 db</span></div>
-<div class="set-row"><label for="audio-eq-low">low</label><input id="audio-eq-low" type="range" min="-12" max="12" step="1" value="0" aria-label="low eq db" /><span id="audio-eq-low-val">0 db</span></div>
-<div class="set-row"><label for="audio-eq-mid">mid</label><input id="audio-eq-mid" type="range" min="-12" max="12" step="1" value="0" aria-label="mid eq db" /><span id="audio-eq-mid-val">0 db</span></div>
-<div class="set-row"><label for="audio-eq-high">high</label><input id="audio-eq-high" type="range" min="-12" max="12" step="1" value="0" aria-label="high eq db" /><span id="audio-eq-high-val">0 db</span></div>
+<p class="sub">eq and crossfade run through webaudio (graphic or parametric eq) with the audio session claimed as playback — proven on ios dec 12, context stays running through lock/background. off = untouched playback, hard cuts exactly as before. once captured, toggling off only flattens the graph — reload the page to fully detach. on browsers without the audio session api (older ios) the graph works in the foreground but background playback may stop. the visualizer keeps its own shadow path either way.</p>
+<div class="set-row"><label><input type="checkbox" id="set-audio-eq" /> eq</label>
+<label><input type="radio" name="eq-mode" value="graphic" checked /> graphic</label>
+<label><input type="radio" name="eq-mode" value="parametric" /> parametric</label></div>
+<div class="set-row"><label for="audio-eq-gain">gain</label><input id="audio-eq-gain" type="range" min="-12" max="12" step="0.5" value="0" aria-label="gain db" /><span id="audio-eq-gain-val">0 db</span></div>
+<div id="eq-graphic">
+<div class="set-row"><span>bands:</span>
+<button type="button" data-eq-bands="3">3</button><button type="button" data-eq-bands="5">5</button><button type="button" data-eq-bands="10">10</button><button type="button" data-eq-bands="15">15</button><button type="button" data-eq-bands="31">31</button>
+<label for="eq-band-count">or</label><input id="eq-band-count" type="number" min="1" max="64" step="1" value="10" aria-label="band count" />
+<button type="button" id="eq-flat">flat</button></div>
+<div class="set-row"><span>presets:</span>
+<button type="button" data-eq-preset="flat">flat</button><button type="button" data-eq-preset="bass boost">bass boost</button><button type="button" data-eq-preset="vocal">vocal</button><button type="button" data-eq-preset="lofi">lofi</button></div>
+<div id="eq-bands" aria-label="graphic eq bands"></div>
+<p class="sub">bands are log-spaced across hearing; more bands, wider span (31 nearly reaches 20hz-20khz). changing the count keeps your curve shape.</p>
+</div>
+<div id="eq-parametric" hidden>
+<canvas id="eq-canvas" width="640" height="220" aria-label="parametric eq curve — drag nodes, double-click to add"></canvas>
+<div class="set-row"><button type="button" id="eq-f-add">add filter</button>
+<span id="eq-f-readout" class="sub">no filter selected</span></div>
+<div id="eq-filter-list" class="set-row"></div>
+<div class="set-row"><label for="eq-f-type">type</label>
+<select id="eq-f-type" aria-label="filter type">
+<option value="peaking">peaking</option><option value="lowshelf">low shelf</option><option value="highshelf">high shelf</option><option value="lowpass">lowpass</option><option value="highpass">highpass</option><option value="bandpass">bandpass</option><option value="notch">notch</option>
+</select>
+<button type="button" id="eq-f-delete">delete filter</button></div>
+<div class="set-row"><label for="eq-f-freq">freq</label><input id="eq-f-freq" type="range" min="3" max="9.91" step="0.01" aria-label="filter frequency log" /></div>
+<div class="set-row"><label for="eq-f-q">q</label><input id="eq-f-q" type="range" min="0.1" max="18" step="0.05" aria-label="filter q" /></div>
+<div class="set-row"><label for="eq-f-gain">gain</label><input id="eq-f-gain" type="range" min="-18" max="18" step="0.5" aria-label="filter gain db" /></div>
+<p class="sub">drag nodes on the curve (x = freq, y = gain), scroll over a node for q, double-click empty curve to add a peaking filter there. the chip list + sliders are the precise/phone path.</p>
+</div>
 <div class="set-row"><label><input type="checkbox" id="set-crossfade" /> crossfade between songs</label></div>
 <div class="set-row"><label for="set-crossfade-secs">fade length</label><input id="set-crossfade-secs" type="range" min="0" max="12" step="0.5" value="4" aria-label="crossfade seconds" /><span id="set-crossfade-secs-val">4s</span></div>
 <p class="sub">crossfade applies at natural track end, on next/previous, and when you tap another track mid-song. equal-power curve. 0s or off = hard cut.</p>
