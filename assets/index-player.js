@@ -1618,6 +1618,9 @@
       fsDownload.textContent = saved
         ? 'saved for offline — remove' : 'download for offline';
     }
+    // share surfaces need a public link: local files have none.
+    if (fsShare) fsShare.hidden = !t || !!t.local;
+    if (fsCopy) fsCopy.hidden = !t || !!t.local;
     if (fsRemix) {
       // remix (dec 11, 2026): oz-token browsers only, current
       // track, never local files. visitors keep fs-share.
@@ -1762,6 +1765,64 @@
       showToast('copy not available here');
     }
   }
+  // ---- share sheet (dec 13, 2026) --------------------------------------
+  // one entry point, full vs short link chosen inside: full is the
+  // semantic /listen/<id>/, short is /listen/<8-char>/. copy always;
+  // native share offered when the platform has it. visitor-safe —
+  // remix stays its own oz-only entry. local files have no public
+  // link, so the sheet refuses with the reason instead of copying
+  // a dead url.
+  var shareSheet = null;
+  function closeShareSheet() {
+    if (shareSheet) { shareSheet.remove(); shareSheet = null; }
+  }
+  function shareUrl(t, short) {
+    return SITE_ORIGIN + '/listen/' + (short ? t.shortId : t.id) + '/';
+  }
+  function openShareSheet(id) {
+    var t = tracks[id];
+    if (!t) return;
+    if (t.local) { showToast('local files have no public link to share'); return; }
+    closeShareSheet();
+    closeCtx();
+    shareSheet = document.createElement('div');
+    shareSheet.id = 'share-sheet';
+    shareSheet.setAttribute('role', 'dialog');
+    shareSheet.setAttribute('aria-label', 'share track');
+    var h = document.createElement('h3');
+    h.textContent = 'share — ' + t.title;
+    shareSheet.appendChild(h);
+    var sub = document.createElement('p');
+    sub.className = 'sub';
+    sub.textContent = shareUrl(t, false);
+    shareSheet.appendChild(sub);
+    function addBtn(label, fn, disabled) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      if (disabled) b.disabled = true;
+      b.addEventListener('click', function () { closeShareSheet(); fn(); });
+      shareSheet.appendChild(b);
+      return b;
+    }
+    addBtn('copy full link', function () { copyLink(id); });
+    addBtn(t.shortId ? 'copy short link' : 'copy short link (none yet)',
+      function () { copyShortLink(id); }, !t.shortId);
+    if (navigator.share) {
+      addBtn('share full link…', function () {
+        navigator.share({ title: 'la.playa — ' + t.title, url: shareUrl(t, false) })
+          .catch(function () { /* dismissed */ });
+      });
+      if (t.shortId) addBtn('share short link…', function () {
+        navigator.share({ title: 'la.playa — ' + t.title, url: shareUrl(t, true) })
+          .catch(function () { /* dismissed */ });
+      });
+    }
+    var close = addBtn('close', function () {});
+    close.className = 'close';
+    document.body.appendChild(shareSheet);
+  }
+  window.__share = { open: openShareSheet, close: closeShareSheet };
   function copyPlaylistLink(id) {
     // the share target is the /playlist/<id> page: the playlist,
     // full-screen player, no library browsing needed.
@@ -2229,11 +2290,8 @@
           : 'share to tacitus · remix on suno (not on suno yet)',
          function () { closeCtx(); shareTrack(id); }]);
       }
-      items.push(['copy track link', function () {
-        closeCtx(); copyLink(id);
-      }]);
-      items.push(['copy short link', function () {
-        closeCtx(); copyShortLink(id);
+      items.push(['share…', function () {
+        closeCtx(); openShareSheet(id);
       }]);
     }
     items.push(['select multiple', function () { closeCtx(); enterSelect(id); }]);
@@ -3612,7 +3670,7 @@
   if (fsRepeat) fsRepeat.addEventListener('click', cycleRepeat);
   if (fsShare) fsShare.addEventListener('click', function () { if (currentId) shareTrack(currentId); });
   if (fsRemix) fsRemix.addEventListener('click', function () { if (currentId) openRemixConfirm(currentId); });
-  if (fsCopy) fsCopy.addEventListener('click', function () { if (currentId) copyLink(currentId); });
+  if (fsCopy) fsCopy.addEventListener('click', function () { if (currentId) openShareSheet(currentId); });
   if (fsDownload) fsDownload.addEventListener('click', function () {
     if (!currentId || !window.PlayerOffline) return;
     var t = tracks[currentId];

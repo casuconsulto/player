@@ -637,6 +637,25 @@ CSS = """:root{--bg:#050505;--pane:#0b0b0a;--pane2:#0e0e0c;--row:#111010;--line:
    base with their vendored colors + structure tokens. (the old .fs-art border line this comment used to
    protect is gone — the art-border branch removed it.) */
 *{box-sizing:border-box}
+/* themed scrollbars site-wide (oz, dec 13 2026): native chrome bars
+   are off-theme and painful on the track/fullscreen pages. thin,
+   accent-tinted thumb on transparent track, theme vars so every
+   theme/palette follows. firefox via scrollbar-*, webkit via
+   pseudo-elements; containers (lyrics, drawer, queue) inherit. */
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--cyan) 45%,transparent) transparent}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--cyan) 45%,transparent);border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:var(--cyan)}
+::-webkit-scrollbar-corner{background:transparent}
+/* share sheet: full vs short link, copy or native share */
+#share-sheet{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--pane);border:1px solid var(--green);padding:16px;z-index:95;max-width:90vw;width:360px}
+#share-sheet h3{margin:0 0 4px;color:var(--green);font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#share-sheet .sub{margin:0 0 12px;word-break:break-all}
+#share-sheet button{display:block;width:100%;background:none;border:0;color:var(--text);font:inherit;cursor:pointer;padding:10px 8px;text-align:left}
+#share-sheet button:hover{background:var(--tint);color:var(--green)}
+#share-sheet button:disabled{color:var(--dim);cursor:default}
+#share-sheet .close{color:var(--muted)}
 /* bottom padding must clear the fixed now-playing bar, which runs to
    three rows tall on narrow screens (~168px: buttons, wrapped queue
    button, seek), or the last rows of a list sit under the bar and
@@ -1521,7 +1540,7 @@ def player_chrome():
 <div class="fs-art" aria-hidden="true"><iframe id="fs-viz" title="visualizer" aria-hidden="true" tabindex="-1" hidden></iframe><img id="fs-art-img" alt="" hidden /><span id="fs-art-title">la.playa</span><button id="fs-viz-fs-exit" type="button" aria-label="exit fullscreen visualizer" title="exit fullscreen (esc)">✕</button></div>
 <h2 id="fs-title">nothing playing</h2>
 <p class="sub" id="fs-artist"></p>
-<p><button id="fs-remix" type="button" hidden>remix…</button> <button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">copy link</button> <button id="fs-download" type="button">download for offline</button></p>
+<p><button id="fs-remix" type="button" hidden>remix…</button> <button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">share&hellip;</button> <button id="fs-download" type="button">download for offline</button></p>
 <section id="fs-lyrics" hidden><h2>lyrics</h2><pre id="fs-lyrics-text"></pre></section>
 </div>
 <div class="fs-bottom">
