@@ -164,3 +164,20 @@ test('build.py no longer writes page trees', () => {
   assert.ok(build.includes('_ssr-templates.js'));
   assert.ok(build.includes('_tracks.js'));
 });
+
+test('spa shell pages carry the header icon cluster (dec 13)', async () => {
+  // the shell header survives spa navigation; a plain-header entry
+  // page (settings/artists/...) stranded later pages iconless.
+  for (const p of ['/', '/files/', '/artists/', '/albums/']) {
+    const r = await ssr.renderPage(p);
+    assert.ok(r.body.includes('id="filter-btn"'), p);
+    assert.ok(r.body.includes('id="more-menu"'), p);
+  }
+  for (const p of ['settings', 'recaps', 'now']) {
+    const html = fs.readFileSync(path.join(ROOT, p, 'index.html'), 'utf8');
+    assert.ok(html.includes('id="filter-btn"'), p);
+  }
+  const css = fs.readFileSync(path.join(ROOT, 'assets/style.css'), 'utf8');
+  assert.ok(css.includes('scrollbar-width:thin'), 'themed scrollbars');
+  assert.ok(css.includes('::-webkit-scrollbar{width:8px'), 'webkit scrollbar');
+});
