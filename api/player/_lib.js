@@ -49,6 +49,7 @@ const MAX_BODY_BYTES = 256 * 1024;
 const PLAYS_KEY = 'player:plays';
 const PLAYS_READ_CAP = 20000;
 const SESSIONS_PREFIX = 'player:sessions:';
+const HANDOFF_PREFIX = 'player:handoff:'; // one-time auto-login codes, sha256-keyed, EX 60 (see _handoff.js)
 const NOW_OZ_KEY = 'player:now:oz';
 const NOW_PREFIX = 'player:now:';
 const CMD_OZ_KEY = 'player:cmd:oz';
@@ -139,7 +140,7 @@ async function readJson(req, maxBytes = MAX_BODY_BYTES) {
 
 module.exports = {
   MAX_BODY_BYTES, PLAYS_KEY, PLAYS_READ_CAP,
-  SESSIONS_PREFIX, NOW_OZ_KEY, NOW_PREFIX,
+  SESSIONS_PREFIX, HANDOFF_PREFIX, NOW_OZ_KEY, NOW_PREFIX,
   CMD_OZ_KEY, CMD_MAX_AGE_MS, EVENT_ID_PREFIX,
   OZ_TOKEN_TTL_SECONDS, NOW_STALE_MS,
   isSid, validateOzToken,

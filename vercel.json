@@ -77,6 +77,10 @@
       "destination": "/api/player/router?route=events"
     },
     {
+      "source": "/api/player/handoff",
+      "destination": "/api/player/router?route=handoff"
+    },
+    {
       "source": "/api/player/listen",
       "destination": "/api/player/router?route=listen"
     },

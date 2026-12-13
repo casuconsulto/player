@@ -537,6 +537,39 @@
   }
   var device = deviceTag();
   window.__playerDevice = { tag: function () { return device; }, sid: function () { return sessionId; } };
+  // auto-login handoff (dec 13, 2026): the desktop remote launches
+  // this window at /#oz-handoff=<code>, a 60s single-use code minted
+  // from its oz token (api/player/_handoff.js). fragment, so the
+  // code never reaches server logs; strip it before anything else,
+  // exchange it, store the session like a passcode login would.
+  (function handoffLogin() {
+    var m = /[#&]oz-handoff=([0-9a-f]{32})/.exec(window.location.hash || '');
+    if (!m) return;
+    try {
+      window.history.replaceState(null, '',
+        window.location.pathname + window.location.search);
+    } catch (e) { /* fragment stays; code is single-use anyway */ }
+    fetch('/api/player/handoff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: m[1] }),
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok && j.token) {
+        try {
+          window.localStorage.setItem(OZ_TOKEN_KEY, j.token);
+          window.localStorage.setItem('player:knownOz', '1');
+        } catch (e) { /* private mode: session won't persist */ }
+        // reload so oz-only ui + identity pick the session up cleanly;
+        // the fragment is already stripped, so this cannot loop.
+        window.location.reload();
+      } else if (window.__playerToast) {
+        window.__playerToast('auto-login failed -- log in from settings');
+      }
+    }).catch(function () {
+      if (window.__playerToast)
+        window.__playerToast('auto-login failed -- log in from settings');
+    });
+  })();
   function ozToken() {
     try { return window.localStorage.getItem(OZ_TOKEN_KEY) || ''; }
     catch (e) { return ''; }
