@@ -48,6 +48,7 @@
 
 const crypto = require('crypto');
 const lib = require('./_lib');
+const sessions = require('./_sessions');
 
 const COMMANDS = {
   play: [],
@@ -174,11 +175,17 @@ async function handlePost(req, res) {
   }
   const args = validArgs(cmd, body);
   if (args === null) return lib.sendError(res, 400, 'bad args');
+  // session targeting (dec 13): resolve target against the device
+  // registry now; absent = most recently active oz session.
+  const resolved = sessions.resolveTarget(await sessions.readRegistry(), body.target);
   const entry = {
     id: crypto.randomBytes(8).toString('hex'),
     cmd,
     args,
     created_at: new Date().toISOString(),
+    ...(resolved.broadcast ? { broadcast: true } : {}),
+    ...(resolved.sid ? { target_sid: resolved.sid } : {}),
+    ...(resolved.unresolved !== undefined ? { unresolved: resolved.unresolved } : {}),
   };
   try {
     // append to the ordered queue (read-modify-write; senders are
@@ -190,7 +197,7 @@ async function handlePost(req, res) {
     existing.push(entry);
     const queue = existing.slice(-QUEUE_CAP);
     await lib.kv('SET', lib.CMD_OZ_KEY, JSON.stringify(queue));
-    return lib.sendJson(res, 200, { ok: true, id: entry.id, queued: queue.length });
+    return lib.sendJson(res, 200, { ok: true, id: entry.id, queued: queue.length, target: resolved });
   } catch (e) {
     return lib.sendError(res, e.status || 502, 'kv unavailable');
   }
@@ -201,19 +208,39 @@ async function handleGet(req, res) {
   // receiving is oz-token-only. the command key is deliberately
   // not consulted here — it can send, never receive.
   if (!await lib.validateOzToken(req.query.oztoken)) return lib.sendError(res, 401, 'oz login required');
+  // presence registration: this poller is a device session.
+  const sid = lib.isSid(req.query.sid) ? req.query.sid : null;
+  const deviceClass = sessions.cleanClass(req.query.class, req.headers && req.headers['user-agent']);
+  if (sid) {
+    await sessions.touchSession(sid,
+      { label: req.query.label, device_class: deviceClass }, 'poll');
+  }
   let raw;
   try {
-    // take-once: read + delete in one pipeline so a second poll
-    // can't deliver the same commands.
-    const results = await lib.kvPipeline([['GET', lib.CMD_OZ_KEY], ['DEL', lib.CMD_OZ_KEY]]);
-    raw = results[0];
+    raw = await lib.kv('GET', lib.CMD_OZ_KEY);
   } catch (e) {
     return lib.sendError(res, e.status || 502, 'kv unavailable');
   }
   // stale: older than ~60s means the playing session is gone or
   // never polled — never deliver a dead command (a pause from ten
   // minutes ago must not land on the next track).
-  const cmds = freshEntries(parseQueue(raw), Date.now()).map((entry) => ({
+  // targeting: take only entries addressed to this session (or
+  // broadcast / unresolved-matching / legacy untargeted when the
+  // poller sends no sid); the rest stay queued for their session.
+  const fresh = freshEntries(parseQueue(raw), Date.now());
+  const mine = [];
+  const keep = [];
+  for (const entry of fresh) {
+    const take = !sid && !entry.target_sid && !entry.broadcast
+      ? true
+      : sessions.deliverableTo(entry, sid, deviceClass);
+    (take ? mine : keep).push(entry);
+  }
+  try {
+    if (keep.length) await lib.kv('SET', lib.CMD_OZ_KEY, JSON.stringify(keep));
+    else if (fresh.length) await lib.kv('DEL', lib.CMD_OZ_KEY);
+  } catch (e) { /* delivery still proceeds; staleness bounds dupes */ }
+  const cmds = mine.map((entry) => ({
     id: entry.id, cmd: entry.cmd, args: entry.args || {}, created_at: entry.created_at,
   }));
   return lib.sendJson(res, 200, {

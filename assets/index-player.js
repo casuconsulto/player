@@ -512,6 +512,31 @@
     // private mode: no persistence — mint a per-load id instead.
     if (!sessionId) sessionId = mintSid();
   }
+  // device session tag (dec 13, docs/session-targeting.md): launch
+  // url ?device=desktop&label=desktop-remote persists + strips;
+  // settings editor writes the same key. untagged class by ua.
+  var DEVICE_KEY = 'player:device';
+  function deviceTag() {
+    var tag = null;
+    try { tag = JSON.parse(window.localStorage.getItem(DEVICE_KEY) || 'null'); } catch (e) {}
+    try {
+      var q = new URLSearchParams(window.location.search);
+      if (q.get('device') || q.get('label')) {
+        tag = { device_class: q.get('device') || (tag && tag.device_class),
+                label: q.get('label') || (tag && tag.label) };
+        window.localStorage.setItem(DEVICE_KEY, JSON.stringify(tag));
+        q.delete('device'); q.delete('label');
+        var qs = q.toString();
+        window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+      }
+    } catch (e) {}
+    var cls = tag && ['desktop', 'mobile', 'web'].indexOf(tag.device_class) >= 0
+      ? tag.device_class
+      : (/iphone|ipad|android|mobile/i.test(navigator.userAgent) ? 'mobile' : 'web');
+    return { device_class: cls, label: (tag && tag.label) || cls };
+  }
+  var device = deviceTag();
+  window.__playerDevice = { tag: function () { return device; }, sid: function () { return sessionId; } };
   function ozToken() {
     try { return window.localStorage.getItem(OZ_TOKEN_KEY) || ''; }
     catch (e) { return ''; }
@@ -661,6 +686,8 @@
     };
     var idf = identityFields();
     payload.sid = idf.sid;
+    payload.device_class = device.device_class;
+    payload.label = device.label;
     if (idf.oztoken) payload.oztoken = idf.oztoken;
     var body = JSON.stringify(payload);
     if (beacon && navigator.sendBeacon) {
@@ -1450,7 +1477,10 @@
   function pollRemoteCommands() {
     var tok = ozToken();
     if (!tok) return;
-    fetch('/api/player/command?oztoken=' + encodeURIComponent(tok))
+    fetch('/api/player/command?oztoken=' + encodeURIComponent(tok)
+      + '&sid=' + encodeURIComponent(sessionId)
+      + '&class=' + encodeURIComponent(device.device_class)
+      + '&label=' + encodeURIComponent(device.label))
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (!d || !d.ok) return;

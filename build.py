@@ -877,7 +877,7 @@ ul.tracks li.pg-hidden{display:none}
    controls / separators / heading bind to --mat-* vars; playa
    defaults here, shared material.css overrides per theme when it
    lands — no component rework needed then. */
-#oz-login,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{
+#oz-login,#device-session,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{
   --mat-panel-border-width:1px;--mat-panel-border-style:solid;
   --mat-control-border-width:1px;--mat-control-border-style:solid;
   --mat-separator-border-width:1px;--mat-separator-border-style:dotted;
@@ -886,10 +886,10 @@ ul.tracks li.pg-hidden{display:none}
   margin:20px 0;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);
   background:var(--pane);background-image:var(--mat-surface-texture);
   padding:18px 20px 14px;box-shadow:4px 4px 0 var(--tint)}
-#oz-login h2,#settings h2,#shortcuts h2,#keybinds h2,#library-tags h2,#storage h2,#audio h2,#appearance h2{
+#oz-login h2,#device-session h2,#settings h2,#shortcuts h2,#keybinds h2,#library-tags h2,#storage h2,#audio h2,#appearance h2{
   margin:0 0 14px;border:0;padding:0 0 8px;border-bottom:1px solid var(--line);
   color:var(--green);text-transform:lowercase;letter-spacing:var(--mat-heading-letter-spacing)}
-#oz-login h2::before,#settings h2::before,#shortcuts h2::before,#keybinds h2::before,#library-tags h2::before,#storage h2::before,#audio h2::before,#appearance h2::before{content:"▸ ";color:var(--pink)}
+#oz-login h2::before,#device-session h2::before,#settings h2::before,#shortcuts h2::before,#keybinds h2::before,#library-tags h2::before,#storage h2::before,#audio h2::before,#appearance h2::before{content:"▸ ";color:var(--pink)}
 .set-row{margin:0;padding:var(--mat-density-row-padding) 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line)}
 .set-row:last-child{border-bottom:0}
 .set-row>label:first-child,.set-row>span:first-child{min-width:150px;color:var(--text)}
@@ -928,7 +928,7 @@ ul.tracks li.pg-hidden{display:none}
 #audio-diagnostics{margin-top:12px;border-top:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);padding-top:10px}
 #audio-diagnostics summary{cursor:pointer;color:var(--cyan);text-transform:lowercase;padding:6px 0}
 @media (max-width:600px){
-  #oz-login,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{padding:14px 14px 10px}
+  #oz-login,#device-session,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{padding:14px 14px 10px}
   .set-row{gap:10px}
   .set-row>label:first-child,.set-row>span:first-child{min-width:0;flex:1 1 100%}
   .set-row input[type=range]{max-width:none}
@@ -1482,6 +1482,16 @@ def settings_markup():
 <form id="oz-login-form" class="login-form" method="post" action="/api/player/auth"><input type="text" name="username" autocomplete="username" value="oz" class="visually-hidden" aria-hidden="true" tabindex="-1" /><label for="oz-passcode">passcode</label><input id="oz-passcode" name="password" type="password" placeholder="passcode" autocomplete="current-password" aria-label="oz passcode" /> <button id="oz-login-btn" type="submit">log in as oz</button> <span class="sub" id="oz-msg"></span></form>
 <p><button id="oz-logout" type="button" hidden>log out</button></p>
 <p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there.</p>
+</section>
+<section id="device-session">
+<h2>this device + sessions</h2>
+<p class="sub">each logged-in browser is a device session. remotes can target one class (the desktop remote controls only the desktop session) instead of whichever instance polls first.</p>
+<div class="set-row"><label for="device-label">this device label</label><input id="device-label" type="text" maxlength="48" aria-label="device label" /></div>
+<div class="set-row"><label for="device-class">this device class</label>
+<select id="device-class" aria-label="device class">
+<option value="desktop">desktop</option><option value="mobile">mobile</option><option value="web">web</option>
+</select></div>
+<div id="session-list" class="sub">sessions loading…</div>
 </section>
 <section id="settings">
 <h2>settings</h2>
