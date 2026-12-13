@@ -1716,7 +1716,7 @@ def player_chrome():
      no controllerchange reload: a new SW claims the page silently and
      the next navigation picks up the new shell — reloading would kill
      playback mid-track. -->
-<script>if('serviceWorker' in navigator){{window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js').catch(function(){{}});}});}}</script>
+<script>if('serviceWorker' in navigator){{window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js',{{updateViaCache:'none'}}).then(function(r){{r.update();}}).catch(function(){{}});}});}}</script>
 """
 
 
@@ -2207,7 +2207,7 @@ SW_TEMPLATE = r"""// la.playa service worker — offline app shell (stage 2, Dec
 
 var BUILD_ID = '__BUILD_ID__';
 var SHELL_CACHE = 'laplaya-shell-v' + BUILD_ID;
-var PAGES_CACHE = 'laplaya-pages-v1';
+var PAGES_CACHE = 'laplaya-pages-v2'; // v2 dec 13 2026: v1 held prod shells across dev flip
 var DATA_CACHE = 'laplaya-data-v1';
 var ART_CACHE = 'laplaya-art-v1';
 var FONTS_CACHE = 'laplaya-fonts-v1';
@@ -2294,7 +2294,11 @@ self.addEventListener('activate', function (event) {
 
 function networkFirst(request, event) {
   var pageKey = new URL(request.url).origin + new URL(request.url).pathname;
-  return fetch(request).then(function (response) {
+  // dec 13 2026: fetch(request) can answer from the http cache, so a
+  // hard refresh still showed the prod shell (no dev pill) after the
+  // canonical switch flipped. navigations/spa pages always no-store:
+  // online truly means fresh html; pages cache is offline-only.
+  return fetch(request.url, { cache: 'no-store', credentials: 'same-origin' }).then(function (response) {
     if (response && response.ok) {
       event.waitUntil(putAndTrim(PAGES_CACHE, pageKey, response, PAGES_CAP));
     }
@@ -2464,6 +2468,7 @@ self.addEventListener('fetch', function (event) {
     return; // 343 iframe, add service, everything else: passthrough
   }
 
+  if (url.searchParams.has('env')) return; // env override: browser handles cookie/redirect, never cached
   if (url.pathname.indexOf('/api/') === 0) return;
   if (url.pathname === '/sw.js') return;
   if (url.pathname === '/data.json') {

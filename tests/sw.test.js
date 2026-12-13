@@ -124,7 +124,7 @@ test('build products carry the stage-2 wiring', async () => {
   process.env.SSR_NO_LIVE = '1';
   const ssr = require(path.join(ROOT, 'api/player/_ssr'));
   const index = (await ssr.renderPage('/')).body;
-  assert.ok(index.includes("navigator.serviceWorker.register('/sw.js')"),
+  assert.ok(index.includes("navigator.serviceWorker.register('/sw.js', {updateViaCache:'none'})") || index.includes("updateViaCache:'none'"),
     'shell registers /sw.js');
   const remote = fs.readFileSync(path.join(ROOT, 'remote/index.html'), 'utf8');
   assert.ok(!remote.includes('serviceWorker'), '/remote/ does not register');
@@ -161,10 +161,10 @@ test('install precaches shell, seeds / + data.json, skipWaiting', async () => {
   const shell = [...state.caches.keys()].find((n) => n.startsWith('laplaya-shell-v'));
   assert.ok(shell, 'versioned shell cache created');
   assert.ok(state.caches.get(shell).size >= 20, 'shell precached');
-  assert.ok(state.caches.get('laplaya-pages-v1').has(ORIGIN + '/'), '/ seeded');
-  assert.ok(state.caches.get('laplaya-pages-v1').has(ORIGIN + '/offline/'),
+  assert.ok(state.caches.get('laplaya-pages-v2').has(ORIGIN + '/'), '/ seeded');
+  assert.ok(state.caches.get('laplaya-pages-v2').has(ORIGIN + '/offline/'),
     '/offline/ seeded');
-  assert.ok(state.caches.get('laplaya-pages-v1').has(ORIGIN + '/local/'),
+  assert.ok(state.caches.get('laplaya-pages-v2').has(ORIGIN + '/local/'),
     '/local/ seeded');
   assert.ok(state.caches.get('laplaya-data-v1').has(ORIGIN + '/data.json'),
     'data.json seeded');
@@ -181,7 +181,7 @@ test('activate deletes old shell, keeps stable + audio caches, claims', async ()
   assert.ok(state.claimed);
   assert.ok(!state.caches.has('laplaya-shell-vOLD'), 'old shell deleted');
   assert.ok(state.caches.has('laplaya-audio-v1'), 'stage-3 audio cache preserved');
-  assert.ok(state.caches.has('laplaya-pages-v1'), 'pages preserved');
+  assert.ok(state.caches.has('laplaya-pages-v2'), 'pages preserved');
   assert.ok(state.caches.has('someone-elses-cache'), 'foreign cache untouched');
 });
 
@@ -364,4 +364,26 @@ test('downloaded cover wins over capped art cache', async () => {
   state.online = false;
   const r = await dispatch('fetch', req(cover, { destination: 'image' }));
   assert.equal(await r.response.text(), 'saved-cover');
+});
+
+test('env override bypasses sw; navigation fetch is no-store (dec 13 dev pill)', async () => {
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  for (const u of ['/?env=preview', '/settings/?env=dev', '/?env=prod']) {
+    const { intercepted } = await dispatch('fetch', req(u, { mode: 'navigate' }));
+    assert.ok(!intercepted, 'env passthrough: ' + u);
+  }
+  // navigation online never serves pages-cache copy, even seeded stale
+  state.caches.get('laplaya-pages-v2').set(ORIGIN + '/',
+    { status: 200, body: 'stale-prod-shell' });
+  const r = await dispatch('fetch', req('/', { mode: 'navigate' }));
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/');
+});
+test('activate purges v1 pages cache', async () => {
+  const { state, dispatch } = loadSW();
+  await dispatch('install');
+  state.caches.set('laplaya-pages-v1', new Map());
+  await dispatch('activate');
+  assert.ok(!state.caches.has('laplaya-pages-v1'));
+  assert.ok(state.caches.has('laplaya-pages-v2'));
 });
