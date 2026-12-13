@@ -3682,9 +3682,15 @@
   // called at load and from afterSwap, so it tracks both direct
   // loads and spa navigation.
   function applyHeaderForPage() {
-    var onSettings = (window.location.pathname || '').indexOf('/settings/') === 0;
-    if (filterBtn) filterBtn.hidden = onSettings;
-    if (selToggle) selToggle.hidden = onSettings;
+    // every spa shell page now bakes the full header cluster (a
+    // plain-header entry page used to strand later pages iconless,
+    // dec 13 2026); filter+select hide where there is no track
+    // list to filter or select: settings, recaps, now.
+    var path = window.location.pathname || '';
+    var noList = path.indexOf('/settings/') === 0 ||
+      path.indexOf('/recaps/') === 0 || path.indexOf('/now/') === 0;
+    if (filterBtn) filterBtn.hidden = noList;
+    if (selToggle) selToggle.hidden = noList;
   }
   // artist/album pages get a download-all for the list on the page
   // (group download where the ui already groups; the index groups

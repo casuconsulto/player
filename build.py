@@ -1597,12 +1597,17 @@ print(f"ssr: {TOTAL_N} tracks, {len(artist_names)} artists, "
       f"{len(album_keys)} albums rendered on demand, no page trees")
 
 # ---- settings page -----------------------------------------------------
+# header carries with_more like every spa shell page: the shell (and
+# its header) survives spa navigation, so a page baked without the
+# filter/select/dots cluster strands every later page iconless when
+# entered directly (oz, dec 13 2026). applyHeaderForPage hides
+# filter+select where there is no track list.
 # tap behaviour lives here now, not on the index. same localstorage keys
 # (player:tapAction, player:openPlayer) as the player, wired by
 # assets/settings.js — the page has no track list, so it needs its own
 # small script. the section is NOT hidden: this is the page's content.
 settings_html = head("settings — la.playa", "tap behaviour and full-screen player settings.", SITE + "/settings/", OG) + f"""<body>
-{site_header()}
+{site_header(with_more=True)}
 {filter_input()}
 <div id="spa-content">
 <h1>settings<span class="accent">_</span></h1>
@@ -1619,7 +1624,7 @@ with open(os.path.join(SRC, "settings/index.html"), "w") as f:
 
 # ---- recaps shell ------------------------------------------------------
 recaps_html = head("recaps — la.playa", "year-end recaps: top tracks, top artists, total plays and minutes.", SITE + "/recaps/", OG) + f"""<body>
-{site_header()}
+{site_header(with_more=True)}
 {filter_input()}
 <div id="spa-content">
 <h1>recaps<span class="accent">_</span></h1>
@@ -1657,7 +1662,7 @@ with open(os.path.join(SRC, "recaps/index.html"), "w") as f:
 # no-js fallback is a note + the api link: the state is live data.
 # a section page like recaps/ — never prune-touched.
 now_html = head("now playing — la.playa", "what oz is playing right now.", SITE + "/now/", OG) + f"""<body>
-{site_header()}
+{site_header(with_more=True)}
 {filter_input()}
 <div id="spa-content">
 <h1>now playing<span class="accent">_</span></h1>

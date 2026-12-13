@@ -383,7 +383,7 @@ function renderArtists(lib) {
   ).join('\n');
   return shellPage('artists — la.playa',
     'every artist in the library, one page each.',
-    SITE + '/artists/', OG, TPL.header,
+    SITE + '/artists/', OG, TPL.headerMore,
     `<h1>artists<span class="accent">_</span></h1>\n`
     + `<p class="sub">one page each.</p>\n`
     + `<ul class="artist-list">\n${rows}\n</ul>`);
@@ -397,7 +397,7 @@ function renderAlbums(lib) {
   ).join('\n');
   return shellPage('albums — la.playa',
     'every album in the library, one page each.',
-    SITE + '/albums/', OG, TPL.header,
+    SITE + '/albums/', OG, TPL.headerMore,
     `<h1>albums<span class="accent">_</span></h1>\n`
     + `<p class="sub">tracks with no album tag sit under their artist's Unknown Album.</p>\n`
     + `<ul class="album-list">\n${rows}\n</ul>`);
