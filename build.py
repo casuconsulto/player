@@ -873,25 +873,35 @@ ul.tracks li.pg-hidden{display:none}
    imported from win3). section cards, label-left/control-right
    rows, custom toggles + range sliders in theme vars so every
    theme reskins it. ids/functionality unchanged. */
+/* material roles (themes pilot coordination, dec 13): panels /
+   controls / separators / heading bind to --mat-* vars; playa
+   defaults here, shared material.css overrides per theme when it
+   lands — no component rework needed then. */
 #oz-login,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{
-  margin:20px 0;border:1px solid var(--line-strong);background:var(--pane);
+  --mat-panel-border-width:1px;--mat-panel-border-style:solid;
+  --mat-control-border-width:1px;--mat-control-border-style:solid;
+  --mat-separator-border-width:1px;--mat-separator-border-style:dotted;
+  --mat-surface-texture:none;--mat-heading-letter-spacing:.04em;
+  --mat-density-row-padding:10px;--mat-motion:.15s;
+  margin:20px 0;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);
+  background:var(--pane);background-image:var(--mat-surface-texture);
   padding:18px 20px 14px;box-shadow:4px 4px 0 var(--tint)}
 #oz-login h2,#settings h2,#shortcuts h2,#keybinds h2,#library-tags h2,#storage h2,#audio h2,#appearance h2{
   margin:0 0 14px;border:0;padding:0 0 8px;border-bottom:1px solid var(--line);
-  color:var(--green);text-transform:lowercase;letter-spacing:.04em}
+  color:var(--green);text-transform:lowercase;letter-spacing:var(--mat-heading-letter-spacing)}
 #oz-login h2::before,#settings h2::before,#shortcuts h2::before,#keybinds h2::before,#library-tags h2::before,#storage h2::before,#audio h2::before,#appearance h2::before{content:"▸ ";color:var(--pink)}
-.set-row{margin:0;padding:10px 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap;border-bottom:1px dotted var(--line)}
+.set-row{margin:0;padding:var(--mat-density-row-padding) 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line)}
 .set-row:last-child{border-bottom:0}
 .set-row>label:first-child,.set-row>span:first-child{min-width:150px;color:var(--text)}
 .set-row label{cursor:pointer;display:inline-flex;align-items:center;gap:8px}
 #oz-login button,#settings button,#keybinds button,#library-tags button,#storage button,#audio button,#appearance button{
-  background:transparent;color:var(--cyan);border:1px solid var(--cyan);font:inherit;
+  background:transparent;color:var(--cyan);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;
   cursor:pointer;padding:7px 14px;min-height:38px;text-transform:lowercase}
 #oz-login button:hover,#settings button:hover,#keybinds button:hover,#library-tags button:hover,#storage button:hover,#audio button:hover,#appearance button:hover{
   border-color:var(--green);color:var(--green);background:var(--tint)}
 /* custom toggle switch for checkboxes */
 .set-row input[type=checkbox]{appearance:none;-webkit-appearance:none;width:44px;height:24px;flex:none;
-  border:1px solid var(--cyan);background:var(--bg);cursor:pointer;position:relative;margin:0;transition:background .15s}
+  border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);background:var(--bg);cursor:pointer;position:relative;margin:0;transition:background var(--mat-motion)}
 .set-row input[type=checkbox]::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;
   background:var(--cyan);transition:left .15s,background .15s}
 .set-row input[type=checkbox]:checked{background:var(--tint);border-color:var(--green)}
@@ -912,10 +922,10 @@ ul.tracks li.pg-hidden{display:none}
 .set-row input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--bg);border:2px solid var(--green);border-radius:0}
 .set-row input[type=range]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
 .set-row select,.set-row input[type=number],.set-row input[type=text],.set-row input[type=password]{
-  background:var(--bg);color:var(--text);border:1px solid var(--cyan);font:inherit;padding:8px 10px;min-height:38px}
+  background:var(--bg);color:var(--text);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;padding:8px 10px;min-height:38px}
 .set-row select:focus,.set-row input[type=number]:focus{outline:2px solid var(--pink);outline-offset:1px}
 #audio .sub,#settings .sub{color:var(--muted);line-height:1.5}
-#audio-diagnostics{margin-top:12px;border-top:1px dotted var(--line);padding-top:10px}
+#audio-diagnostics{margin-top:12px;border-top:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);padding-top:10px}
 #audio-diagnostics summary{cursor:pointer;color:var(--cyan);text-transform:lowercase;padding:6px 0}
 @media (max-width:600px){
   #oz-login,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{padding:14px 14px 10px}
