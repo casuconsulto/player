@@ -7,7 +7,9 @@
 // lives in the budget service; this file only asks it the
 // mode. fail-open: any error -> prod pass-through.
 //
-// visitor override: ?env=preview|prod|clear, cookie
+// visitor override: ?env=preview|prod|clear (dev and
+// development alias preview, oz dec 13 2026; cookie always
+// stores canonical preview), cookie
 // casu-env-<slug>, precedence query > cookie > switch
 // (same semantics as service/toggle.py resolve_mode).
 //
@@ -21,7 +23,9 @@ const ROUTER = "https://api.casuconsulto.click/ssr/" + SLUG;
 
 export default async function middleware(request) {
   const url = new URL(request.url);
-  const env = url.searchParams.get("env");
+  const rawEnv = url.searchParams.get("env");
+  const env = rawEnv === "dev" || rawEnv === "development"
+    ? "preview" : rawEnv;
   const cookieName = "casu-env-" + SLUG;
   let mode = null;
   let setCookie = null;
@@ -38,7 +42,9 @@ export default async function middleware(request) {
       .split(";")
       .map((part) => part.trim())
       .find((part) => part.startsWith(cookieName + "="));
-    const value = cookie ? cookie.slice(cookieName.length + 1) : null;
+    const raw = cookie ? cookie.slice(cookieName.length + 1) : null;
+    const value = raw === "dev" || raw === "development"
+      ? "preview" : raw;
     if (value === "preview" || value === "prod") mode = value;
   }
 
