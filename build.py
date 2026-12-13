@@ -1693,6 +1693,7 @@ def player_chrome():
 <button id="sel-cancel" type="button">cancel</button>
 </div>
 <script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
+<script src="/assets/api-base.js"></script>
 <script defer src="/assets/keybinds.js"></script>
 <script defer src="https://themes.casuconsulto.click/selector.js"></script>
 <script defer src="/assets/appearance.js"></script>

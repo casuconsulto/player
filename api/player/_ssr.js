@@ -602,5 +602,6 @@ module.exports = async (req, res) => {
 };
 
 module.exports.renderPage = renderPage;
+module.exports.getLibrary = getLibrary;
 module.exports._internals = { esc, dur, slugify, shortIdFor, uuidAliasFor,
   transformAdded, assemble, buildIndexes, trackLi };

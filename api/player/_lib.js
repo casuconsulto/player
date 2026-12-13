@@ -88,11 +88,15 @@ function kvConfig() {
 }
 
 function kvConfigured() {
+  if (process.env.PLAYER_STORE_FILE) return true;
   const { url, token } = kvConfig();
   return Boolean(url && token);
 }
 
 async function kvPipeline(commands) {
+  // api-box service: local file store instead of upstash rest
+  // (docs/api-box-migration.md). same command surface, same handlers.
+  if (process.env.PLAYER_STORE_FILE) return require('./_store').pipeline(commands);
   const { url, token } = kvConfig();
   if (!url || !token) throw Object.assign(new Error('kv not configured'), { status: 503 });
   const res = await fetch(`${url}/pipeline`, {
