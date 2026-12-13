@@ -26,3 +26,64 @@
   --on-cyan: #050505;
   --on-pink: #050505;
 }
+
+/* playa structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="playa"] {
+  color-scheme: dark;
+  --theme-radius-card: 8px;
+  --theme-radius-control: 8px;
+  --theme-radius-sheet: 14px;
+  --theme-border-width: 1px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 1px;
+  --theme-border-panel-style: dotted;
+  --theme-border-control-style: solid;
+  --theme-border-separator-style: dotted;
+  --theme-shadow-style: soft;
+  --theme-shadow-value: 0 8px 28px rgba(0,0,0,.65);
+  --theme-overlay-kind: none;
+  --theme-overlay-intensity: 0.2;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: none;
+  --theme-typography-heading-letter-spacing: 0;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: none;
+  --theme-typography-line-height: 1.5;
+  --theme-markers-section: "";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: default;
+  --theme-selection-color: default;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: normal;
+  --theme-density-row-padding-y: 12px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: plain;
+  --theme-chrome-card-blur: 0;
+  --theme-texture-kind: none;
+  --theme-texture-intensity: 0.2;
+  --theme-texture-scale: 6px;
+  --theme-motion-kind: none;
+  --theme-motion-duration: 8s;
+  --theme-texture-image: none;
+  --theme-texture-size: auto;
+  --theme-texture-opacity: 0;
+  --theme-motion-animation: none;
+  --theme-heading-text-shadow: none;
+  --theme-card-shadow: 0 8px 28px rgba(0,0,0,.65);
+  --theme-card-backdrop-filter: none;
+  --theme-card-background: #0a0a0a;
+  --theme-card-border-width: 1px;
+  --theme-card-border-color: #222222;
+  --theme-control-border-color: #333333;
+  --theme-separator-color: #111111;
+  --theme-selection-bg: Highlight;
+  --theme-selection-fg: HighlightText;
+  --theme-focus-color: #00e5d0;
+}
+
+:root[data-theme="playa"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
