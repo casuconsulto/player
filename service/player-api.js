@@ -106,14 +106,16 @@ async function route(req, res) {
   const url = new URL(req.url || '/', 'http://localhost');
   req.query = Object.fromEntries(url.searchParams);
   const seg = url.pathname.split('/').filter(Boolean); // ['player', ...]
-  if (seg[0] !== 'player') return lib.sendError(res, 404, 'unknown player route');
+  // preview instance mounts at /player-preview on the api host (no
+  // dedicated dns); same routes underneath.
+  if (seg[0] !== 'player' && seg[0] !== 'player-preview') return lib.sendError(res, 404, 'unknown player route');
   const name = seg[1] || '';
   if (name === 'health') {
     return lib.sendJson(res, 200, { ok: true, service: 'player-api', store: Boolean(process.env.PLAYER_STORE_FILE) });
   }
   if (name === '.deploy-token') {
     try {
-      const tok = fs.readFileSync(path.join(__dirname, '.deploy-token'), 'utf8');
+      const tok = fs.readFileSync(path.join(__dirname, '..', '.deploy-token'), 'utf8');
       res.setHeader('Content-Type', 'text/plain');
       return res.status(200).send(tok);
     } catch (e) { return lib.sendError(res, 404, 'no deploy token'); }
