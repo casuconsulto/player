@@ -1416,8 +1416,16 @@ def track_li(t, search_extra, show_artist=False):
 # entirely, so a real artist who only arrives via a suno download got
 # no page at all. slugs must be unique.
 artist_names = sorted({t["artist"] for t in tracks})
-artist_slug = {a: slugify(a) for a in artist_names}
-assert len(set(artist_slug.values())) == len(artist_slug), "artist slug collision"
+artist_slug = {}
+_taken_slugs = set()
+for _a in artist_names:
+    _s = slugify(_a) or "artist"
+    _base, _n = _s, 2
+    while _s in _taken_slugs:
+        _s = f"{_base}-{_n}"
+        _n += 1
+    _taken_slugs.add(_s)
+    artist_slug[_a] = _s
 
 # every artist's tracks, in data.json order — for ozmos that is the
 # seed groups in order (v45 originals, then published), since the
