@@ -1,0 +1,801 @@
+/* la.playa central themes — vendored from ozmos343/themes (the
+   central definitions), generated through adapters/player.json.
+   colors + canonical structure tokens only: the player's structural
+   language layer stays in assets/themes-language.css (hub/bbs/
+   terminal reskins; these themes ride the base chrome with their
+   own colors, structure tokens, selection + focus rules).
+   regenerate, don't hand-edit:
+     cd ~/workspace/themes
+     for t in phosphor classic gameboy c64 vhs paper midnight \
+              synthwave studio helm; do
+       python3 generate.py themes/$t.json --adapter player
+     done   # concatenate in that order under this header
+   hub/bbs/terminal stay in assets/themes.css (local generator,
+   hand-set hub + bbs phosphors + terminal's 34 schemes) and playa
+   in assets/themes-playa.css; together with this file the player
+   offers the full 14-theme catalogue (dec 13, 2026 parity). a
+   cookie pick outside the catalogue (e.g. a trackist-only theme)
+   falls back to hub here, cookie preserved. */
+
+/* phosphor theme — generated from ozmos343/themes
+   (themes/phosphor.json). regenerate, don't hand-edit:
+   python3 generate.py themes/phosphor.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: gohu). */
+
+/* phosphor: CRT glow in green, amber or white. */
+:root[data-theme="phosphor"] {
+  --bg: #020a04;
+  --pane: #04150a;
+  --pane2: #03130a;
+  --row: #123d20;
+  --line: #123d20;
+  --line-strong: #1d5c33;
+  --dim: #5da873;
+  --text: #b9ffc9;
+  --muted: #5da873;
+  --green: #00ff66;
+  --amber: #ffb000;
+  --pink: #8a6d1b;
+  --cyan: #00e5a0;
+  --red: #ff5d5d;
+  --tint: #062d1a;
+  --tint2: #062d1a;
+  --on-green: #020a04;
+  --on-cyan: #020a04;
+  --on-pink: #b9ffc9;
+}
+
+/* phosphor / Green */
+:root[data-theme="phosphor"][data-palette="green"] {
+  color-scheme: dark;
+  --bg: #020a04;
+  --pane: #04150a;
+  --pane2: #03130a;
+  --row: #123d20;
+  --line: #123d20;
+  --line-strong: #1d5c33;
+  --dim: #5da873;
+  --text: #b9ffc9;
+  --muted: #5da873;
+  --green: #00ff66;
+  --amber: #ffb000;
+  --pink: #8a6d1b;
+  --cyan: #00e5a0;
+  --red: #ff5d5d;
+  --tint: #062d1a;
+  --tint2: #062d1a;
+  --on-green: #020a04;
+  --on-cyan: #020a04;
+  --on-pink: #b9ffc9;
+}
+
+/* phosphor / Amber */
+:root[data-theme="phosphor"][data-palette="amber"] {
+  --bg: #0d0700;
+  --pane: #170d02;
+  --pane2: #140c02;
+  --row: #3d2708;
+  --line: #3d2708;
+  --line-strong: #6b4d16;
+  --dim: #b08d57;
+  --text: #ffd9a3;
+  --muted: #b08d57;
+  --green: #b7ff4d;
+  --amber: #ffb000;
+  --pink: #8a6d1b;
+  --cyan: #ffb000;
+  --red: #ff6b4a;
+  --tint: #2e1f04;
+  --tint2: #241a05;
+  --on-green: #0d0700;
+  --on-cyan: #0d0700;
+  --on-pink: #ffd9a3;
+}
+
+/* phosphor / White */
+:root[data-theme="phosphor"][data-palette="white"] {
+  --bg: #060606;
+  --pane: #101010;
+  --pane2: #0d0d0d;
+  --row: #2a2a28;
+  --line: #2a2a28;
+  --line-strong: #3d3d38;
+  --dim: #9a9a92;
+  --text: #f0f0ea;
+  --muted: #9a9a92;
+  --green: #7dff9a;
+  --amber: #ffd97d;
+  --pink: #6b6b52;
+  --cyan: #ffffff;
+  --red: #ff8f8f;
+  --tint: #1e1e1e;
+  --tint2: #1c1e1a;
+  --on-green: #060606;
+  --on-cyan: #060606;
+  --on-pink: #f0f0ea;
+}
+
+/* phosphor structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="phosphor"] {
+  color-scheme: dark;
+  --theme-radius-card: 8px;
+  --theme-radius-control: 5px;
+  --theme-radius-sheet: 8px;
+  --theme-border-width: 1px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 1px;
+  --theme-shadow-style: glow;
+  --theme-shadow-value: 0 0 18px rgba(0,255,102,.13);
+  --theme-overlay-kind: scanlines;
+  --theme-overlay-intensity: 0.5;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: none;
+  --theme-typography-heading-letter-spacing: 0;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: glow;
+  --theme-typography-line-height: 1.55;
+  --theme-markers-section: "> ";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: positive;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: normal;
+  --theme-density-row-padding-y: 12px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: plain;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="phosphor"] ::selection{background: var(--green);color: var(--bg)}
+:root[data-theme="phosphor"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+
+/* classic theme — generated from ozmos343/themes
+   (themes/classic.json). regenerate, don't hand-edit:
+   python3 generate.py themes/classic.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: system). */
+
+/* classic: The original dashboard look, light and dark. */
+:root[data-theme="classic"] {
+  --bg: #f6f7f3;
+  --pane: #fff;
+  --pane2: #eff1e6;
+  --row: #e8eae2;
+  --line: #e8eae2;
+  --line-strong: #e1e5da;
+  --dim: #5e615b;
+  --text: #242722;
+  --muted: #5e615b;
+  --green: #2e7d32;
+  --amber: #8a6d1b;
+  --pink: #eadf9f;
+  --cyan: #315bea;
+  --red: #c2274b;
+  --tint: #eef2ff;
+  --tint2: #eff3e8;
+  --on-green: #f6f7f3;
+  --on-cyan: #f6f7f3;
+  --on-pink: #242722;
+}
+
+@media (prefers-color-scheme: dark) {
+/* classic dark (scheme auto) */
+:root[data-theme="classic"] {
+  --bg: #1c1e1a;
+  --pane: #262824;
+  --pane2: #2c3325;
+  --row: #3a3d36;
+  --line: #3a3d36;
+  --line-strong: #3a3d36;
+  --dim: #a9afa6;
+  --text: #eceee8;
+  --muted: #a9afa6;
+  --green: #41ff70;
+  --amber: #e8d488;
+  --pink: #6b622f;
+  --cyan: #859ef3;
+  --red: #ff2e88;
+  --tint: #26315e;
+  --tint2: #2c3325;
+  --on-green: #1c1e1a;
+  --on-cyan: #1c1e1a;
+  --on-pink: #eceee8;
+}
+
+}
+
+/* classic structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="classic"] {
+  --theme-radius-card: 16px;
+  --theme-radius-control: 10px;
+  --theme-radius-sheet: 16px;
+  --theme-border-width: 1px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 1px;
+  --theme-shadow-style: soft;
+  --theme-shadow-value: 0 6px 24px #28302104;
+  --theme-overlay-kind: none;
+  --theme-overlay-intensity: 0.2;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: none;
+  --theme-typography-heading-letter-spacing: 0;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: none;
+  --theme-typography-line-height: 1.5;
+  --theme-markers-section: "";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: default;
+  --theme-selection-color: default;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: roomy;
+  --theme-density-row-padding-y: 11px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: plain;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="classic"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+
+/* gameboy theme — generated from ozmos343/themes
+   (themes/gameboy.json). regenerate, don't hand-edit:
+   python3 generate.py themes/gameboy.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: proggyclean). */
+
+/* gameboy: DMG greens, chunky pixels. */
+:root[data-theme="gameboy"] {
+  --bg: #9bbc0f;
+  --pane: #8bac0f;
+  --pane2: #8bac0f;
+  --row: #306230;
+  --line: #306230;
+  --line-strong: #0f380f;
+  --dim: #122412;
+  --text: #0f380f;
+  --muted: #122412;
+  --green: #0b280b;
+  --amber: #122412;
+  --pink: #0f380f;
+  --cyan: #0f380f;
+  --red: #0b280b;
+  --tint: #9bbc0f;
+  --tint2: #8bac0f;
+  --on-green: #9bbc0f;
+  --on-cyan: #9bbc0f;
+  --on-pink: #bae212;
+}
+
+/* gameboy structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="gameboy"] {
+  color-scheme: light;
+  --theme-radius-card: 0px;
+  --theme-radius-control: 0px;
+  --theme-radius-sheet: 0px;
+  --theme-border-width: 3px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 3px;
+  --theme-shadow-style: hard;
+  --theme-shadow-value: 4px 4px 0 #0f380f;
+  --theme-overlay-kind: halftone;
+  --theme-overlay-intensity: 0.25;
+  --theme-background-kind: halftone;
+  --theme-typography-heading-case: uppercase;
+  --theme-typography-heading-letter-spacing: .05em;
+  --theme-typography-button-case: uppercase;
+  --theme-typography-button-letter-spacing: .04em;
+  --theme-typography-heading-shadow: none;
+  --theme-typography-line-height: 1.45;
+  --theme-markers-section: "▶ ";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: text;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: compact;
+  --theme-density-row-padding-y: 9px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: plain;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="gameboy"] ::selection{background: var(--text);color: var(--bg)}
+:root[data-theme="gameboy"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+:root[data-theme="gameboy"] h1,:root[data-theme="gameboy"] h2{text-transform:uppercase;letter-spacing:.05em}
+:root[data-theme="gameboy"] button{text-transform:uppercase;letter-spacing:.04em}
+
+/* c64 theme — generated from ozmos343/themes
+   (themes/c64.json). regenerate, don't hand-edit:
+   python3 generate.py themes/c64.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: shuretechmono). */
+
+/* c64: Commodore blue, screen frame and all. */
+:root[data-theme="c64"] {
+  --bg: #352879;
+  --pane: #3a2f8f;
+  --pane2: #2a2070;
+  --row: #7c70da;
+  --line: #7c70da;
+  --line-strong: #7c70da;
+  --dim: #c9c5e7;
+  --text: #b8b0e8;
+  --muted: #c9c5e7;
+  --green: #6ee86e;
+  --amber: #e8e06e;
+  --pink: #b8b0e8;
+  --cyan: #b2aae5;
+  --red: #ffb8b8;
+  --tint: #2a2070;
+  --tint2: #2a2070;
+  --on-green: #352879;
+  --on-cyan: #352879;
+  --on-pink: #100c25;
+}
+
+/* c64 structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="c64"] {
+  color-scheme: dark;
+  --theme-radius-card: 0px;
+  --theme-radius-control: 0px;
+  --theme-radius-sheet: 0px;
+  --theme-border-width: 2px;
+  --theme-border-style: double;
+  --theme-border-emphasis-width: 2px;
+  --theme-shadow-style: hard;
+  --theme-shadow-value: 4px 4px 0 rgba(0,0,0,.35);
+  --theme-overlay-kind: frame;
+  --theme-overlay-intensity: 1;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: uppercase;
+  --theme-typography-heading-letter-spacing: .06em;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: none;
+  --theme-typography-line-height: 1.5;
+  --theme-markers-section: "█ ";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: highlight;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: normal;
+  --theme-density-row-padding-y: 12px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: boxed-sections;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="c64"] ::selection{background: var(--pink);color: var(--bg)}
+:root[data-theme="c64"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+:root[data-theme="c64"] h1,:root[data-theme="c64"] h2{text-transform:uppercase;letter-spacing:.06em}
+
+/* vhs theme — generated from ozmos343/themes
+   (themes/vhs.json). regenerate, don't hand-edit:
+   python3 generate.py themes/vhs.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: hack). */
+
+/* vhs: Tracking lines, neon pink and cyan. */
+:root[data-theme="vhs"] {
+  --bg: #0d0d12;
+  --pane: #14141d;
+  --pane2: #10101a;
+  --row: #2c2c3d;
+  --line: #2c2c3d;
+  --line-strong: #3d3d55;
+  --dim: #9a97ad;
+  --text: #f2f0fa;
+  --muted: #9a97ad;
+  --green: #00ff9d;
+  --amber: #ffe14d;
+  --pink: #ff2fb3;
+  --cyan: #00e5ff;
+  --red: #ff2fb3;
+  --tint: #122b36;
+  --tint2: #0f2b26;
+  --on-green: #0d0d12;
+  --on-cyan: #0d0d12;
+  --on-pink: #f2f0fa;
+}
+
+/* vhs structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="vhs"] {
+  color-scheme: dark;
+  --theme-radius-card: 6px;
+  --theme-radius-control: 4px;
+  --theme-radius-sheet: 6px;
+  --theme-border-width: 1px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 1px;
+  --theme-shadow-style: glow;
+  --theme-shadow-value: 0 0 16px rgba(255,47,179,.15);
+  --theme-overlay-kind: scanlines;
+  --theme-overlay-intensity: 0.35;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: none;
+  --theme-typography-heading-letter-spacing: 0;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: chroma;
+  --theme-typography-line-height: 1.5;
+  --theme-markers-section: "▶ ";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: highlight;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: normal;
+  --theme-density-row-padding-y: 12px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: boxed-sections;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="vhs"] ::selection{background: var(--pink);color: var(--bg)}
+:root[data-theme="vhs"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+
+/* paper theme — generated from ozmos343/themes
+   (themes/paper.json). regenerate, don't hand-edit:
+   python3 generate.py themes/paper.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: daddytimemono). */
+
+/* paper: Typewriter ink on a ruled sheet. */
+:root[data-theme="paper"] {
+  --bg: #f7f2e7;
+  --pane: #fffdf4;
+  --pane2: #f1ead8;
+  --row: #ddd3bd;
+  --line: #ddd3bd;
+  --line-strong: #cfc4a6;
+  --dim: #625e4e;
+  --text: #26221a;
+  --muted: #625e4e;
+  --green: #366c2d;
+  --amber: #705916;
+  --pink: #d9c586;
+  --cyan: #2f4d8a;
+  --red: #b03a2e;
+  --tint: #ece5d3;
+  --tint2: #e9ecd9;
+  --on-green: #f7f2e7;
+  --on-cyan: #f7f2e7;
+  --on-pink: #26221a;
+}
+
+/* paper structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="paper"] {
+  color-scheme: light;
+  --theme-radius-card: 2px;
+  --theme-radius-control: 1px;
+  --theme-radius-sheet: 2px;
+  --theme-border-width: 1px;
+  --theme-border-style: dashed;
+  --theme-border-emphasis-width: 1px;
+  --theme-shadow-style: hard;
+  --theme-shadow-value: 0 2px 0 rgba(38,34,26,.1);
+  --theme-overlay-kind: none;
+  --theme-overlay-intensity: 0.2;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: none;
+  --theme-typography-heading-letter-spacing: .01em;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: none;
+  --theme-typography-line-height: 1.65;
+  --theme-markers-section: "§ ";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: warning;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: roomy;
+  --theme-density-row-padding-y: 14px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: plain;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="paper"] ::selection{background: var(--amber);color: var(--bg)}
+:root[data-theme="paper"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+:root[data-theme="paper"] h1,:root[data-theme="paper"] h2{letter-spacing:.01em}
+
+/* midnight theme — generated from ozmos343/themes
+   (themes/midnight.json). regenerate, don't hand-edit:
+   python3 generate.py themes/midnight.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: lekton). */
+
+/* midnight: Dark and minimal, almost no chrome. */
+:root[data-theme="midnight"] {
+  --bg: #0b0e13;
+  --pane: #10141b;
+  --pane2: #0e1219;
+  --row: #1e242e;
+  --line: #1e242e;
+  --line-strong: #232a36;
+  --dim: #8e96a2;
+  --text: #d7dde6;
+  --muted: #8e96a2;
+  --green: #4caf7d;
+  --amber: #c9a227;
+  --pink: #4a4020;
+  --cyan: #7aa2f7;
+  --red: #dd6f7d;
+  --tint: #16203a;
+  --tint2: #121c16;
+  --on-green: #0b0e13;
+  --on-cyan: #0b0e13;
+  --on-pink: #d7dde6;
+}
+
+/* midnight structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="midnight"] {
+  color-scheme: dark;
+  --theme-radius-card: 14px;
+  --theme-radius-control: 8px;
+  --theme-radius-sheet: 14px;
+  --theme-border-width: 1px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 1px;
+  --theme-shadow-style: none;
+  --theme-shadow-value: none;
+  --theme-overlay-kind: none;
+  --theme-overlay-intensity: 0.2;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: lowercase;
+  --theme-typography-heading-letter-spacing: .02em;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: none;
+  --theme-typography-line-height: 1.6;
+  --theme-markers-section: "";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: info;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: roomy;
+  --theme-density-row-padding-y: 14px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: plain;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="midnight"] ::selection{background: var(--cyan);color: var(--bg)}
+:root[data-theme="midnight"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+:root[data-theme="midnight"] h1,:root[data-theme="midnight"] h2{text-transform:lowercase;letter-spacing:.02em}
+
+/* synthwave theme — generated from ozmos343/themes
+   (themes/synthwave.json). regenerate, don't hand-edit:
+   python3 generate.py themes/synthwave.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: fantasquesansm). */
+
+/* synthwave: Pink and cyan over a grid sunset. */
+:root[data-theme="synthwave"] {
+  --bg: #160a2e;
+  --pane: #1f1140;
+  --pane2: #1a0d33;
+  --row: #3a2166;
+  --line: #3a2166;
+  --line-strong: #4a2a7a;
+  --dim: #a58fd0;
+  --text: #f5e9ff;
+  --muted: #a58fd0;
+  --green: #00ffa3;
+  --amber: #ffd319;
+  --pink: #ff2fb3;
+  --cyan: #00e5ff;
+  --red: #ff5c96;
+  --tint: #122a4a;
+  --tint2: #0f2b3a;
+  --on-green: #160a2e;
+  --on-cyan: #160a2e;
+  --on-pink: #f5e9ff;
+}
+
+/* synthwave structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="synthwave"] {
+  color-scheme: dark;
+  --theme-radius-card: 10px;
+  --theme-radius-control: 6px;
+  --theme-radius-sheet: 10px;
+  --theme-border-width: 1px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 1px;
+  --theme-shadow-style: glow;
+  --theme-shadow-value: 0 0 18px rgba(0,229,255,.13);
+  --theme-overlay-kind: grid-floor;
+  --theme-overlay-intensity: 0.5;
+  --theme-background-kind: gradient;
+  --theme-typography-heading-case: none;
+  --theme-typography-heading-letter-spacing: 0;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: glow;
+  --theme-typography-line-height: 1.5;
+  --theme-markers-section: "◆ ";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: highlight;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: normal;
+  --theme-density-row-padding-y: 12px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: plain;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="synthwave"] ::selection{background: var(--pink);color: var(--bg)}
+:root[data-theme="synthwave"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+
+/* studio theme — generated from ozmos343/themes
+   (themes/studio.json). regenerate, don't hand-edit:
+   python3 generate.py themes/studio.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: hack). */
+
+/* studio: DAW / mixing console — channel strips, faders, VU meters. */
+:root[data-theme="studio"] {
+  --bg: #17181a;
+  --pane: #1f2023;
+  --pane2: #1a1b1e;
+  --row: #2e2f33;
+  --line: #2e2f33;
+  --line-strong: #3a3b40;
+  --dim: #a9a69f;
+  --text: #e8e6e1;
+  --muted: #a9a69f;
+  --green: #7ac74f;
+  --amber: #ffb000;
+  --pink: #8a6d1b;
+  --cyan: #ffb000;
+  --red: #ec7578;
+  --tint: #33270a;
+  --tint2: #14260f;
+  --on-green: #17181a;
+  --on-cyan: #17181a;
+  --on-pink: #e8e6e1;
+}
+
+/* studio structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="studio"] {
+  color-scheme: dark;
+  --theme-radius-card: 6px;
+  --theme-radius-control: 4px;
+  --theme-radius-sheet: 6px;
+  --theme-border-width: 1px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 6px;
+  --theme-shadow-style: inset;
+  --theme-shadow-value: 0 4px 0 rgba(0,0,0,.45);
+  --theme-overlay-kind: none;
+  --theme-overlay-intensity: 0.2;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: uppercase;
+  --theme-typography-heading-letter-spacing: .09em;
+  --theme-typography-button-case: none;
+  --theme-typography-button-letter-spacing: 0;
+  --theme-typography-heading-shadow: none;
+  --theme-typography-line-height: 1.5;
+  --theme-markers-section: "● ";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: warning;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: compact;
+  --theme-density-row-padding-y: 10px;
+  --theme-chrome-topbar: boxed;
+  --theme-chrome-card: accent-edge;
+  --theme-chrome-card-blur: 0;
+}
+
+:root[data-theme="studio"] ::selection{background: var(--amber);color: var(--bg)}
+:root[data-theme="studio"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+:root[data-theme="studio"] h1,:root[data-theme="studio"] h2{text-transform:uppercase;letter-spacing:.09em}
+
+/* helm theme — generated from ozmos343/themes
+   (themes/helm.json). regenerate, don't hand-edit:
+   python3 generate.py themes/helm.json --adapter player --out <this file>
+   model: theme = reskin, palette = color scheme inside a
+   theme, font follows theme (preferred: 3270). */
+
+/* helm: Futuristic control surface — HUD glass and glowing readouts. */
+:root[data-theme="helm"] {
+  --bg: #04090f;
+  --pane: #0a1926;
+  --pane2: #071522;
+  --row: #14405c;
+  --line: #14405c;
+  --line-strong: #1a5a7a;
+  --dim: #7ca0b5;
+  --text: #d6f4ff;
+  --muted: #7ca0b5;
+  --green: #00ff9d;
+  --amber: #ffc400;
+  --pink: #00b3cc;
+  --cyan: #00e5ff;
+  --red: #ff4778;
+  --tint: #082a3d;
+  --tint2: #07271f;
+  --on-green: #04090f;
+  --on-cyan: #04090f;
+  --on-pink: #d6f4ff;
+}
+
+/* helm structure tokens (the reskin layer; projects map these onto their components) */
+:root[data-theme="helm"] {
+  color-scheme: dark;
+  --theme-radius-card: 4px;
+  --theme-radius-control: 2px;
+  --theme-radius-sheet: 4px;
+  --theme-border-width: 1px;
+  --theme-border-style: solid;
+  --theme-border-emphasis-width: 1px;
+  --theme-shadow-style: glow;
+  --theme-shadow-value: 0 0 14px rgba(0,229,255,.14);
+  --theme-overlay-kind: none;
+  --theme-overlay-intensity: 0.2;
+  --theme-background-kind: flat;
+  --theme-typography-heading-case: uppercase;
+  --theme-typography-heading-letter-spacing: .11em;
+  --theme-typography-button-case: uppercase;
+  --theme-typography-button-letter-spacing: .06em;
+  --theme-typography-heading-shadow: glow;
+  --theme-typography-line-height: 1.5;
+  --theme-markers-section: "◈ ";
+  --theme-markers-group-closed: "";
+  --theme-markers-group-open: "";
+  --theme-markers-cursor: none;
+  --theme-selection-background: info;
+  --theme-selection-color: background;
+  --theme-focus-outline-width: 2px;
+  --theme-focus-outline-color: info;
+  --theme-focus-outline-offset: 2px;
+  --theme-density-scale: normal;
+  --theme-density-row-padding-y: 12px;
+  --theme-chrome-topbar: plain;
+  --theme-chrome-card: glass;
+  --theme-chrome-card-blur: 5px;
+}
+
+:root[data-theme="helm"] ::selection{background: var(--cyan);color: var(--bg)}
+:root[data-theme="helm"] :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+:root[data-theme="helm"] h1,:root[data-theme="helm"] h2{text-transform:uppercase;letter-spacing:.11em}
+:root[data-theme="helm"] button{text-transform:uppercase;letter-spacing:.06em}
+

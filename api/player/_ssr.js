@@ -263,6 +263,7 @@ ${TPL.legacyScript}
 <link rel="stylesheet" href="/assets/fonts.css" />
 <link rel="stylesheet" href="/assets/themes.css" />
 <link rel="stylesheet" href="/assets/themes-playa.css" />
+<link rel="stylesheet" href="/assets/themes-central.css" />
 <link rel="stylesheet" href="/assets/themes-language.css" />
 <link rel="stylesheet" href="/assets/living-background.css" />
 <link rel="stylesheet" href="https://themes.casuconsulto.click/selector.css" />

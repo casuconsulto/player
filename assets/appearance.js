@@ -13,9 +13,12 @@
 //
 // model (oz, Dec 10-11, 2026): a theme is a reskin, a palette is a
 // color scheme inside a theme, font follows theme unless locked.
-// the player offers hub/playa/bbs/terminal only — the four themes
-// it has structural css for; a cookie pick from another project
-// falls back to hub here, cookie preserved. defaults: hub + gohu.
+// the player offers the full 14-theme catalogue (dec 13, 2026
+// parity): hub/bbs/terminal from assets/themes.css, playa from
+// assets/themes-playa.css, the other ten vendored central in
+// assets/themes-central.css. a cookie pick outside the catalogue
+// (e.g. a trackist-only theme) falls back to hub here, cookie
+// preserved. defaults: hub + gohu.
 // symbols is fallback-only, never selectable, not in FONTS.
 (function () {
   var FONT_KEY = 'player:font';       // legacy, read once by the shim
@@ -27,10 +30,17 @@
   var FONT_DEFAULT = 'gohu';
   var THEME_DEFAULT = 'hub';
   var FONTS = ['gohu', 'hack', '3270', 'bigblueterm', 'daddytimemono', 'departuremono', 'fantasquesansm', 'heavydata', 'hurmit', 'iosevkatermslab', 'lekton', 'monofur', 'monoid', 'mononoki', 'mplus', 'opendyslexic', 'profont', 'proggyclean', 'shuretechmono', 'terminess', 'system'];
-  var THEMES = ['hub', 'playa', 'bbs', 'terminal'];
+  var THEMES = ['hub', 'phosphor', 'terminal', 'bbs', 'classic',
+    'gameboy', 'c64', 'vhs', 'paper', 'midnight', 'synthwave',
+    'studio', 'helm', 'playa'];
   // preferred font per theme (oz, Dec 10) — the shim compares the
   // legacy font against this to decide whether it was a manual pick.
-  var THEME_FONTS = { hub: 'gohu', playa: 'gohu', bbs: 'bigblueterm', terminal: 'mononoki' };
+  var THEME_FONTS = { hub: 'gohu', phosphor: 'gohu',
+    terminal: 'mononoki', bbs: 'bigblueterm', classic: 'system',
+    gameboy: 'proggyclean', c64: 'shuretechmono', vhs: 'hack',
+    paper: 'daddytimemono', midnight: 'lekton',
+    synthwave: 'fantasquesansm', studio: 'hack', helm: '3270',
+    playa: 'gohu' };
 
   function lsGet(key) {
     try { return localStorage.getItem(key); } catch (e) { return null; }

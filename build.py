@@ -629,10 +629,12 @@ CSS = """:root{--bg:#050505;--pane:#0b0b0a;--pane2:#0e0e0c;--row:#111010;--line:
    rules in assets/themes.css override the colors per theme and per
    palette; :root[data-font] rules in assets/fonts.css swap --mono.
    playa's rule is vendored from the central themes repo
-   (ozmos343/themes) as assets/themes-playa.css, linked after
-   themes.css. the reskin layer lives in assets/themes-language.css
-   (linked after both): hub/bbs/terminal restate the chrome there,
-   playa is this base. (the old .fs-art border line this comment used to
+   (ozmos343/themes) as assets/themes-playa.css, and the other ten
+   catalogue themes as assets/themes-central.css, both linked after
+   themes.css (full 14-theme parity, dec 13, 2026). the reskin
+   layer lives in assets/themes-language.css (linked after all):
+   hub/bbs/terminal restate the chrome there, the rest ride this
+   base with their vendored colors + structure tokens. (the old .fs-art border line this comment used to
    protect is gone — the art-border branch removed it.) */
 *{box-sizing:border-box}
 /* bottom padding must clear the fixed now-playing bar, which runs to
@@ -1194,10 +1196,10 @@ with open(os.path.join(SRC, "assets/style.css"), "w") as f:
 #    from themes.casuconsulto.click/boot-snippet.txt — regenerate by
 #    re-fetching that url when definitions change) reads the
 #    casu-theme cookie and sets data-theme/data-palette/data-font on
-#    <html>. config rides on the script tag: host la.playa, only the
-#    four themes the player has structural css for, all 21 vendored
-#    font slugs, hub default. a cookie pick outside the four (e.g.
-#    paper from the dashboard) falls back to hub, cookie preserved.
+#    <html>. config rides on the script tag: host la.playa, the full
+#    14-theme catalogue (dec 13, 2026 parity), all 21 vendored font
+#    slugs, hub default. a cookie pick outside the catalogue (e.g. a
+#    trackist-only theme) falls back to hub, cookie preserved.
 # 2. the legacy/columns script: with no casu-theme cookie yet, the
 #    pre-adoption player:* keys paint the stored pick (the adoption
 #    shim in assets/appearance.js transcribes them into the cookie
@@ -1208,7 +1210,7 @@ with open(os.path.join(SRC, "assets/style.css"), "w") as f:
 with open(os.path.join(SRC, "assets/theme-boot.js")) as _f:
     _BOOT_BODY = _f.read().strip()
 BOOT_SCRIPT = ('<script data-host="la.playa" data-default-theme="hub" '
-               'data-themes="hub,playa,bbs,terminal" '
+               'data-themes="hub,phosphor,terminal,bbs,classic,gameboy,c64,vhs,paper,midnight,synthwave,studio,helm,playa" '
                'data-fonts="gohu,hack,3270,bigblueterm,daddytimemono,'
                'departuremono,fantasquesansm,heavydata,hurmit,'
                'iosevkatermslab,lekton,monofur,monoid,mononoki,mplus,'
@@ -1249,6 +1251,7 @@ def head(title, desc, url, og_img):
 <link rel="stylesheet" href="/assets/fonts.css" />
 <link rel="stylesheet" href="/assets/themes.css" />
 <link rel="stylesheet" href="/assets/themes-playa.css" />
+<link rel="stylesheet" href="/assets/themes-central.css" />
 <link rel="stylesheet" href="/assets/themes-language.css" />
 <link rel="stylesheet" href="/assets/living-background.css" />
 <link rel="stylesheet" href="https://themes.casuconsulto.click/selector.css" />
@@ -1987,6 +1990,7 @@ SW_PRECACHE = [
     "/assets/fonts.css",
     "/assets/themes.css",
     "/assets/themes-playa.css",
+    "/assets/themes-central.css",
     "/assets/themes-language.css",
     "/assets/living-background.css",
     "/assets/index-player.js",
