@@ -9,6 +9,7 @@
 
 const crypto = require('crypto');
 const lib = require('./_lib');
+const { systemPlaylists } = require('./_system-playlists');
 
 const PLAYLIST_IDS_KEY = 'player:playlist_ids';
 const playlistKey = (id) => `player:playlist:${id}`;
@@ -38,7 +39,11 @@ module.exports = async (req, res) => {
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   if (req.method === 'GET') {
     try {
-      return lib.sendJson(res, 200, { ok: true, playlists: await loadAll() });
+      const system = systemPlaylists().map((p) => ({
+        id: p.id, name: p.name, track_count: p.tracks.length, system: true,
+      }));
+      return lib.sendJson(res, 200,
+        { ok: true, playlists: [...system, ...(await loadAll())] });
     } catch (e) {
       return lib.sendError(res, e.status || 502, 'kv unavailable');
     }

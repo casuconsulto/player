@@ -8,6 +8,7 @@
 
 const lib = require('./_lib');
 const META = require('./_meta');
+const { findSystemPlaylist } = require('./_system-playlists');
 
 const PLAYLIST_IDS_KEY = 'player:playlist_ids';
 const playlistKey = (id) => `player:playlist:${id}`;
@@ -27,6 +28,14 @@ module.exports = async (req, res) => {
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   if (req.method === 'GET') {
     const id = String((req.query && req.query.id) || '');
+    if (id.startsWith('sys:')) {
+      const sys = findSystemPlaylist(id);
+      if (!sys) return lib.sendError(res, 404, 'playlist not found');
+      return lib.sendJson(res, 200, { ok: true, playlist: {
+        id: sys.id, name: sys.name, system: true,
+        track_count: sys.tracks.length, tracks: sys.tracks,
+      } });
+    }
     if (!ID_RE.test(id)) return lib.sendError(res, 400, 'bad playlist id');
     try {
       const playlist = await load(id);
@@ -38,6 +47,14 @@ module.exports = async (req, res) => {
   }
   if (req.method === 'DELETE') {
     const id = String((req.query && req.query.id) || '');
+    if (id.startsWith('sys:')) {
+      const sys = findSystemPlaylist(id);
+      if (!sys) return lib.sendError(res, 404, 'playlist not found');
+      return lib.sendJson(res, 200, { ok: true, playlist: {
+        id: sys.id, name: sys.name, system: true,
+        track_count: sys.tracks.length, tracks: sys.tracks,
+      } });
+    }
     if (!ID_RE.test(id)) return lib.sendError(res, 400, 'bad playlist id');
     try {
       const playlist = await load(id);

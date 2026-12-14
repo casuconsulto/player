@@ -86,8 +86,17 @@ async function addProxy(req, res, url) {
   if (!pond) return lib.sendError(res, 503, 'add service not configured');
   const rest = url.pathname.replace(/^\/player\/add/, '') || '/';
   const target = pond + rest + (url.search ? url.search.replace(/([?&])oztoken=[^&]*/g, '$1').replace(/[?&]$/, '') : '');
-  const init = { method: req.method, headers: { 'Content-Type': 'application/json' } };
-  if (req.method !== 'GET' && req.method !== 'HEAD') init.body = JSON.stringify(body);
+  const headers = { 'Content-Type': 'application/json' };
+  // pond machine credential stays on the box: oz token checked
+  // above, pond bearer injected here (queue/enqueue need it).
+  if (process.env.POND_MACHINE_TOKEN) {
+    headers.Authorization = 'Bearer ' + process.env.POND_MACHINE_TOKEN;
+  }
+  const init = { method: req.method, headers };
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const { oztoken, ...restBody } = body || {};
+    init.body = JSON.stringify(restBody);
+  }
   try {
     const r = await fetch(target, init);
     const text = await r.text();
