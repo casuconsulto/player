@@ -89,5 +89,10 @@ export const config = {
     "/listen/:slug/",
     "/settings",
     "/settings/",
+    // dec 13 2026: sw.js must detour with the pages in preview
+    // mode — otherwise canonical registers the prod deployment's
+    // worker while serving dev shells, and sw fixes shipped to
+    // dev never reach phones (redirected-navigation safari bug).
+    "/sw.js",
   ],
 };
