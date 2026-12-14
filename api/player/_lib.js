@@ -53,6 +53,7 @@ const HANDOFF_PREFIX = 'player:handoff:'; // one-time auto-login codes, sha256-k
 const NOW_OZ_KEY = 'player:now:oz';
 const NOW_PREFIX = 'player:now:';
 const CMD_OZ_KEY = 'player:cmd:oz';
+const CMD_RESULT_PREFIX = 'player:cmd-result:'; // approval/dialogue answers, SET EX 600 (see _command.js)
 const EVENT_ID_PREFIX = 'player:event-id:'; // dedupe marks, SET NX EX 90d (see _events.js)
 const CMD_MAX_AGE_MS = 60 * 1000; // a pending command older than ~60s is stale, never delivered
 const OZ_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
@@ -145,7 +146,7 @@ async function readJson(req, maxBytes = MAX_BODY_BYTES) {
 module.exports = {
   MAX_BODY_BYTES, PLAYS_KEY, PLAYS_READ_CAP,
   SESSIONS_PREFIX, HANDOFF_PREFIX, NOW_OZ_KEY, NOW_PREFIX,
-  CMD_OZ_KEY, CMD_MAX_AGE_MS, EVENT_ID_PREFIX,
+  CMD_OZ_KEY, CMD_RESULT_PREFIX, CMD_MAX_AGE_MS, EVENT_ID_PREFIX,
   OZ_TOKEN_TTL_SECONDS, NOW_STALE_MS,
   isSid, validateOzToken,
   kv, kvPipeline, kvConfigured,

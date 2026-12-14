@@ -73,6 +73,10 @@
       "destination": "/api/player/router?route=command"
     },
     {
+      "source": "/api/player/command/result",
+      "destination": "/api/player/router?route=command&sub=result"
+    },
+    {
       "source": "/api/player/events",
       "destination": "/api/player/router?route=events"
     },

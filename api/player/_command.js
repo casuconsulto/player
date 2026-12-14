@@ -45,6 +45,24 @@
 //   round trip, so two polls can't both deliver the same command.
 //   the playing session polls every ~5s, so delivery latency is
 //   up to ~5s (longer if the tab is backgrounded/throttled).
+//
+// mcp dialogues + approval cards (dec 14, 2026; contract:
+// laplaya-remote/docs/mcp-dialogues.md): every entry is tagged
+// origin by credential — command key = 'mcp', oz token = 'remote'
+// — and GET returns the tag, so the desktop daemon can gate
+// mcp-origin commands behind an approval card (yes/no/other)
+// while oz's own /remote/ commands never gate. cmd '__dialogue'
+// (command key only) carries an arbitrary dialogue schema
+// { title, body, fields, timeout_secs } validated here against
+// the contract caps; its queue entry lives clamp(timeout,30,900)s
+// instead of 60s so a card oz answers slowly still delivers.
+// answers come back on the result channel:
+//   POST /command/result { token, id, result } — oz token only
+//     (the daemon holds it); kv player:cmd-result:<id> EX 600.
+//   GET /command/result?id= — command key or oz token;
+//     { ok, result|null } (null = not answered yet).
+// dispatch: vercel rewrite adds ?sub=result; the api-box node
+// service passes the raw path, so the handler sniffs both.
 
 const crypto = require('crypto');
 const lib = require('./_lib');
@@ -69,6 +87,96 @@ const COMMANDS = {
 const QUEUE_CAP = 20;
 const TRACK_ID_MAX = 128;
 const TITLE_MAX = 200;
+
+// dialogue schema caps (mcp-dialogues.md). validation here is the
+// first of three (daemon, wpf core repeat it) — a malformed
+// dialogue is refused, never rendered half-broken.
+const DIALOGUE_CMD = '__dialogue';
+const DIALOGUE_TITLE_MAX = 200;
+const DIALOGUE_BODY_MAX = 4000;
+const DIALOGUE_FIELDS_MAX = 12;
+const DIALOGUE_OPTIONS_MAX = 24;
+const DIALOGUE_LABEL_MAX = 200;
+const DIALOGUE_OPTION_MAX = 200;
+const DIALOGUE_FIELD_ID_RE = /^[a-z0-9_-]{1,64}$/;
+const DIALOGUE_FIELD_TYPES = ['text', 'choice', 'yes-no-other'];
+const DIALOGUE_TIMEOUT_MIN = 30;
+const DIALOGUE_TIMEOUT_MAX = 900;
+const DIALOGUE_TIMEOUT_DEFAULT = 300;
+const RESULT_TTL_SECONDS = 600;
+const RESULT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const RESULT_MAX_BYTES = 16 * 1024;
+
+function clampDialogueTimeout(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DIALOGUE_TIMEOUT_DEFAULT;
+  }
+  return Math.min(DIALOGUE_TIMEOUT_MAX,
+    Math.max(DIALOGUE_TIMEOUT_MIN, Math.round(value)));
+}
+
+// validate + normalize a __dialogue body into args, or null.
+// only contract keys survive; anything else is dropped, not stored.
+function validDialogue(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  if (typeof body.title !== 'string'
+      || body.title.length < 1
+      || body.title.length > DIALOGUE_TITLE_MAX) return null;
+  const out = { title: body.title, body: '', fields: [] };
+  if (body.body !== undefined) {
+    if (typeof body.body !== 'string'
+        || body.body.length > DIALOGUE_BODY_MAX) return null;
+    out.body = body.body;
+  }
+  if (body.fields !== undefined) {
+    if (!Array.isArray(body.fields)
+        || body.fields.length > DIALOGUE_FIELDS_MAX) return null;
+    const seen = new Set();
+    for (const field of body.fields) {
+      if (!field || typeof field !== 'object' || Array.isArray(field)) return null;
+      if (typeof field.id !== 'string'
+          || !DIALOGUE_FIELD_ID_RE.test(field.id)
+          || seen.has(field.id)) return null;
+      seen.add(field.id);
+      if (typeof field.label !== 'string'
+          || field.label.length < 1
+          || field.label.length > DIALOGUE_LABEL_MAX) return null;
+      if (!DIALOGUE_FIELD_TYPES.includes(field.type)) return null;
+      const clean = { id: field.id, label: field.label, type: field.type };
+      if (field.required !== undefined) {
+        if (typeof field.required !== 'boolean') return null;
+        clean.required = field.required;
+      }
+      if (field.type === 'text') {
+        if (field.placeholder !== undefined) {
+          if (typeof field.placeholder !== 'string'
+              || field.placeholder.length > DIALOGUE_LABEL_MAX) return null;
+          clean.placeholder = field.placeholder;
+        }
+        if (field.multiline !== undefined) {
+          if (typeof field.multiline !== 'boolean') return null;
+          clean.multiline = field.multiline;
+        }
+      } else if (field.type === 'choice') {
+        if (!Array.isArray(field.options)
+            || field.options.length < 1
+            || field.options.length > DIALOGUE_OPTIONS_MAX) return null;
+        for (const option of field.options) {
+          if (typeof option !== 'string'
+              || option.length < 1
+              || option.length > DIALOGUE_OPTION_MAX) return null;
+        }
+        clean.options = field.options.slice();
+      }
+      out.fields.push(clean);
+    }
+  }
+  if (body.timeout_secs !== undefined
+      && (typeof body.timeout_secs !== 'number'
+        || !Number.isFinite(body.timeout_secs))) return null;
+  out.timeout_secs = clampDialogueTimeout(body.timeout_secs);
+  return out;
+}
 
 function validArgs(cmd, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
@@ -149,10 +257,18 @@ function parseQueue(raw) {
 }
 
 function freshEntries(entries, now) {
-  return entries.filter((entry) => entry
-    && typeof entry.cmd === 'string'
-    && entry.created_at
-    && (now - Date.parse(entry.created_at)) <= lib.CMD_MAX_AGE_MS);
+  return entries.filter((entry) => {
+    if (!entry || typeof entry.cmd !== 'string' || !entry.created_at) {
+      return false;
+    }
+    // per-entry staleness: dialogues carry max_age_ms from their
+    // timeout (up to 900s); everything else (and legacy entries
+    // without the field) keeps the 60s bound.
+    const maxAge = (typeof entry.max_age_ms === 'number'
+      && Number.isFinite(entry.max_age_ms) && entry.max_age_ms > 0)
+      ? entry.max_age_ms : lib.CMD_MAX_AGE_MS;
+    return (now - Date.parse(entry.created_at)) <= maxAge;
+  });
 }
 
 async function handlePost(req, res) {
@@ -165,16 +281,29 @@ async function handlePost(req, res) {
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   // auth before validation: a bad credential learns nothing about
   // the command set. key first (no KV round trip), token second.
-  if (!validCommandKey(req, body)
-      && !await lib.validateOzToken(body.token)) {
+  // the credential that authenticated IS the origin tag: command
+  // key = mcp (gated by the desktop daemon), oz token = remote
+  // (oz's own page, never gated). key wins if both are presented.
+  const viaKey = validCommandKey(req, body);
+  if (!viaKey && !await lib.validateOzToken(body.token)) {
     return lib.sendError(res, 401, 'oz login or command key required');
   }
+  const origin = viaKey ? 'mcp' : 'remote';
   const cmd = String(body.cmd || '');
-  if (!Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
-    return lib.sendError(res, 400, 'unknown command');
+  let args;
+  if (cmd === DIALOGUE_CMD) {
+    // dialogues are an agent surface; oz's remote page has no
+    // business asking oz questions through his own session.
+    if (!viaKey) return lib.sendError(res, 403, 'dialogue requires command key');
+    args = validDialogue(body);
+    if (args === null) return lib.sendError(res, 400, 'bad dialogue');
+  } else {
+    if (!Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
+      return lib.sendError(res, 400, 'unknown command');
+    }
+    args = validArgs(cmd, body);
+    if (args === null) return lib.sendError(res, 400, 'bad args');
   }
-  const args = validArgs(cmd, body);
-  if (args === null) return lib.sendError(res, 400, 'bad args');
   // session targeting (dec 13): resolve target against the device
   // registry now; absent = most recently active oz session.
   const resolved = sessions.resolveTarget(await sessions.readRegistry(), body.target);
@@ -182,6 +311,12 @@ async function handlePost(req, res) {
     id: crypto.randomBytes(8).toString('hex'),
     cmd,
     args,
+    origin,
+    // dialogue entries live for their (clamped) timeout so a card
+    // answered minutes later still counts as delivered; normal
+    // commands keep the 60s staleness bound.
+    max_age_ms: cmd === DIALOGUE_CMD
+      ? args.timeout_secs * 1000 : lib.CMD_MAX_AGE_MS,
     created_at: new Date().toISOString(),
     ...(resolved.broadcast ? { broadcast: true } : {}),
     ...(resolved.sid ? { target_sid: resolved.sid } : {}),
@@ -241,7 +376,12 @@ async function handleGet(req, res) {
     else if (fresh.length) await lib.kv('DEL', lib.CMD_OZ_KEY);
   } catch (e) { /* delivery still proceeds; staleness bounds dupes */ }
   const cmds = mine.map((entry) => ({
-    id: entry.id, cmd: entry.cmd, args: entry.args || {}, created_at: entry.created_at,
+    id: entry.id, cmd: entry.cmd, args: entry.args || {},
+    // legacy entries predate the tag; they expire in 60s either
+    // way, and non-mcp is the ungated default.
+    origin: entry.origin === 'mcp' ? 'mcp' : 'remote',
+    max_age_ms: entry.max_age_ms || lib.CMD_MAX_AGE_MS,
+    created_at: entry.created_at,
   }));
   return lib.sendJson(res, 200, {
     ok: true,
@@ -252,7 +392,90 @@ async function handleGet(req, res) {
   });
 }
 
+// ---- result channel -------------------------------------------------
+// the daemon posts the answer (approval decision / dialogue
+// answers) here with oz's token; casu-mcp polls it back with the
+// command key. neither side needs the other's credential.
+
+async function handleResultPost(req, res) {
+  let body;
+  try {
+    body = await lib.readJson(req);
+  } catch (e) {
+    return lib.sendError(res, e.status || 400, 'invalid json');
+  }
+  if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
+  // oz token only — the command key must never forge an answer.
+  if (!await lib.validateOzToken(body.token)) {
+    return lib.sendError(res, 401, 'oz login required');
+  }
+  if (typeof body.id !== 'string' || !RESULT_ID_RE.test(body.id)) {
+    return lib.sendError(res, 400, 'bad id');
+  }
+  if (!body.result || typeof body.result !== 'object'
+      || Array.isArray(body.result)) {
+    return lib.sendError(res, 400, 'bad result');
+  }
+  const stored = JSON.stringify(body.result);
+  if (stored.length > RESULT_MAX_BYTES) {
+    return lib.sendError(res, 400, 'result too large');
+  }
+  try {
+    await lib.kv('SET', lib.CMD_RESULT_PREFIX + body.id, stored,
+      'EX', RESULT_TTL_SECONDS);
+  } catch (e) {
+    return lib.sendError(res, e.status || 502, 'kv unavailable');
+  }
+  return lib.sendJson(res, 200, { ok: true, id: body.id });
+}
+
+async function handleResultGet(req, res) {
+  if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
+  // command key (bearer header or ?command_key=) or oz token
+  // (?oztoken= / ?token= / bearer). key first, no kv round trip.
+  const query = req.query || {};
+  let authed = validCommandKey(req, query);
+  if (!authed) {
+    const auth = req.headers
+      && (req.headers.authorization || req.headers.Authorization);
+    const bearer = (typeof auth === 'string' && auth.startsWith('Bearer '))
+      ? auth.slice('Bearer '.length) : null;
+    authed = await lib.validateOzToken(query.oztoken || query.token || bearer);
+  }
+  if (!authed) return lib.sendError(res, 401, 'oz login or command key required');
+  if (typeof query.id !== 'string' || !RESULT_ID_RE.test(query.id)) {
+    return lib.sendError(res, 400, 'bad id');
+  }
+  let raw;
+  try {
+    raw = await lib.kv('GET', lib.CMD_RESULT_PREFIX + query.id);
+  } catch (e) {
+    return lib.sendError(res, e.status || 502, 'kv unavailable');
+  }
+  let result = null;
+  if (raw) {
+    try { result = JSON.parse(raw); } catch (e) { result = null; }
+  }
+  return lib.sendJson(res, 200, { ok: true, result });
+}
+
+function isResultRequest(req) {
+  if (req.query && req.query.sub === 'result') return true;
+  try {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    return pathname.endsWith('/command/result');
+  } catch (e) {
+    return false;
+  }
+}
+
 const handler = async (req, res) => {
+  if (isResultRequest(req)) {
+    if (req.method === 'POST') return handleResultPost(req, res);
+    if (req.method === 'GET') return handleResultGet(req, res);
+    res.setHeader('Allow', 'GET, POST');
+    return lib.sendError(res, 405, 'method not allowed');
+  }
   if (req.method === 'POST') return handlePost(req, res);
   if (req.method === 'GET') return handleGet(req, res);
   res.setHeader('Allow', 'GET, POST');
@@ -266,5 +489,9 @@ handler.validArgs = validArgs;
 handler.validCommandKey = validCommandKey;
 handler.parseQueue = parseQueue;
 handler.freshEntries = freshEntries;
+handler.DIALOGUE_CMD = DIALOGUE_CMD;
+handler.validDialogue = validDialogue;
+handler.clampDialogueTimeout = clampDialogueTimeout;
+handler.RESULT_TTL_SECONDS = RESULT_TTL_SECONDS;
 
 module.exports = handler;

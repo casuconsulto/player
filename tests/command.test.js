@@ -18,8 +18,10 @@ const handler = require(path.join(__dirname, '..', 'api/player/_command.js'));
 // pipeline, and validateOzToken calls the module-internal kv(), so
 // stubbing lib.kv alone wouldn't intercept it — stub fetch instead.
 let store;
+let kvCommands;
 global.fetch = async (url, opts) => {
   const commands = JSON.parse(opts.body);
+  kvCommands.push(...commands);
   const results = commands.map(([op, key, value]) => {
     if (op === 'GET') return { result: store.has(key) ? store.get(key) : null };
     if (op === 'SET') { store.set(key, value); return { result: 'OK' }; }
@@ -32,6 +34,7 @@ global.fetch = async (url, opts) => {
 const OZ_TOKEN = 'a'.repeat(32); // hex, >=16: validateOzToken shape
 function seed() {
   store = new Map();
+  kvCommands = [];
   store.set(lib.SESSIONS_PREFIX + OZ_TOKEN, JSON.stringify({
     created_at: new Date().toISOString(),
     expires_at: new Date(Date.now() + 3600e3).toISOString(),
@@ -206,4 +209,197 @@ test('unknown command with valid auth is 400', async () => {
   seed();
   assert.strictEqual(
     (await post({ token: OZ_TOKEN, cmd: 'explode' })).statusCode, 400);
+});
+
+// ---- origin tag + dialogues + result channel (dec 14, 2026) ----
+
+async function postResult(body, headers) {
+  const res = mockRes();
+  await handler({
+    method: 'POST', body, headers: headers || {},
+    query: { sub: 'result' }, url: '/api/player/command/result',
+  }, res);
+  return res;
+}
+async function getResult(query, headers) {
+  const res = mockRes();
+  await handler({
+    method: 'GET', headers: headers || {},
+    query: { sub: 'result', ...(query || {}) },
+    url: '/api/player/command/result',
+  }, res);
+  return res;
+}
+
+test('origin tagged by credential and returned on GET', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  await post({ cmd: 'pause' }, { authorization: 'Bearer k' });
+  await post({ token: OZ_TOKEN, cmd: 'play' });
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds.map((c) => c.origin),
+    ['mcp', 'remote']);
+  assert.strictEqual(body.cmds[0].max_age_ms, lib.CMD_MAX_AGE_MS);
+});
+
+test('dialogue: command key only, schema stored normalized', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const dialogue = {
+    cmd: '__dialogue', title: 'which one?', body: 'pick',
+    fields: [
+      { id: 'name', label: 'call it?', type: 'text', required: true,
+        placeholder: '...', multiline: false, junk: 'dropped' },
+      { id: 'pick', label: 'which?', type: 'choice',
+        options: ['a', 'b'], required: true },
+      { id: 'go', label: 'proceed?', type: 'yes-no-other' },
+    ],
+    timeout_secs: 300,
+  };
+  // oz token cannot send dialogues
+  assert.strictEqual(
+    (await post({ token: OZ_TOKEN, ...dialogue })).statusCode, 403);
+  const res = await post(dialogue, { authorization: 'Bearer k' });
+  assert.strictEqual(res.statusCode, 200);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.strictEqual(body.cmds.length, 1);
+  const entry = body.cmds[0];
+  assert.strictEqual(entry.cmd, '__dialogue');
+  assert.strictEqual(entry.origin, 'mcp');
+  assert.strictEqual(entry.max_age_ms, 300 * 1000);
+  assert.strictEqual(entry.args.title, 'which one?');
+  assert.strictEqual(entry.args.fields.length, 3);
+  assert.strictEqual(entry.args.fields[0].junk, undefined,
+    'unknown field keys dropped');
+  assert.deepStrictEqual(entry.args.fields[1].options, ['a', 'b']);
+  assert.strictEqual(entry.args.timeout_secs, 300);
+});
+
+test('dialogue validation caps', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer k' };
+  const base = { cmd: '__dialogue', title: 't' };
+  const bad = [
+    { ...base, title: '' },
+    { ...base, title: 'x'.repeat(201) },
+    { ...base, title: 7 },
+    { cmd: '__dialogue' },
+    { ...base, body: 'x'.repeat(4001) },
+    { ...base, body: 7 },
+    { ...base, fields: 'nope' },
+    { ...base, fields: Array.from({ length: 13 }, (_, i) => (
+      { id: 'f' + i, label: 'l', type: 'text' })) },
+    { ...base, fields: [{ id: 'Bad Id', label: 'l', type: 'text' }] },
+    { ...base, fields: [{ id: '', label: 'l', type: 'text' }] },
+    { ...base, fields: [{ id: 'x'.repeat(65), label: 'l', type: 'text' }] },
+    { ...base, fields: [
+      { id: 'a', label: 'l', type: 'text' },
+      { id: 'a', label: 'l', type: 'text' }] },
+    { ...base, fields: [{ id: 'a', label: '', type: 'text' }] },
+    { ...base, fields: [{ id: 'a', label: 'l', type: 'slider' }] },
+    { ...base, fields: [{ id: 'a', label: 'l', type: 'choice' }] },
+    { ...base, fields: [{ id: 'a', label: 'l', type: 'choice',
+      options: [] }] },
+    { ...base, fields: [{ id: 'a', label: 'l', type: 'choice',
+      options: Array.from({ length: 25 }, (_, i) => 'o' + i) }] },
+    { ...base, fields: [{ id: 'a', label: 'l', type: 'choice',
+      options: ['ok', 7] }] },
+    { ...base, fields: [{ id: 'a', label: 'l', type: 'text',
+      required: 'yes' }] },
+    { ...base, timeout_secs: 'soon' },
+  ];
+  for (const body of bad) {
+    assert.strictEqual((await post(body, h)).statusCode, 400,
+      JSON.stringify(body).slice(0, 80));
+  }
+  // boundary values pass
+  assert.strictEqual((await post(
+    { ...base, title: 'x'.repeat(200), body: 'y'.repeat(4000) }, h))
+    .statusCode, 200);
+  assert.strictEqual((await post({ ...base, fields: [
+    { id: 'a', label: 'l', type: 'choice',
+      options: Array.from({ length: 24 }, (_, i) => 'o' + i) }] }, h))
+    .statusCode, 200);
+});
+
+test('dialogue timeout clamped 30..900, default 300', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer k' };
+  await post({ cmd: '__dialogue', title: 'a', timeout_secs: 5 }, h);
+  await post({ cmd: '__dialogue', title: 'b', timeout_secs: 99999 }, h);
+  await post({ cmd: '__dialogue', title: 'c' }, h);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds.map((c) => c.args.timeout_secs),
+    [30, 900, 300]);
+  assert.deepStrictEqual(body.cmds.map((c) => c.max_age_ms),
+    [30000, 900000, 300000]);
+});
+
+test('freshEntries respects per-entry max_age_ms', async () => {
+  seed();
+  const twoMinAgo = new Date(Date.now() - 120 * 1000).toISOString();
+  store.set(lib.CMD_OZ_KEY, JSON.stringify([
+    { id: '1', cmd: 'pause', args: {}, created_at: twoMinAgo },
+    { id: '2', cmd: '__dialogue', args: { title: 't' },
+      origin: 'mcp', max_age_ms: 300 * 1000, created_at: twoMinAgo },
+    { id: '3', cmd: '__dialogue', args: { title: 't' },
+      origin: 'mcp', max_age_ms: 30 * 1000, created_at: twoMinAgo },
+  ]));
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds.map((c) => c.id), ['2'],
+    'dialogue within its timeout delivers; 60s command and '
+    + 'expired dialogue do not');
+});
+
+test('result channel: oz posts, command key reads back', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const result = {
+    id: 'abc123', kind: 'approval', decision: 'other',
+    other_kind: 'no-instead', text: 'play the other one',
+    executed: false, answered_via: 'wpf',
+  };
+  // not answered yet
+  let res = await getResult({ id: 'abc123' },
+    { authorization: 'Bearer k' });
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(res.parsed(), { ok: true, result: null });
+  // command key can never forge an answer
+  res = await postResult({ id: 'abc123', result },
+    { authorization: 'Bearer k' });
+  assert.strictEqual(res.statusCode, 401);
+  // oz token posts
+  res = await postResult({ token: OZ_TOKEN, id: 'abc123', result });
+  assert.strictEqual(res.statusCode, 200);
+  const setCmd = kvCommands.find(
+    (c) => c[0] === 'SET' && c[1] === lib.CMD_RESULT_PREFIX + 'abc123');
+  assert.ok(setCmd, 'stored under player:cmd-result:<id>');
+  assert.deepStrictEqual(setCmd.slice(3), ['EX', 600]);
+  // command key and oz token both read it back
+  res = await getResult({ id: 'abc123' }, { authorization: 'Bearer k' });
+  assert.deepStrictEqual(res.parsed().result, result);
+  res = await getResult({ id: 'abc123', oztoken: OZ_TOKEN });
+  assert.deepStrictEqual(res.parsed().result, result);
+  // no credential / bad id
+  assert.strictEqual((await getResult({ id: 'abc123' })).statusCode, 401);
+  assert.strictEqual((await getResult({},
+    { authorization: 'Bearer k' })).statusCode, 400);
+  assert.strictEqual((await postResult(
+    { token: OZ_TOKEN, id: '../evil', result })).statusCode, 400);
+  assert.strictEqual((await postResult(
+    { token: OZ_TOKEN, id: 'abc123', result: 'yes' })).statusCode, 400);
+});
+
+test('result subpath sniffed from raw url (api-box dispatch)', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const res = mockRes();
+  await handler({
+    method: 'GET', headers: { authorization: 'Bearer k' },
+    query: { id: 'nope1' }, url: '/player/command/result?id=nope1',
+  }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(res.parsed(), { ok: true, result: null });
 });
