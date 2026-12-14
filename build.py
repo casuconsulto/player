@@ -2224,7 +2224,7 @@ SW_TEMPLATE = r"""// la.playa service worker — offline app shell (stage 2, Dec
 
 var BUILD_ID = '__BUILD_ID__';
 var SHELL_CACHE = 'laplaya-shell-v' + BUILD_ID;
-var PAGES_CACHE = 'laplaya-pages-v2'; // v2 dec 13 2026: v1 held prod shells across dev flip
+var PAGES_CACHE = 'laplaya-pages-v3'; // v3 dec 13 2026: v2 may hold redirected responses (safari navigation poison); v2: v1 held prod shells across dev flip
 var DATA_CACHE = 'laplaya-data-v1';
 var ART_CACHE = 'laplaya-art-v1';
 var FONTS_CACHE = 'laplaya-fonts-v1';
@@ -2250,11 +2250,32 @@ function trimCache(cacheName, cap) {
   }).catch(function () { return null; });
 }
 
+function cleanRedirect(response) {
+  // safari refuses a navigation answered with a redirected response
+  // ("Response served by service worker has redirections", dec 13
+  // 2026 on oz's iphone). any navigation fetch that followed a
+  // redirect — switch detour, trailing slash, auth — arrives with
+  // redirected=true; rebuild a clean response from its body so the
+  // flag never reaches the browser or the pages cache. encoding/
+  // length headers describe the wire form fetch already decoded,
+  // so they must not ride along.
+  if (!response || !response.redirected) return response;
+  var headers = new Headers(response.headers);
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: headers,
+  });
+}
+
 function cacheable(response) {
   // opaque (status 0) is fine for art/selector: stored and replayed
   // for the same no-cors loads that produced it. 206 partials and
   // errors are never stored.
-  return response && (response.ok || response.type === 'opaque');
+  return response && !response.redirected &&
+    (response.ok || response.type === 'opaque');
 }
 
 function putAndTrim(cacheName, request, response, cap) {
@@ -2271,7 +2292,7 @@ function seed(cacheName, url) {
   // best-effort: a failed seed (offline install, huge data.json on a
   // bad connection) must not fail the whole install.
   return fetch(url, { cache: 'reload' }).then(function (response) {
-    return putAndTrim(cacheName, url, response, 0);
+    return putAndTrim(cacheName, url, cleanRedirect(response), 0);
   }).catch(function () { return null; });
 }
 
@@ -2316,6 +2337,7 @@ function networkFirst(request, event) {
   // canonical switch flipped. navigations/spa pages always no-store:
   // online truly means fresh html; pages cache is offline-only.
   return fetch(request.url, { cache: 'no-store', credentials: 'same-origin' }).then(function (response) {
+    response = cleanRedirect(response);
     if (response && response.ok) {
       event.waitUntil(putAndTrim(PAGES_CACHE, pageKey, response, PAGES_CAP));
     }
@@ -2324,12 +2346,12 @@ function networkFirst(request, event) {
     return caches.open(PAGES_CACHE).then(function (cache) {
       return cache.match(pageKey);
     }).then(function (cached) {
-      if (cached) return cached;
+      if (cached) return cleanRedirect(cached);
       if (request.mode === 'navigate') {
         return caches.open(SHELL_CACHE).then(function (cache) {
           return cache.match('/offline.html');
         }).then(function (offline) {
-          return offline || new Response('offline', { status: 504 });
+          return cleanRedirect(offline) || new Response('offline', { status: 504 });
         });
       }
       // spa fetch of a never-visited page: 504 makes the player fall

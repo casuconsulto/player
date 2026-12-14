@@ -22,7 +22,8 @@ function loadSW() {
     fetchLog: [],
     skipWaiting: false,
     claimed: false,
-    caches: new Map(), // name -> Map(key -> {status, body, type})
+    caches: new Map(), // name -> Map(key -> {status, body, type, redirected})
+    redirects: new Set(), // urls whose fetch answers redirected (safari poison)
   };
 
   function keyOf(request) {
@@ -32,6 +33,7 @@ function loadSW() {
   function mockResponse(entry) {
     const r = new Response(entry.body, { status: entry.status || 200 });
     if (entry.type) Object.defineProperty(r, 'type', { value: entry.type });
+    if (entry.redirected) Object.defineProperty(r, 'redirected', { value: true });
     return r;
   }
   function openCache(name) {
@@ -45,7 +47,7 @@ function loadSW() {
       put(request, response) {
         return response.clone().text().then((body) => {
           store.set(keyOf(request),
-            { status: response.status, body, type: response.type });
+            { status: response.status, body, type: response.type, redirected: response.redirected });
         });
       },
       addAll(requests) {
@@ -72,7 +74,12 @@ function loadSW() {
     const url = keyOf(request);
     state.fetchLog.push(url);
     if (!state.online) return Promise.reject(new Error('offline'));
-    return Promise.resolve(new Response('net:' + url, { status: 200 }));
+    const r = new Response('net:' + url, { status: 200 });
+    if (state.redirects.has(url)) {
+      Object.defineProperty(r, 'redirected', { value: true });
+      Object.defineProperty(r, 'url', { value: url + '?landed=1' });
+    }
+    return Promise.resolve(r);
   }
   class FakeRequest {
     constructor(url, opts) {
@@ -89,7 +96,7 @@ function loadSW() {
     clients: { claim: () => { state.claimed = true; return Promise.resolve(); } },
   };
   vm.runInNewContext(code, {
-    self, caches, fetch: mockFetch, Request: FakeRequest, Response, URL, console,
+    self, caches, fetch: mockFetch, Request: FakeRequest, Response, Headers, URL, console,
   });
 
   async function dispatch(type, request) {
@@ -161,10 +168,10 @@ test('install precaches shell, seeds / + data.json, skipWaiting', async () => {
   const shell = [...state.caches.keys()].find((n) => n.startsWith('laplaya-shell-v'));
   assert.ok(shell, 'versioned shell cache created');
   assert.ok(state.caches.get(shell).size >= 20, 'shell precached');
-  assert.ok(state.caches.get('laplaya-pages-v2').has(ORIGIN + '/'), '/ seeded');
-  assert.ok(state.caches.get('laplaya-pages-v2').has(ORIGIN + '/offline/'),
+  assert.ok(state.caches.get('laplaya-pages-v3').has(ORIGIN + '/'), '/ seeded');
+  assert.ok(state.caches.get('laplaya-pages-v3').has(ORIGIN + '/offline/'),
     '/offline/ seeded');
-  assert.ok(state.caches.get('laplaya-pages-v2').has(ORIGIN + '/local/'),
+  assert.ok(state.caches.get('laplaya-pages-v3').has(ORIGIN + '/local/'),
     '/local/ seeded');
   assert.ok(state.caches.get('laplaya-data-v1').has(ORIGIN + '/data.json'),
     'data.json seeded');
@@ -181,7 +188,7 @@ test('activate deletes old shell, keeps stable + audio caches, claims', async ()
   assert.ok(state.claimed);
   assert.ok(!state.caches.has('laplaya-shell-vOLD'), 'old shell deleted');
   assert.ok(state.caches.has('laplaya-audio-v1'), 'stage-3 audio cache preserved');
-  assert.ok(state.caches.has('laplaya-pages-v2'), 'pages preserved');
+  assert.ok(state.caches.has('laplaya-pages-v3'), 'pages preserved');
   assert.ok(state.caches.has('someone-elses-cache'), 'foreign cache untouched');
 });
 
@@ -374,7 +381,7 @@ test('env override bypasses sw; navigation fetch is no-store (dec 13 dev pill)',
     assert.ok(!intercepted, 'env passthrough: ' + u);
   }
   // navigation online never serves pages-cache copy, even seeded stale
-  state.caches.get('laplaya-pages-v2').set(ORIGIN + '/',
+  state.caches.get('laplaya-pages-v3').set(ORIGIN + '/',
     { status: 200, body: 'stale-prod-shell' });
   const r = await dispatch('fetch', req('/', { mode: 'navigate' }));
   assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/');
@@ -383,7 +390,32 @@ test('activate purges v1 pages cache', async () => {
   const { state, dispatch } = loadSW();
   await dispatch('install');
   state.caches.set('laplaya-pages-v1', new Map());
+  state.caches.set('laplaya-pages-v2', new Map());
   await dispatch('activate');
   assert.ok(!state.caches.has('laplaya-pages-v1'));
-  assert.ok(state.caches.has('laplaya-pages-v2'));
+  assert.ok(!state.caches.has('laplaya-pages-v2'), 'v2 may hold redirected poison');
+  assert.ok(state.caches.has('laplaya-pages-v3'));
+});
+
+test('redirected navigation response is cleaned, never cached redirected', async () => {
+  // safari: "Response served by service worker has redirections" —
+  // a navigation fetch that followed any redirect (switch detour,
+  // trailing slash, auth) must not be returned or cached as-is.
+  const { state, dispatch, req } = loadSW();
+  await dispatch('install');
+  state.redirects.add(ORIGIN + '/files/');
+  const r = await dispatch('fetch', req('/files/', { mode: 'navigate' }));
+  assert.strictEqual(r.response.status, 200);
+  assert.strictEqual(r.response.redirected, false, 'clean response to navigation');
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/files/');
+  const entry = state.caches.get('laplaya-pages-v3').get(ORIGIN + '/files/');
+  assert.ok(entry, 'page cached for offline');
+  assert.ok(!entry.redirected, 'cached copy not redirected');
+  // offline replay of a poisoned entry is cleaned too
+  state.caches.get('laplaya-pages-v3').set(ORIGIN + '/albums/',
+    { status: 200, body: 'poisoned', redirected: true });
+  state.online = false;
+  const r2 = await dispatch('fetch', req('/albums/', { mode: 'navigate' }));
+  assert.strictEqual(r2.response.redirected, false, 'cached replay cleaned');
+  assert.strictEqual(await r2.response.text(), 'poisoned');
 });
