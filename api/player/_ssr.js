@@ -104,7 +104,7 @@ function cmpStr(a, b) {
 function transformAdded(e) {
   let durS = Number(e.duration);
   if (durS > 10000) durS = durS / 1000;
-  const prefix = { youtube: 'yt-', soundcloud: 'sc-', suno: 'suno-' }[e.source];
+  const prefix = { youtube: 'yt-', soundcloud: 'sc-', suno: 'suno-', stems: 'stems-' }[e.source];
   const t = {
     id: e.id,
     slug: prefix + String(e.id).split(':').slice(1).join(':'),
@@ -144,7 +144,11 @@ function assemble(seed, added) {
     .concat(suGroup('published'))
     .concat(newest(all.filter((t) => t.source === 'suno' && t.added)))
     .concat(newest(all.filter((t) => t.source === 'youtube')))
-    .concat(all.filter((t) => t.source === 'yung-innanet'));
+    .concat(all.filter((t) => t.source === 'yung-innanet'))
+    .concat(all.filter((t) => t.source === 'stems')
+      .sort((a, b) => cmpStr(a.album || '', b.album || '')
+        || (a.track_number || 0) - (b.track_number || 0)
+        || cmpStr(a.title.toLowerCase(), b.title.toLowerCase())));
   tracks.forEach((t, i) => {
     t.prev_slug = i > 0 ? tracks[i - 1].slug : null;
     t.next_slug = i < tracks.length - 1 ? tracks[i + 1].slug : null;
@@ -208,7 +212,7 @@ async function getLibrary() {
           added = [];
           for (const e of data) {
             if (!e || seen.has(e.id)) continue;
-            if (!['youtube', 'soundcloud', 'suno'].includes(e.source)) continue;
+            if (!['youtube', 'soundcloud', 'suno', 'stems'].includes(e.source)) continue;
             seen.add(e.id);
             added.push(transformAdded(e));
           }
@@ -299,7 +303,7 @@ function trackLi(t, searchExtra, showArtist) {
 
 function srcTag(t) {
   const m = { soundcloud: 'soundcloud', youtube: 'youtube',
-    'yung-innanet': 'yung innanet' };
+    'yung-innanet': 'yung innanet', stems: 'stems' };
   return m[t.source] || (t.suno_group ? 'suno / ' + t.suno_group
     : (t.added ? 'suno / added' : 'suno'));
 }
@@ -357,6 +361,14 @@ function renderIndex(lib) {
       (t) => trackLi(t, t.artist + ' ' + (t.album || ''), true)).join('\n');
     sections.push(`<details class="group" data-group="yung-innanet" id="yung-innanet">\n`
       + `<summary class="ghead">yung innanet <span class="count">(${plural(yin.length)})</span></summary>\n`
+      + `<ul class="tracks">\n${items}\n</ul>\n</details>`);
+  }
+  const stems = tracks.filter((t) => t.source === 'stems');
+  if (stems.length) {
+    const items = stems.map(
+      (t) => trackLi(t, t.artist + ' ' + (t.album || ''), true)).join('\n');
+    sections.push(`<details class="group" data-group="yung-innanet-instrumental-stems" id="yung-innanet-instrumental-stems">\n`
+      + `<summary class="ghead">yung innanet instrumental stems <span class="count">(${plural(stems.length)})</span></summary>\n`
       + `<ul class="tracks">\n${items}\n</ul>\n</details>`);
   }
   const desc = "la.playa — oz's music library: soundcloud tracks, "
