@@ -1230,13 +1230,19 @@ ul.artist-rows li ul.artist-tracks{margin:0 0 4px;padding-left:34px}
 @media (min-width:1024px){
 body{max-width:1200px}
 #filter{max-width:720px}
-/* library: track rows flow into two columns instead of one long strip.
+/* library: rows flow into two independent columns instead of one long
+   strip. css columns, not grid: grid rows are shared, so expanding
+   one artist stretched its row and left huge gaps in the other
+   columns (oz, dec 13 2026). columns expand only their own stack.
    nested lists stay single-column: the inline artist expansion sits
    inside a row and is too narrow to split. */
-ul.tracks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
-ul.artist-rows ul.tracks{display:block}
-ul.artist-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
-.album-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
+ul.tracks{columns:2;column-gap:32px}
+ul.tracks>li{break-inside:avoid}
+ul.artist-rows ul.tracks{columns:1}
+ul.artist-rows{columns:2;column-gap:32px}
+ul.artist-rows>li{break-inside:avoid}
+.album-list{columns:2;column-gap:32px}
+.album-list>li{break-inside:avoid}
 /* full-screen player: wider, art and info side by side. the art takes
    the left column and spans all rows; title, artist, buttons and
    lyrics stack in the right one. controls stay anchored at the bottom. */
@@ -1265,9 +1271,9 @@ html.qs-open #nowbar{right:min(420px,36vw)}
 }
 @media (min-width:1440px){
 body{max-width:1440px}
-ul.tracks{grid-template-columns:repeat(3,minmax(0,1fr))}
-ul.artist-rows{grid-template-columns:repeat(3,minmax(0,1fr))}
-.album-list{grid-template-columns:repeat(3,minmax(0,1fr))}
+ul.tracks{columns:3}
+ul.artist-rows{columns:3}
+.album-list{columns:3}
 #fs .fs-top,#fs .fs-mid,#fs .fs-bottom,#fs .fs-viz-ctl{max-width:1280px}
 }
 /* fullscreen visualizer: not full-bleed (the viz behind everything) —
