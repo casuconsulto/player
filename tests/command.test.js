@@ -403,3 +403,112 @@ test('result subpath sniffed from raw url (api-box dispatch)', async () => {
   assert.strictEqual(res.statusCode, 200);
   assert.deepStrictEqual(res.parsed(), { ok: true, result: null });
 });
+
+// ---- agent-presented views (oz dec 14 ~14:06) ----
+
+const VIEW = {
+  cmd: '__view', view_id: 'ingest-progress', title: 'pond ingest',
+  blocks: [
+    { type: 'text', text: 'downloading 12/40' },
+    { type: 'progress', label: 'tracks', value: 12, max: 40 },
+    { type: 'table', columns: ['track', 'state'],
+      rows: [['a', 'done'], ['b', 'fetching']] },
+    { type: 'buttons', buttons: [
+      { id: 'pause', label: 'pause ingest' },
+      { id: 'cancel', label: 'cancel', danger: true }] },
+    { type: 'field', field: { id: 'note', label: 'note', type: 'text' } },
+  ],
+  ttl_secs: 3600,
+};
+
+test('view: command key only, schema stored normalized', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  assert.strictEqual(
+    (await post({ token: OZ_TOKEN, ...VIEW })).statusCode, 403);
+  const res = await post({ ...VIEW, present: true },
+    { authorization: 'Bearer k' });
+  assert.strictEqual(res.statusCode, 200);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  const entry = body.cmds[0];
+  assert.strictEqual(entry.cmd, '__view');
+  assert.strictEqual(entry.origin, 'mcp');
+  assert.strictEqual(entry.args.view_id, 'ingest-progress');
+  assert.strictEqual(entry.args.ttl_secs, 3600);
+  assert.strictEqual(entry.args.present, true);
+  assert.strictEqual(entry.args.blocks.length, 5);
+  assert.strictEqual(entry.max_age_ms, 900 * 1000,
+    'delivery window capped at dialogue ceiling, ttl is panel life');
+});
+
+test('view close form needs only view_id', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer k' };
+  assert.strictEqual((await post(
+    { cmd: '__view', view_id: 'ingest-progress', close: true }, h))
+    .statusCode, 200);
+  assert.strictEqual((await post(
+    { token: OZ_TOKEN, cmd: '__view', view_id: 'x', close: true }))
+    .statusCode, 403);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds[0].args,
+    { view_id: 'ingest-progress', close: true });
+});
+
+test('view validation caps', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer k' };
+  const bad = [
+    { ...VIEW, view_id: 'Bad Id' },
+    { ...VIEW, view_id: '' },
+    { ...VIEW, title: '' },
+    { ...VIEW, title: 'x'.repeat(201) },
+    { ...VIEW, blocks: 'nope' },
+    { ...VIEW, blocks: Array.from({ length: 25 },
+      () => ({ type: 'text', text: 'x' })) },
+    { ...VIEW, blocks: [{ type: 'html', text: '<b>x</b>' }] },
+    { ...VIEW, blocks: [{ type: 'text', text: 'x'.repeat(4001) }] },
+    { ...VIEW, blocks: [{ type: 'progress', value: 1, max: 0 }] },
+    { ...VIEW, blocks: [{ type: 'progress', value: -1, max: 10 }] },
+    { ...VIEW, blocks: [{ type: 'progress', percent: 'half' }] },
+    { ...VIEW, blocks: [{ type: 'table',
+      columns: Array.from({ length: 9 }, (_, i) => 'c' + i), rows: [] }] },
+    { ...VIEW, blocks: [{ type: 'table', columns: ['a'],
+      rows: Array.from({ length: 101 }, () => ['x']) }] },
+    { ...VIEW, blocks: [{ type: 'table', columns: ['a'],
+      rows: [['x'.repeat(201)]] }] },
+    { ...VIEW, blocks: [{ type: 'table', columns: ['a'],
+      rows: [[42]] }] },
+    { ...VIEW, blocks: [{ type: 'buttons', buttons: [] }] },
+    { ...VIEW, blocks: [{ type: 'buttons', buttons:
+      Array.from({ length: 13 }, (_, i) => (
+        { id: 'b' + i, label: 'l' })) }] },
+    { ...VIEW, blocks: [
+      { type: 'buttons', buttons: [{ id: 'a', label: 'l' }] },
+      { type: 'buttons', buttons: [{ id: 'a', label: 'l2' }] }] },
+    { ...VIEW, blocks: [{ type: 'buttons',
+      buttons: [{ id: 'a', label: 'l', danger: 'yes' }] }] },
+    { ...VIEW, blocks: [{ type: 'field',
+      field: { id: 'a', label: 'l', type: 'choice' } }] },
+    { ...VIEW, blocks: [
+      { type: 'field', field: { id: 'a', label: 'l', type: 'text' } },
+      { type: 'field', field: { id: 'a', label: 'l', type: 'text' } }] },
+    { ...VIEW, ttl_secs: 'forever' },
+    { ...VIEW, present: 'yes' },
+    { cmd: '__view', view_id: 'x', close: 'yes' },
+  ];
+  for (const body of bad) {
+    assert.strictEqual((await post(body, h)).statusCode, 400,
+      JSON.stringify(body).slice(0, 80));
+  }
+  // percent progress + ttl clamp + defaults
+  const res = await post({ cmd: '__view', view_id: 'v1', title: 't',
+    blocks: [{ type: 'progress', percent: 150 }], ttl_secs: 999999 }, h);
+  assert.strictEqual(res.statusCode, 200);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.strictEqual(body.cmds[0].args.blocks[0].percent, 100);
+  assert.strictEqual(body.cmds[0].args.ttl_secs, 86400);
+  assert.strictEqual(body.cmds[0].args.present, false);
+});

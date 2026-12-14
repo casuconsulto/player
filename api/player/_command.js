@@ -63,6 +63,11 @@
 //     { ok, result|null } (null = not answered yet).
 // dispatch: vercel rewrite adds ?sub=result; the api-box node
 // service passes the raw path, so the handler sniffs both.
+// agent-presented views (oz ~14:06 same day): cmd '__view'
+// (command key only) carries { view_id, title, blocks,
+// ttl_secs, present } or the close form { view_id, close:true },
+// validated against the contract caps; button/field submissions
+// return as results kind:'view' on the same result channel.
 
 const crypto = require('crypto');
 const lib = require('./_lib');
@@ -115,6 +120,46 @@ function clampDialogueTimeout(value) {
     Math.max(DIALOGUE_TIMEOUT_MIN, Math.round(value)));
 }
 
+// one dialogue field (shared by __dialogue fields and __view
+// field blocks), normalized or null. id uniqueness is the
+// caller's job (scope differs: dialogue vs whole view).
+function validField(field) {
+  if (!field || typeof field !== 'object' || Array.isArray(field)) return null;
+  if (typeof field.id !== 'string'
+      || !DIALOGUE_FIELD_ID_RE.test(field.id)) return null;
+  if (typeof field.label !== 'string'
+      || field.label.length < 1
+      || field.label.length > DIALOGUE_LABEL_MAX) return null;
+  if (!DIALOGUE_FIELD_TYPES.includes(field.type)) return null;
+  const clean = { id: field.id, label: field.label, type: field.type };
+  if (field.required !== undefined) {
+    if (typeof field.required !== 'boolean') return null;
+    clean.required = field.required;
+  }
+  if (field.type === 'text') {
+    if (field.placeholder !== undefined) {
+      if (typeof field.placeholder !== 'string'
+          || field.placeholder.length > DIALOGUE_LABEL_MAX) return null;
+      clean.placeholder = field.placeholder;
+    }
+    if (field.multiline !== undefined) {
+      if (typeof field.multiline !== 'boolean') return null;
+      clean.multiline = field.multiline;
+    }
+  } else if (field.type === 'choice') {
+    if (!Array.isArray(field.options)
+        || field.options.length < 1
+        || field.options.length > DIALOGUE_OPTIONS_MAX) return null;
+    for (const option of field.options) {
+      if (typeof option !== 'string'
+          || option.length < 1
+          || option.length > DIALOGUE_OPTION_MAX) return null;
+    }
+    clean.options = field.options.slice();
+  }
+  return clean;
+}
+
 // validate + normalize a __dialogue body into args, or null.
 // only contract keys survive; anything else is dropped, not stored.
 function validDialogue(body) {
@@ -133,41 +178,9 @@ function validDialogue(body) {
         || body.fields.length > DIALOGUE_FIELDS_MAX) return null;
     const seen = new Set();
     for (const field of body.fields) {
-      if (!field || typeof field !== 'object' || Array.isArray(field)) return null;
-      if (typeof field.id !== 'string'
-          || !DIALOGUE_FIELD_ID_RE.test(field.id)
-          || seen.has(field.id)) return null;
-      seen.add(field.id);
-      if (typeof field.label !== 'string'
-          || field.label.length < 1
-          || field.label.length > DIALOGUE_LABEL_MAX) return null;
-      if (!DIALOGUE_FIELD_TYPES.includes(field.type)) return null;
-      const clean = { id: field.id, label: field.label, type: field.type };
-      if (field.required !== undefined) {
-        if (typeof field.required !== 'boolean') return null;
-        clean.required = field.required;
-      }
-      if (field.type === 'text') {
-        if (field.placeholder !== undefined) {
-          if (typeof field.placeholder !== 'string'
-              || field.placeholder.length > DIALOGUE_LABEL_MAX) return null;
-          clean.placeholder = field.placeholder;
-        }
-        if (field.multiline !== undefined) {
-          if (typeof field.multiline !== 'boolean') return null;
-          clean.multiline = field.multiline;
-        }
-      } else if (field.type === 'choice') {
-        if (!Array.isArray(field.options)
-            || field.options.length < 1
-            || field.options.length > DIALOGUE_OPTIONS_MAX) return null;
-        for (const option of field.options) {
-          if (typeof option !== 'string'
-              || option.length < 1
-              || option.length > DIALOGUE_OPTION_MAX) return null;
-        }
-        clean.options = field.options.slice();
-      }
+      const clean = validField(field);
+      if (!clean || seen.has(clean.id)) return null;
+      seen.add(clean.id);
       out.fields.push(clean);
     }
   }
@@ -176,6 +189,149 @@ function validDialogue(body) {
         || !Number.isFinite(body.timeout_secs))) return null;
   out.timeout_secs = clampDialogueTimeout(body.timeout_secs);
   return out;
+}
+
+// agent-presented views (oz dec 14 ~14:06, mcp-dialogues.md):
+// a persistent named panel the agent creates/updates; blocks are
+// safe declarative only — no code, no urls as links, no images.
+// re-posting the same view_id replaces blocks in place;
+// {view_id, close:true} removes it. button/field submissions
+// come back as results kind:'view' on the result channel.
+const VIEW_CMD = '__view';
+const VIEW_BLOCKS_MAX = 24;
+const VIEW_ROWS_MAX = 100;
+const VIEW_COLUMNS_MAX = 8;
+const VIEW_CELL_MAX = 200;
+const VIEW_BUTTONS_MAX = 12;
+const VIEW_TEXT_MAX = 4000;
+const VIEW_TTL_DEFAULT = 3600;
+const VIEW_TTL_MAX = 86400;
+const VIEW_BLOCK_TYPES = ['text', 'progress', 'table', 'buttons', 'field'];
+
+function clampViewTtl(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return VIEW_TTL_DEFAULT;
+  }
+  return Math.min(VIEW_TTL_MAX, Math.max(30, Math.round(value)));
+}
+
+function validViewBlock(block, seenButtons, seenFields) {
+  if (!block || typeof block !== 'object' || Array.isArray(block)) return null;
+  if (!VIEW_BLOCK_TYPES.includes(block.type)) return null;
+  if (block.type === 'text') {
+    if (typeof block.text !== 'string'
+        || block.text.length > VIEW_TEXT_MAX) return null;
+    return { type: 'text', text: block.text };
+  }
+  if (block.type === 'progress') {
+    const clean = { type: 'progress' };
+    if (block.label !== undefined) {
+      if (typeof block.label !== 'string'
+          || block.label.length > DIALOGUE_LABEL_MAX) return null;
+      clean.label = block.label;
+    }
+    if (block.percent !== undefined) {
+      if (typeof block.percent !== 'number'
+          || !Number.isFinite(block.percent)) return null;
+      clean.percent = Math.min(100, Math.max(0, block.percent));
+    } else {
+      if (typeof block.value !== 'number' || !Number.isFinite(block.value)
+          || block.value < 0
+          || typeof block.max !== 'number' || !Number.isFinite(block.max)
+          || block.max <= 0) return null;
+      clean.value = block.value;
+      clean.max = block.max;
+    }
+    return clean;
+  }
+  if (block.type === 'table') {
+    if (!Array.isArray(block.columns)
+        || block.columns.length < 1
+        || block.columns.length > VIEW_COLUMNS_MAX) return null;
+    for (const col of block.columns) {
+      if (typeof col !== 'string' || col.length > VIEW_CELL_MAX) return null;
+    }
+    const rows = block.rows === undefined ? [] : block.rows;
+    if (!Array.isArray(rows) || rows.length > VIEW_ROWS_MAX) return null;
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length > VIEW_COLUMNS_MAX) return null;
+      for (const cell of row) {
+        if (typeof cell !== 'string'
+            || cell.length > VIEW_CELL_MAX) return null;
+      }
+    }
+    return {
+      type: 'table',
+      columns: block.columns.slice(),
+      rows: rows.map((row) => row.slice()),
+    };
+  }
+  if (block.type === 'buttons') {
+    if (!Array.isArray(block.buttons)
+        || block.buttons.length < 1
+        || block.buttons.length > VIEW_BUTTONS_MAX) return null;
+    const buttons = [];
+    for (const button of block.buttons) {
+      if (!button || typeof button !== 'object' || Array.isArray(button)) {
+        return null;
+      }
+      if (typeof button.id !== 'string'
+          || !DIALOGUE_FIELD_ID_RE.test(button.id)
+          || seenButtons.has(button.id)) return null;
+      seenButtons.add(button.id);
+      if (typeof button.label !== 'string'
+          || button.label.length < 1
+          || button.label.length > DIALOGUE_LABEL_MAX) return null;
+      const clean = { id: button.id, label: button.label };
+      if (button.danger !== undefined) {
+        if (typeof button.danger !== 'boolean') return null;
+        clean.danger = button.danger;
+      }
+      buttons.push(clean);
+    }
+    return { type: 'buttons', buttons };
+  }
+  // field: one dialogue field, same validation as __dialogue.
+  const field = validField(block.field);
+  if (!field || seenFields.has(field.id)) return null;
+  seenFields.add(field.id);
+  return { type: 'field', field };
+}
+
+// validate + normalize a __view body into args, or null. the
+// close form {view_id, close:true} needs nothing else.
+function validView(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  if (typeof body.view_id !== 'string'
+      || !DIALOGUE_FIELD_ID_RE.test(body.view_id)) return null;
+  if (body.close !== undefined && typeof body.close !== 'boolean') return null;
+  if (body.close === true) return { view_id: body.view_id, close: true };
+  if (typeof body.title !== 'string'
+      || body.title.length < 1
+      || body.title.length > DIALOGUE_TITLE_MAX) return null;
+  if (!Array.isArray(body.blocks)
+      || body.blocks.length > VIEW_BLOCKS_MAX) return null;
+  const seenButtons = new Set();
+  const seenFields = new Set();
+  const blocks = [];
+  for (const block of body.blocks) {
+    const clean = validViewBlock(block, seenButtons, seenFields);
+    if (!clean) return null;
+    blocks.push(clean);
+  }
+  if (body.ttl_secs !== undefined
+      && (typeof body.ttl_secs !== 'number'
+        || !Number.isFinite(body.ttl_secs))) return null;
+  if (body.present !== undefined && typeof body.present !== 'boolean') {
+    return null;
+  }
+  return {
+    view_id: body.view_id,
+    title: body.title,
+    blocks,
+    ttl_secs: clampViewTtl(body.ttl_secs),
+    present: body.present === true,
+  };
 }
 
 function validArgs(cmd, args) {
@@ -291,12 +447,20 @@ async function handlePost(req, res) {
   const origin = viaKey ? 'mcp' : 'remote';
   const cmd = String(body.cmd || '');
   let args;
-  if (cmd === DIALOGUE_CMD) {
-    // dialogues are an agent surface; oz's remote page has no
-    // business asking oz questions through his own session.
-    if (!viaKey) return lib.sendError(res, 403, 'dialogue requires command key');
-    args = validDialogue(body);
-    if (args === null) return lib.sendError(res, 400, 'bad dialogue');
+  if (cmd === DIALOGUE_CMD || cmd === VIEW_CMD) {
+    // dialogues/views are an agent surface; oz's remote page has
+    // no business asking oz questions or pinning panels through
+    // his own session.
+    if (!viaKey) {
+      return lib.sendError(res, 403,
+        (cmd === DIALOGUE_CMD ? 'dialogue' : 'view')
+        + ' requires command key');
+    }
+    args = cmd === DIALOGUE_CMD ? validDialogue(body) : validView(body);
+    if (args === null) {
+      return lib.sendError(res, 400,
+        cmd === DIALOGUE_CMD ? 'bad dialogue' : 'bad view');
+    }
   } else {
     if (!Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
       return lib.sendError(res, 400, 'unknown command');
@@ -313,10 +477,17 @@ async function handlePost(req, res) {
     args,
     origin,
     // dialogue entries live for their (clamped) timeout so a card
-    // answered minutes later still counts as delivered; normal
-    // commands keep the 60s staleness bound.
+    // answered minutes later still counts as delivered; view
+    // entries get the same treatment off ttl, capped at the
+    // dialogue ceiling — ttl governs the panel once the daemon
+    // has it, max_age only bounds delivery of a stale update.
+    // normal commands keep the 60s staleness bound.
     max_age_ms: cmd === DIALOGUE_CMD
-      ? args.timeout_secs * 1000 : lib.CMD_MAX_AGE_MS,
+      ? args.timeout_secs * 1000
+      : cmd === VIEW_CMD
+        ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
+          DIALOGUE_TIMEOUT_MAX) * 1000
+        : lib.CMD_MAX_AGE_MS,
     created_at: new Date().toISOString(),
     ...(resolved.broadcast ? { broadcast: true } : {}),
     ...(resolved.sid ? { target_sid: resolved.sid } : {}),
@@ -491,6 +662,8 @@ handler.parseQueue = parseQueue;
 handler.freshEntries = freshEntries;
 handler.DIALOGUE_CMD = DIALOGUE_CMD;
 handler.validDialogue = validDialogue;
+handler.VIEW_CMD = VIEW_CMD;
+handler.validView = validView;
 handler.clampDialogueTimeout = clampDialogueTimeout;
 handler.RESULT_TTL_SECONDS = RESULT_TTL_SECONDS;
 
