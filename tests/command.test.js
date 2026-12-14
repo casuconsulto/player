@@ -434,6 +434,7 @@ test('view: command key only, schema stored normalized', async () => {
   assert.strictEqual(entry.cmd, '__view');
   assert.strictEqual(entry.origin, 'mcp');
   assert.strictEqual(entry.args.view_id, 'ingest-progress');
+  assert.strictEqual(entry.args.mode, 'replace', 'mode defaults replace');
   assert.strictEqual(entry.args.ttl_secs, 3600);
   assert.strictEqual(entry.args.present, true);
   assert.strictEqual(entry.args.blocks.length, 5);
@@ -497,7 +498,11 @@ test('view validation caps', async () => {
       { type: 'field', field: { id: 'a', label: 'l', type: 'text' } }] },
     { ...VIEW, ttl_secs: 'forever' },
     { ...VIEW, present: 'yes' },
+    { ...VIEW, mode: 'prepend' },
+    { ...VIEW, mode: 42 },
+    { ...VIEW, mode: 'append', title: 'x'.repeat(201) },
     { cmd: '__view', view_id: 'x', close: 'yes' },
+    { cmd: '__view', view_id: 'x', close: true, mode: 'prepend' },
   ];
   for (const body of bad) {
     assert.strictEqual((await post(body, h)).statusCode, 400,
@@ -510,5 +515,29 @@ test('view validation caps', async () => {
   const body = (await get({ oztoken: OZ_TOKEN })).parsed();
   assert.strictEqual(body.cmds[0].args.blocks[0].percent, 100);
   assert.strictEqual(body.cmds[0].args.ttl_secs, 86400);
-  assert.strictEqual(body.cmds[0].args.present, false);
+  assert.strictEqual(body.cmds[0].args.present, undefined,
+    'omitted present stays omitted (append preserves daemon-side)');
+});
+
+test('view mode append passes through, title optional', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer k' };
+  // append: no title/ttl/present needed, none invented
+  const res = await post({ cmd: '__view', view_id: 'log',
+    mode: 'append', blocks: [{ type: 'text', text: 'one more line' }] }, h);
+  assert.strictEqual(res.statusCode, 200);
+  // explicit replace + title still fine
+  assert.strictEqual((await post({ ...VIEW, mode: 'replace' }, h))
+    .statusCode, 200);
+  // replace without title still refused
+  assert.strictEqual((await post({ cmd: '__view', view_id: 'log',
+    blocks: [{ type: 'text', text: 'x' }] }, h)).statusCode, 400);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds[0].args, {
+    view_id: 'log', mode: 'append',
+    blocks: [{ type: 'text', text: 'one more line' }],
+  });
+  assert.strictEqual(body.cmds[1].args.mode, 'replace');
+  assert.strictEqual(body.cmds[1].args.title, 'pond ingest');
 });

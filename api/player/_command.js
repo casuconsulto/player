@@ -64,10 +64,11 @@
 // dispatch: vercel rewrite adds ?sub=result; the api-box node
 // service passes the raw path, so the handler sniffs both.
 // agent-presented views (oz ~14:06 same day): cmd '__view'
-// (command key only) carries { view_id, title, blocks,
-// ttl_secs, present } or the close form { view_id, close:true },
-// validated against the contract caps; button/field submissions
-// return as results kind:'view' on the same result channel.
+// (command key only) carries { view_id, title, mode
+// (replace|append, ~14:17), blocks, ttl_secs, present } or the
+// close form { view_id, close:true }, validated against the
+// contract caps; button/field submissions return as results
+// kind:'view' on the same result channel.
 
 const crypto = require('crypto');
 const lib = require('./_lib');
@@ -197,7 +198,11 @@ function validDialogue(body) {
 // re-posting the same view_id replaces blocks in place;
 // {view_id, close:true} removes it. button/field submissions
 // come back as results kind:'view' on the result channel.
+// mode (~14:17 immediate-mode composition): 'replace' (default)
+// redraws; 'append' composites blocks onto the existing
+// surface daemon-side (cap/drop/refuse rules live there).
 const VIEW_CMD = '__view';
+const VIEW_MODES = ['replace', 'append'];
 const VIEW_BLOCKS_MAX = 24;
 const VIEW_ROWS_MAX = 100;
 const VIEW_COLUMNS_MAX = 8;
@@ -299,16 +304,28 @@ function validViewBlock(block, seenButtons, seenFields) {
 }
 
 // validate + normalize a __view body into args, or null. the
-// close form {view_id, close:true} needs nothing else.
+// close form {view_id, close:true} needs nothing else. mode
+// enum-validated and passed through (absent = 'replace');
+// title optional only on append (existing surface keeps its
+// own; the daemon refuses append-create without one).
+// ttl_secs/present pass through only when sent, so an append
+// that omits them preserves the existing panel's values
+// daemon-side instead of resetting to defaults here.
 function validView(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   if (typeof body.view_id !== 'string'
       || !DIALOGUE_FIELD_ID_RE.test(body.view_id)) return null;
+  if (body.mode !== undefined && !VIEW_MODES.includes(body.mode)) return null;
+  const mode = body.mode === undefined ? 'replace' : body.mode;
   if (body.close !== undefined && typeof body.close !== 'boolean') return null;
   if (body.close === true) return { view_id: body.view_id, close: true };
-  if (typeof body.title !== 'string'
-      || body.title.length < 1
-      || body.title.length > DIALOGUE_TITLE_MAX) return null;
+  if (body.title !== undefined
+      && (typeof body.title !== 'string'
+        || body.title.length > DIALOGUE_TITLE_MAX)) return null;
+  if (mode !== 'append'
+      && (typeof body.title !== 'string' || body.title.length < 1)) {
+    return null;
+  }
   if (!Array.isArray(body.blocks)
       || body.blocks.length > VIEW_BLOCKS_MAX) return null;
   const seenButtons = new Set();
@@ -325,13 +342,15 @@ function validView(body) {
   if (body.present !== undefined && typeof body.present !== 'boolean') {
     return null;
   }
-  return {
+  const out = {
     view_id: body.view_id,
-    title: body.title,
+    mode,
     blocks,
-    ttl_secs: clampViewTtl(body.ttl_secs),
-    present: body.present === true,
   };
+  if (body.title) out.title = body.title;
+  if (body.ttl_secs !== undefined) out.ttl_secs = clampViewTtl(body.ttl_secs);
+  if (body.present !== undefined) out.present = body.present;
+  return out;
 }
 
 function validArgs(cmd, args) {
