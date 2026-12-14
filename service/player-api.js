@@ -98,7 +98,9 @@ async function addProxy(req, res, url) {
     init.body = JSON.stringify(restBody);
   }
   try {
-    const r = await fetch(target, init);
+    // bounded (dec 14 2026): an unbounded pond fetch hung the
+    // client request forever; 15s covers pond queue submits.
+    const r = await fetch(target, { ...init, signal: AbortSignal.timeout(15000) });
     const text = await r.text();
     res.setHeader('Content-Type', r.headers.get('content-type') || 'application/json');
     res.setHeader('Cache-Control', 'no-store');
@@ -144,13 +146,37 @@ async function route(req, res) {
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || 8019;
-  http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
+    // slow-request log (dec 14 2026 timeout hunt): heartbeat/poll
+    // normally answer in single-digit ms locally; anything over
+    // 1s is evidence, with route + duration, token never logged.
+    const t0 = Date.now();
+    res.on('finish', () => {
+      const ms = Date.now() - t0;
+      if (ms > 1000) {
+        const p = String(req.url || '').split('?')[0];
+        console.log(`slow ${req.method} ${p} ${res.statusCode} ${ms}ms`);
+      }
+    });
     route(req, res).catch((e) => {
       try { lib.sendError(adaptRes(res), e.status || 500, 'player api error'); } catch (_) { /* gone */ }
     });
-  }).listen(port, '127.0.0.1', () => {
+  });
+  // explicit socket timeouts: a stuck client must not pin a
+  // connection; keep-alive outlives daemon poll cadence (2s)
+  // so polls/heartbeats reuse connections instead of re-TLSing.
+  server.headersTimeout = 10000;
+  server.requestTimeout = 30000;
+  server.keepAliveTimeout = 75000;
+  server.listen(port, '127.0.0.1', () => {
     console.log(`player-api listening 127.0.0.1:${port}`);
   });
+  for (const sig of ['SIGTERM', 'SIGINT']) {
+    process.on(sig, () => {
+      try { require('../api/player/_store').flush(); } catch (e) { /* best effort */ }
+      process.exit(0);
+    });
+  }
 }
 
 module.exports = { route };

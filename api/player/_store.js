@@ -20,12 +20,56 @@ function init(storeFile) {
   return data;
 }
 
+// persistence is coalesced + async (dec 14 2026 timeout hunt):
+// every poll/heartbeat used to do several synchronous whole-file
+// write+renames on the request path, serializing the event loop
+// behind disk. in-memory data is authoritative; writes batch
+// within SAVE_DEBOUNCE_MS and never block a response. a crash
+// loses at most that window of now/cmd state (both self-heal:
+// heartbeat re-sends, commands expire in 60s). flush() on
+// shutdown closes the window for clean restarts/deploys.
+const SAVE_DEBOUNCE_MS = 100;
+let saveTimer = null;
+let saveInFlight = false;
+let saveDirty = false;
+
 function save() {
   if (!file) return;
+  saveDirty = true;
+  if (saveTimer || saveInFlight) return;
+  saveTimer = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
+  if (saveTimer.unref) saveTimer.unref();
+}
+
+function flushSave() {
+  saveTimer = null;
+  if (!file || !saveDirty || saveInFlight) return;
+  saveDirty = false;
+  saveInFlight = true;
+  const tmp = file + '.tmp';
+  const snapshot = JSON.stringify(data);
+  fs.mkdir(path.dirname(file), { recursive: true }, (mkdirErr) => {
+    if (mkdirErr) { saveInFlight = false; saveDirty = true; return; }
+    fs.writeFile(tmp, snapshot, (writeErr) => {
+      if (writeErr) { saveInFlight = false; saveDirty = true; return; }
+      fs.rename(tmp, file, (renameErr) => {
+        saveInFlight = false;
+        if (renameErr) saveDirty = true;
+        if (saveDirty) save();
+      });
+    });
+  });
+}
+
+// synchronous flush for shutdown signals / tests.
+function flush() {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  if (!file || !saveDirty) return;
   const tmp = file + '.tmp';
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(tmp, JSON.stringify(data));
   fs.renameSync(tmp, file);
+  saveDirty = false;
 }
 
 function live(key) {
@@ -100,4 +144,4 @@ async function pipeline(commands) {
   return commands.map(exec);
 }
 
-module.exports = { init, pipeline, exec, _data: () => data };
+module.exports = { init, pipeline, exec, flush, _data: () => data };

@@ -28,10 +28,11 @@ test('index renders groups with every suno/yin row and sc artist rows', async ()
     assert.ok(r.body.includes(`data-group="${g}"`), g);
   assert.ok(r.body.includes('id="spa-content"'));
   const rows = (r.body.match(/class="t has-artist"/g) || []).length;
-  // index rows: suno groups + suno-added + yung innanet
+  // index rows: suno groups + suno-added + yung innanet + stems
   // (soundcloud/youtube are artist rows, expanded client-side)
   const expected = tracks.filter(
-    (t) => t.source === 'suno' || t.source === 'yung-innanet').length;
+    (t) => t.source === 'suno' || t.source === 'yung-innanet'
+      || t.source === 'stems').length;
   assert.strictEqual(rows, expected);
 });
 

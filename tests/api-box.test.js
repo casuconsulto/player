@@ -69,3 +69,16 @@ test('store nx/ex/getdel semantics', async () => {
   assert.equal(store.exec(['GETDEL', 'k']), '1');
   assert.equal(store.exec(['GET', 'k']), null);
 });
+
+test('store saves coalesce async, flush persists (dec 14 timeout fix)', async () => {
+  const store = require('../api/player/_store');
+  store.exec(['SET', 'coalesce', 'v1']);
+  store.exec(['SET', 'coalesce', 'v2']);
+  // in-memory authoritative immediately, disk after debounce/flush
+  assert.equal(store.exec(['GET', 'coalesce']), 'v2');
+  store.flush();
+  const onDisk = JSON.parse(fs.readFileSync(process.env.PLAYER_STORE_FILE, 'utf8'));
+  assert.equal(onDisk.coalesce.v, 'v2');
+  store.exec(['DEL', 'coalesce']);
+  store.flush();
+});

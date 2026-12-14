@@ -233,9 +233,14 @@ async function handlePost(req, res) {
     state.cover_url = body.cover_url;
   }
   try {
-    await lib.kv('SET', key, JSON.stringify(state));
+    // one pipeline for both keys (dec 14 2026): heartbeat response
+    // must not serialize behind multiple store round trips.
+    const writes = [['SET', key, JSON.stringify(state)]];
     if (ozValid && lib.isSid(body.sid)) {
-      await lib.kv('SET', lib.NOW_PREFIX + 'session:' + body.sid, JSON.stringify(state));
+      writes.push(['SET', lib.NOW_PREFIX + 'session:' + body.sid, JSON.stringify(state)]);
+    }
+    await lib.kvPipeline(writes);
+    if (ozValid && lib.isSid(body.sid)) {
       await sessions.touchSession(body.sid, {
         label: body.label, device_class: body.device_class,
         ua: req.headers && req.headers['user-agent'],

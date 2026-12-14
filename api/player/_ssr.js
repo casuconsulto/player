@@ -197,15 +197,38 @@ const SEED = BAKED.filter((t) => !t.added);
 const BAKED_ADDED = BAKED.filter((t) => t.added);
 let cache = null; // {at, lib, addedKey}
 
+// stale-while-revalidate + single-flight (dec 14 2026 timeout
+// hunt): after the 60s ttl every concurrent caller used to await
+// its own pond fetch (8s timeout) — playlists/library/search
+// requests stacked up behind a slow pond and competed with
+// heartbeat/poll traffic. now: a warm cache answers immediately
+// and one background refresh updates it; only a cold cache waits.
+let refreshing = null;
 async function getLibrary() {
   const now = Date.now();
   if (cache && now - cache.at < LIVE_TTL_MS) return cache.lib;
+  if (cache) {
+    if (!refreshing) {
+      refreshing = refreshLibrary().catch(() => {}).finally(() => { refreshing = null; });
+    }
+    return cache.lib;
+  }
+  if (!refreshing) {
+    refreshing = refreshLibrary().finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
+async function refreshLibrary() {
+  const now = Date.now();
   let added = BAKED_ADDED;
+  let liveOk = false;
   if (!process.env.SSR_NO_LIVE && ADD_SERVICE) {
     try {
       const r = await fetch(ADD_SERVICE + '/api/library.json',
         { signal: AbortSignal.timeout(8000) });
       if (r.ok) {
+        liveOk = true;
         const data = await r.json();
         if (Array.isArray(data)) {
           const seen = new Set();
@@ -219,6 +242,13 @@ async function getLibrary() {
         }
       }
     } catch (e) { /* baked snapshot stands */ }
+  }
+  // pond unreachable + warm cache: keep serving live-merged
+  // library, retry after another ttl instead of downgrading
+  // to the baked snapshot on a transient failure.
+  if (!liveOk && cache && !process.env.SSR_NO_LIVE && ADD_SERVICE) {
+    cache.at = now;
+    return cache.lib;
   }
   const addedKey = added.map((t) => t.id).join('\n');
   if (cache && cache.addedKey === addedKey) {
