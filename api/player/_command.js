@@ -58,6 +58,8 @@
 // instead of 60s so a card oz answers slowly still delivers.
 // answers come back on the result channel:
 //   POST /command/result { token, id, result } — oz token only
+//     (oztoken accepted as alias: shipped daemons dec 14 posted
+//     that field name and every answer 401'd until this alias)
 //     (the daemon holds it); kv player:cmd-result:<id> EX 600.
 //   GET /command/result?id= — command key or oz token;
 //     { ok, result|null } (null = not answered yet).
@@ -596,7 +598,7 @@ async function handleResultPost(req, res) {
   }
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   // oz token only — the command key must never forge an answer.
-  if (!await lib.validateOzToken(body.token)) {
+  if (!await lib.validateOzToken(body.token || body.oztoken)) {
     return lib.sendError(res, 401, 'oz login required');
   }
   if (typeof body.id !== 'string' || !RESULT_ID_RE.test(body.id)) {

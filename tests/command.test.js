@@ -377,6 +377,12 @@ test('result channel: oz posts, command key reads back', async () => {
     (c) => c[0] === 'SET' && c[1] === lib.CMD_RESULT_PREFIX + 'abc123');
   assert.ok(setCmd, 'stored under player:cmd-result:<id>');
   assert.deepStrictEqual(setCmd.slice(3), ['EX', 600]);
+  // oztoken alias: shipped daemons posted that field name
+  // (dec 14) and every answer 401'd; alias must store too
+  res = await postResult({ oztoken: OZ_TOKEN, id: 'abc124', result });
+  assert.strictEqual(res.statusCode, 200);
+  res = await getResult({ id: 'abc124' }, { authorization: 'Bearer k' });
+  assert.deepStrictEqual(res.parsed().result, result);
   // command key and oz token both read it back
   res = await getResult({ id: 'abc123' }, { authorization: 'Bearer k' });
   assert.deepStrictEqual(res.parsed().result, result);
