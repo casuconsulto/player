@@ -247,7 +247,7 @@ def load_added():
     for e in data:
         for k in ("id", "title", "artist", "duration", "audio_url", "source"):
             assert k in e, f"added entry missing {k}: {e}"
-        assert e["source"] in ("youtube", "soundcloud", "suno"), f"bad added source: {e['source']}"
+        assert e["source"] in ("youtube", "soundcloud", "suno", "stems"), f"bad added source: {e['source']}"
         if e["id"] in seen:
             print(f"warn: duplicate added id {e['id']}, keeping first", file=sys.stderr)
             continue
@@ -409,7 +409,7 @@ for e in added:
     dur_s = float(e["duration"])
     if dur_s > 10000:  # milliseconds, not seconds
         dur_s = dur_s / 1000.0
-    slug_prefix = {"youtube": "yt-", "soundcloud": "sc-", "suno": "suno-"}[e["source"]]
+    slug_prefix = {"youtube": "yt-", "soundcloud": "sc-", "suno": "suno-", "stems": "stems-"}[e["source"]]
     tracks.append({
         "id": e["id"],
         "slug": slug_prefix + e["id"].split(":", 1)[1],
@@ -460,7 +460,9 @@ su_added = sorted([t for t in tracks if t["source"] == "suno" and t.get("added")
                   key=lambda t: t.get("created_at") or "", reverse=True)
 # yung innanet: the loader's order already (album, then track number).
 yin = [t for t in tracks if t["source"] == "yung-innanet"]
-tracks = sc + su_v45 + su_pub + su_added + yt + yin
+stems = sorted([t for t in tracks if t["source"] == "stems"],
+               key=lambda t: (t.get("album") or "", t.get("track_number") or 0, t["title"].lower()))
+tracks = sc + su_v45 + su_pub + su_added + yt + yin + stems
 
 # next/prev links follow data.json order
 for i, t in enumerate(tracks):
