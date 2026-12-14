@@ -25,3 +25,25 @@ test('findSystemPlaylist resolves sys ids only', () => {
   assert.equal(findSystemPlaylist('sys:nope'), null);
   assert.equal(findSystemPlaylist('pl_abc'), null);
 });
+
+test('live tracks override baked snapshot (post-build ingests count)', () => {
+  // regression dec 13, 2026: sys:stems said 1 while live library had
+  // 6 stems, because lists were generated from baked _meta only.
+  const live = [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      id: `stems:s${i}`, source: 'stems',
+      artist: 'yung innanet instrumental stems',
+    })),
+    { id: 'sc:new', source: 'soundcloud', artist: 'newslug' },
+    { id: 'sc:new', source: 'soundcloud', artist: 'newslug' },
+    { id: 'suno:old', source: 'suno', artist: 'ozmos',
+      suno_group: 'v45-originals' },
+  ];
+  const byId = Object.fromEntries(
+    systemPlaylists(live).map((p) => [p.id, p.tracks]));
+  assert.equal(byId['sys:stems'].length, 6);
+  assert.deepEqual(byId['sys:sc:newslug'], ['sc:new']);
+  assert.deepEqual(byId['sys:suno-legacy'], ['suno:old']);
+  assert.equal(byId['sys:all'].length, 8, 'duplicates counted once');
+  assert.equal(findSystemPlaylist('sys:stems', live).tracks.length, 6);
+});

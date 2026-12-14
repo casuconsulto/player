@@ -8,7 +8,7 @@
 
 const lib = require('./_lib');
 const META = require('./_meta');
-const { findSystemPlaylist } = require('./_system-playlists');
+const { findSystemPlaylistLive } = require('./_system-playlists');
 
 const PLAYLIST_IDS_KEY = 'player:playlist_ids';
 const playlistKey = (id) => `player:playlist:${id}`;
@@ -29,7 +29,7 @@ module.exports = async (req, res) => {
   if (req.method === 'GET') {
     const id = String((req.query && req.query.id) || '');
     if (id.startsWith('sys:')) {
-      const sys = findSystemPlaylist(id);
+      const sys = await findSystemPlaylistLive(id);
       if (!sys) return lib.sendError(res, 404, 'playlist not found');
       return lib.sendJson(res, 200, { ok: true, playlist: {
         id: sys.id, name: sys.name, system: true,
@@ -48,7 +48,7 @@ module.exports = async (req, res) => {
   if (req.method === 'DELETE') {
     const id = String((req.query && req.query.id) || '');
     if (id.startsWith('sys:')) {
-      const sys = findSystemPlaylist(id);
+      const sys = await findSystemPlaylistLive(id);
       if (!sys) return lib.sendError(res, 404, 'playlist not found');
       return lib.sendJson(res, 200, { ok: true, playlist: {
         id: sys.id, name: sys.name, system: true,
@@ -85,7 +85,14 @@ module.exports = async (req, res) => {
     return lib.sendError(res, 400, "action must be 'add' or 'remove'");
   }
   const trackId = String(body.track_id || '');
-  if (!META[trackId]) return lib.sendError(res, 400, 'unknown track');
+  if (!META[trackId]) {
+    let known = false;
+    try {
+      const live = await require('./_ssr').getLibrary();
+      known = Boolean(live && live.byId && live.byId.get(trackId));
+    } catch (e) { /* baked snapshot stands */ }
+    if (!known) return lib.sendError(res, 400, 'unknown track');
+  }
   try {
     const playlist = await load(id);
     if (!playlist) return lib.sendError(res, 404, 'playlist not found');
