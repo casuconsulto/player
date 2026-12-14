@@ -155,6 +155,18 @@ async function handlePost(req, res) {
       source: 'local',
     };
   }
+  if (!meta && trackId && typeof body.title === 'string' && body.title.trim()) {
+    // live-merged track newer than baked _meta (pond ingestion grows
+    // library without redeploy): client metadata, sanitized, same
+    // trust level as local files. without this heartbeat 400s and
+    // /np goes stale for every newly ingested track.
+    const clean = (v) => (typeof v === 'string'
+      ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ')
+          .trim().slice(0, 200)
+      : '');
+    meta = { title: clean(body.title), artist: clean(body.artist),
+      source: clean(body.source) || 'library' };
+  }
   if (!meta) return lib.sendError(res, 400, 'unknown track');
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   // identity decides the key: a valid oz token writes player:now:oz,

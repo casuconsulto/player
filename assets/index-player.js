@@ -706,8 +706,9 @@
       duration: Math.round(duration * 10) / 10,
       started_at: nowStartedAt,
       cover_url: (t && t.cover) ? t.cover : null,
-      title: t && t.local ? t.title : undefined,
-      artist: t && t.local ? t.artist : undefined,
+      title: t ? t.title : undefined,
+      artist: t ? t.artist : undefined,
+      source: t ? t.source : undefined,
       listen_url: t && t.local ? '/local/' : '/listen/' + currentId + '/',
       // queue/shuffle/repeat ride along for the /remote/ page (the
       // state it renders): 1-based position, total, shuffle on/off,

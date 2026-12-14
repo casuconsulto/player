@@ -17,8 +17,8 @@
   if (navigator.sendBeacon) {
     var origBeacon = navigator.sendBeacon.bind(navigator);
     navigator.sendBeacon = function (url, data) {
-      var m = String(url).match(/^(?:https?:\/\/[^/]+)?\/api\/player(\/.*)?$/);
-      return origBeacon(m ? base + (m[1] || '') : url, data);
+      var m = String(url).match(/^(?:https?:\/\/[^/]+)?\/api\/player(\/[^?#]*)?(\?[^#]*)?$/);
+      return origBeacon(m ? base + (m[1] || '') + (m[2] || '') : url, data);
     };
   }
   if (!window.fetch) return;
@@ -26,9 +26,9 @@
   window.fetch = function (input, init) {
     try {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
-      var m = url.match(/^(?:https?:\/\/[^/]+)?\/api\/player(\/.*)?$/);
+      var m = url.match(/^(?:https?:\/\/[^/]+)?\/api\/player(\/[^?#]*)?(\?[^#]*)?$/);
       if (m) {
-        var next = base + (m[1] || '');
+        var next = base + (m[1] || '') + (m[2] || '');
         if (typeof input === 'string') return orig(next, init);
         return orig(new Request(next, input), init);
       }
