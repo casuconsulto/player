@@ -71,6 +71,13 @@
 // close form { view_id, close:true }, validated against the
 // contract caps; button/field submissions return as results
 // kind:'view' on the same result channel.
+// hub lifecycle (oz dec 15 2026 ~17:07): cmd '__hub' (command
+// key only) carries { action: 'update'|'reload', reason? } --
+// explicit mcp-triggered casu-deck self-update / in-place
+// reload. the daemon always gates it behind an approval card
+// (lifecycle never auto-approves) and posts the outcome on
+// the result channel when the shell reports done. distinct
+// from the manifest watcher, which only swaps presentation.
 
 const crypto = require('crypto');
 const lib = require('./_lib');
@@ -355,6 +362,25 @@ function validView(body) {
   return out;
 }
 
+// hub lifecycle (dec 15 ~17:07): action enum + optional
+// reason shown on the approval card. only contract keys
+// survive.
+const HUB_CMD = '__hub';
+const HUB_ACTIONS = ['update', 'reload'];
+const HUB_REASON_MAX = 500;
+
+function validHub(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  if (!HUB_ACTIONS.includes(body.action)) return null;
+  const out = { action: body.action };
+  if (body.reason !== undefined) {
+    if (typeof body.reason !== 'string'
+        || body.reason.length > HUB_REASON_MAX) return null;
+    if (body.reason) out.reason = body.reason;
+  }
+  return out;
+}
+
 function validArgs(cmd, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
   const out = {};
@@ -468,19 +494,22 @@ async function handlePost(req, res) {
   const origin = viaKey ? 'mcp' : 'remote';
   const cmd = String(body.cmd || '');
   let args;
-  if (cmd === DIALOGUE_CMD || cmd === VIEW_CMD) {
-    // dialogues/views are an agent surface; oz's remote page has
-    // no business asking oz questions or pinning panels through
-    // his own session.
+  if (cmd === DIALOGUE_CMD || cmd === VIEW_CMD || cmd === HUB_CMD) {
+    // dialogues/views/hub-lifecycle are an agent surface; oz's
+    // remote page has no business asking oz questions, pinning
+    // panels, or updating the shell through his own session.
     if (!viaKey) {
       return lib.sendError(res, 403,
-        (cmd === DIALOGUE_CMD ? 'dialogue' : 'view')
+        (cmd === DIALOGUE_CMD ? 'dialogue'
+          : cmd === VIEW_CMD ? 'view' : 'hub')
         + ' requires command key');
     }
-    args = cmd === DIALOGUE_CMD ? validDialogue(body) : validView(body);
+    args = cmd === DIALOGUE_CMD ? validDialogue(body)
+      : cmd === VIEW_CMD ? validView(body) : validHub(body);
     if (args === null) {
       return lib.sendError(res, 400,
-        cmd === DIALOGUE_CMD ? 'bad dialogue' : 'bad view');
+        cmd === DIALOGUE_CMD ? 'bad dialogue'
+          : cmd === VIEW_CMD ? 'bad view' : 'bad hub action');
     }
   } else {
     if (!Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
@@ -505,10 +534,12 @@ async function handlePost(req, res) {
     // normal commands keep the 60s staleness bound.
     max_age_ms: cmd === DIALOGUE_CMD
       ? args.timeout_secs * 1000
-      : cmd === VIEW_CMD
-        ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
-          DIALOGUE_TIMEOUT_MAX) * 1000
-        : lib.CMD_MAX_AGE_MS,
+      : cmd === HUB_CMD
+        ? DIALOGUE_TIMEOUT_MAX * 1000
+        : cmd === VIEW_CMD
+          ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
+            DIALOGUE_TIMEOUT_MAX) * 1000
+          : lib.CMD_MAX_AGE_MS,
     created_at: new Date().toISOString(),
     ...(resolved.broadcast ? { broadcast: true } : {}),
     ...(resolved.sid ? { target_sid: resolved.sid } : {}),
@@ -686,6 +717,8 @@ handler.validDialogue = validDialogue;
 handler.VIEW_CMD = VIEW_CMD;
 handler.validView = validView;
 handler.clampDialogueTimeout = clampDialogueTimeout;
+handler.HUB_CMD = HUB_CMD;
+handler.validHub = validHub;
 handler.RESULT_TTL_SECONDS = RESULT_TTL_SECONDS;
 
 module.exports = handler;

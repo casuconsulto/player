@@ -547,3 +547,44 @@ test('view mode append passes through, title optional', async () => {
   assert.strictEqual(body.cmds[1].args.mode, 'replace');
   assert.strictEqual(body.cmds[1].args.title, 'pond ingest');
 });
+
+test('hub: command key only, action/reason normalized', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer ' + 'k' };
+  assert.strictEqual((await post(
+    { token: OZ_TOKEN, cmd: '__hub', action: 'update' }))
+    .statusCode, 403, 'oz token cannot trigger hub lifecycle');
+  const res = await post(
+    { cmd: '__hub', action: 'update', reason: 'new build',
+      target: 'desktop', junk: true }, h);
+  assert.strictEqual(res.statusCode, 200);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  const entry = body.cmds[0];
+  assert.strictEqual(entry.cmd, '__hub');
+  assert.strictEqual(entry.origin, 'mcp');
+  assert.deepStrictEqual(entry.args,
+    { action: 'update', reason: 'new build' },
+    'only contract keys survive');
+  assert.strictEqual(entry.max_age_ms, 900 * 1000,
+    'delivery window at dialogue ceiling');
+});
+
+test('hub validation caps', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer ' + 'k' };
+  for (const bad of [
+    { cmd: '__hub' },
+    { cmd: '__hub', action: 'explode' },
+    { cmd: '__hub', action: 'reload', reason: 42 },
+    { cmd: '__hub', action: 'reload', reason: 'x'.repeat(501) },
+  ]) {
+    assert.strictEqual((await post(bad, h)).statusCode, 400,
+      JSON.stringify(bad).slice(0, 60));
+  }
+  assert.strictEqual((await post(
+    { cmd: '__hub', action: 'reload' }, h)).statusCode, 200);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds[0].args, { action: 'reload' });
+});
