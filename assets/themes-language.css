@@ -20,6 +20,67 @@
 
 @keyframes plblink{0%,49%{opacity:1}50%,100%{opacity:0}}
 
+/* material vars for the three local themes (dec 13, 2026 pilot).
+   hub/bbs/terminal colors come from the local generator
+   (tools/generate_themes.py -> assets/themes.css), which emits
+   no canonical --theme-* material vars; rather than teach it
+   (or override its hand-set colors with central ones), their
+   material vars are hand-set here, in the file that already
+   owns their reskin language. values preserve the current
+   player look: square corners, dotted settings separators,
+   10px rows, hard offset panel shadow. hub's texture kind is
+   halftone (its central definition) but the image stays none:
+   the hub block below already paints the halftone field on
+   body, and material.css's body::before layer would double it.
+   this file links after material.css and its
+   :root[data-theme=...] rules outrank material.css's
+   one-class/element-deep roles, so where the language below
+   restates a border/shadow/heading it still wins — the vars
+   feed the surfaces the language doesn't restate (settings
+   rows, panels, controls via build.py's --mat-* aliases). */
+:root[data-theme="hub"]{
+  --theme-card-border-width:2px;--theme-border-panel-style:solid;
+  --theme-border-width:1px;--theme-border-control-style:solid;
+  --theme-border-separator-style:dotted;
+  --theme-radius-card:0px;--theme-radius-control:0px;--theme-radius-sheet:0px;
+  --theme-card-shadow:4px 4px 0 var(--tint);
+  --theme-typography-heading-case:none;--theme-typography-heading-letter-spacing:.04em;
+  --theme-heading-text-shadow:2px 0 0 color-mix(in srgb,var(--pink) 38%,transparent),-2px 0 0 color-mix(in srgb,var(--cyan) 38%,transparent);
+  --theme-typography-button-case:none;--theme-typography-button-letter-spacing:0;
+  --theme-density-row-padding-y:10px;
+  --theme-texture-kind:halftone;--theme-texture-image:none;
+  --theme-texture-size:auto;--theme-texture-opacity:0;
+  --theme-motion-animation:none;
+}
+:root[data-theme="bbs"]{
+  --theme-card-border-width:3px;--theme-border-panel-style:double;
+  --theme-border-width:1px;--theme-border-control-style:solid;
+  --theme-border-separator-style:dotted;
+  --theme-radius-card:0px;--theme-radius-control:0px;--theme-radius-sheet:0px;
+  --theme-card-shadow:4px 4px 0 var(--tint);
+  --theme-typography-heading-case:none;--theme-typography-heading-letter-spacing:.04em;
+  --theme-heading-text-shadow:none;
+  --theme-typography-button-case:none;--theme-typography-button-letter-spacing:0;
+  --theme-density-row-padding-y:10px;
+  --theme-texture-kind:none;--theme-texture-image:none;
+  --theme-texture-size:auto;--theme-texture-opacity:0;
+  --theme-motion-animation:none;
+}
+:root[data-theme="terminal"]{
+  --theme-card-border-width:1px;--theme-border-panel-style:solid;
+  --theme-border-width:1px;--theme-border-control-style:solid;
+  --theme-border-separator-style:dotted;
+  --theme-radius-card:0px;--theme-radius-control:0px;--theme-radius-sheet:0px;
+  --theme-card-shadow:4px 4px 0 var(--tint);
+  --theme-typography-heading-case:none;--theme-typography-heading-letter-spacing:.04em;
+  --theme-heading-text-shadow:none;
+  --theme-typography-button-case:none;--theme-typography-button-letter-spacing:0;
+  --theme-density-row-padding-y:10px;
+  --theme-texture-kind:none;--theme-texture-image:none;
+  --theme-texture-size:auto;--theme-texture-opacity:0;
+  --theme-motion-animation:none;
+}
+
 /* the living background (assets/living-background.css, ported from
    the hub's shared files) needs --acc for its breathing pulse
    gradient. hub's accent is its green. */

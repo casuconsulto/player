@@ -512,6 +512,64 @@
     // private mode: no persistence — mint a per-load id instead.
     if (!sessionId) sessionId = mintSid();
   }
+  // device session tag (dec 13, docs/session-targeting.md): launch
+  // url ?device=desktop&label=desktop-remote persists + strips;
+  // settings editor writes the same key. untagged class by ua.
+  var DEVICE_KEY = 'player:device';
+  function deviceTag() {
+    var tag = null;
+    try { tag = JSON.parse(window.localStorage.getItem(DEVICE_KEY) || 'null'); } catch (e) {}
+    try {
+      var q = new URLSearchParams(window.location.search);
+      if (q.get('device') || q.get('label')) {
+        tag = { device_class: q.get('device') || (tag && tag.device_class),
+                label: q.get('label') || (tag && tag.label) };
+        window.localStorage.setItem(DEVICE_KEY, JSON.stringify(tag));
+        q.delete('device'); q.delete('label');
+        var qs = q.toString();
+        window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+      }
+    } catch (e) {}
+    var cls = tag && ['desktop', 'mobile', 'web'].indexOf(tag.device_class) >= 0
+      ? tag.device_class
+      : (/iphone|ipad|android|mobile/i.test(navigator.userAgent) ? 'mobile' : 'web');
+    return { device_class: cls, label: (tag && tag.label) || cls };
+  }
+  var device = deviceTag();
+  window.__playerDevice = { tag: function () { return device; }, sid: function () { return sessionId; } };
+  // auto-login handoff (dec 13, 2026): the desktop remote launches
+  // this window at /#oz-handoff=<code>, a 60s single-use code minted
+  // from its oz token (api/player/_handoff.js). fragment, so the
+  // code never reaches server logs; strip it before anything else,
+  // exchange it, store the session like a passcode login would.
+  (function handoffLogin() {
+    var m = /[#&]oz-handoff=([0-9a-f]{32})/.exec(window.location.hash || '');
+    if (!m) return;
+    try {
+      window.history.replaceState(null, '',
+        window.location.pathname + window.location.search);
+    } catch (e) { /* fragment stays; code is single-use anyway */ }
+    fetch('/api/player/handoff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: m[1] }),
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.ok && j.token) {
+        try {
+          window.localStorage.setItem(OZ_TOKEN_KEY, j.token);
+          window.localStorage.setItem('player:knownOz', '1');
+        } catch (e) { /* private mode: session won't persist */ }
+        // reload so oz-only ui + identity pick the session up cleanly;
+        // the fragment is already stripped, so this cannot loop.
+        window.location.reload();
+      } else if (window.__playerToast) {
+        window.__playerToast('auto-login failed -- log in from settings');
+      }
+    }).catch(function () {
+      if (window.__playerToast)
+        window.__playerToast('auto-login failed -- log in from settings');
+    });
+  })();
   function ozToken() {
     try { return window.localStorage.getItem(OZ_TOKEN_KEY) || ''; }
     catch (e) { return ''; }
@@ -648,8 +706,9 @@
       duration: Math.round(duration * 10) / 10,
       started_at: nowStartedAt,
       cover_url: (t && t.cover) ? t.cover : null,
-      title: t && t.local ? t.title : undefined,
-      artist: t && t.local ? t.artist : undefined,
+      title: t ? t.title : undefined,
+      artist: t ? t.artist : undefined,
+      source: t ? t.source : undefined,
       listen_url: t && t.local ? '/local/' : '/listen/' + currentId + '/',
       // queue/shuffle/repeat ride along for the /remote/ page (the
       // state it renders): 1-based position, total, shuffle on/off,
@@ -661,6 +720,8 @@
     };
     var idf = identityFields();
     payload.sid = idf.sid;
+    payload.device_class = device.device_class;
+    payload.label = device.label;
     if (idf.oztoken) payload.oztoken = idf.oztoken;
     var body = JSON.stringify(payload);
     if (beacon && navigator.sendBeacon) {
@@ -1450,7 +1511,10 @@
   function pollRemoteCommands() {
     var tok = ozToken();
     if (!tok) return;
-    fetch('/api/player/command?oztoken=' + encodeURIComponent(tok))
+    fetch('/api/player/command?oztoken=' + encodeURIComponent(tok)
+      + '&sid=' + encodeURIComponent(sessionId)
+      + '&class=' + encodeURIComponent(device.device_class)
+      + '&label=' + encodeURIComponent(device.label))
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (!d || !d.ok) return;
@@ -1618,6 +1682,9 @@
       fsDownload.textContent = saved
         ? 'saved for offline — remove' : 'download for offline';
     }
+    // share surfaces need a public link: local files have none.
+    if (fsShare) fsShare.hidden = !t || !!t.local;
+    if (fsCopy) fsCopy.hidden = !t || !!t.local;
     if (fsRemix) {
       // remix (dec 11, 2026): oz-token browsers only, current
       // track, never local files. visitors keep fs-share.
@@ -1762,6 +1829,64 @@
       showToast('copy not available here');
     }
   }
+  // ---- share sheet (dec 13, 2026) --------------------------------------
+  // one entry point, full vs short link chosen inside: full is the
+  // semantic /listen/<id>/, short is /listen/<8-char>/. copy always;
+  // native share offered when the platform has it. visitor-safe —
+  // remix stays its own oz-only entry. local files have no public
+  // link, so the sheet refuses with the reason instead of copying
+  // a dead url.
+  var shareSheet = null;
+  function closeShareSheet() {
+    if (shareSheet) { shareSheet.remove(); shareSheet = null; }
+  }
+  function shareUrl(t, short) {
+    return SITE_ORIGIN + '/listen/' + (short ? t.shortId : t.id) + '/';
+  }
+  function openShareSheet(id) {
+    var t = tracks[id];
+    if (!t) return;
+    if (t.local) { showToast('local files have no public link to share'); return; }
+    closeShareSheet();
+    closeCtx();
+    shareSheet = document.createElement('div');
+    shareSheet.id = 'share-sheet';
+    shareSheet.setAttribute('role', 'dialog');
+    shareSheet.setAttribute('aria-label', 'share track');
+    var h = document.createElement('h3');
+    h.textContent = 'share — ' + t.title;
+    shareSheet.appendChild(h);
+    var sub = document.createElement('p');
+    sub.className = 'sub';
+    sub.textContent = shareUrl(t, false);
+    shareSheet.appendChild(sub);
+    function addBtn(label, fn, disabled) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      if (disabled) b.disabled = true;
+      b.addEventListener('click', function () { closeShareSheet(); fn(); });
+      shareSheet.appendChild(b);
+      return b;
+    }
+    addBtn('copy full link', function () { copyLink(id); });
+    addBtn(t.shortId ? 'copy short link' : 'copy short link (none yet)',
+      function () { copyShortLink(id); }, !t.shortId);
+    if (navigator.share) {
+      addBtn('share full link…', function () {
+        navigator.share({ title: 'la.playa — ' + t.title, url: shareUrl(t, false) })
+          .catch(function () { /* dismissed */ });
+      });
+      if (t.shortId) addBtn('share short link…', function () {
+        navigator.share({ title: 'la.playa — ' + t.title, url: shareUrl(t, true) })
+          .catch(function () { /* dismissed */ });
+      });
+    }
+    var close = addBtn('close', function () {});
+    close.className = 'close';
+    document.body.appendChild(shareSheet);
+  }
+  window.__share = { open: openShareSheet, close: closeShareSheet };
   function copyPlaylistLink(id) {
     // the share target is the /playlist/<id> page: the playlist,
     // full-screen player, no library browsing needed.
@@ -2229,11 +2354,8 @@
           : 'share to tacitus · remix on suno (not on suno yet)',
          function () { closeCtx(); shareTrack(id); }]);
       }
-      items.push(['copy track link', function () {
-        closeCtx(); copyLink(id);
-      }]);
-      items.push(['copy short link', function () {
-        closeCtx(); copyShortLink(id);
+      items.push(['share…', function () {
+        closeCtx(); openShareSheet(id);
       }]);
     }
     items.push(['select multiple', function () { closeCtx(); enterSelect(id); }]);
@@ -3612,7 +3734,7 @@
   if (fsRepeat) fsRepeat.addEventListener('click', cycleRepeat);
   if (fsShare) fsShare.addEventListener('click', function () { if (currentId) shareTrack(currentId); });
   if (fsRemix) fsRemix.addEventListener('click', function () { if (currentId) openRemixConfirm(currentId); });
-  if (fsCopy) fsCopy.addEventListener('click', function () { if (currentId) copyLink(currentId); });
+  if (fsCopy) fsCopy.addEventListener('click', function () { if (currentId) openShareSheet(currentId); });
   if (fsDownload) fsDownload.addEventListener('click', function () {
     if (!currentId || !window.PlayerOffline) return;
     var t = tracks[currentId];
@@ -3682,9 +3804,15 @@
   // called at load and from afterSwap, so it tracks both direct
   // loads and spa navigation.
   function applyHeaderForPage() {
-    var onSettings = (window.location.pathname || '').indexOf('/settings/') === 0;
-    if (filterBtn) filterBtn.hidden = onSettings;
-    if (selToggle) selToggle.hidden = onSettings;
+    // every spa shell page now bakes the full header cluster (a
+    // plain-header entry page used to strand later pages iconless,
+    // dec 13 2026); filter+select hide where there is no track
+    // list to filter or select: settings, recaps, now.
+    var path = window.location.pathname || '';
+    var noList = path.indexOf('/settings/') === 0 ||
+      path.indexOf('/recaps/') === 0 || path.indexOf('/now/') === 0;
+    if (filterBtn) filterBtn.hidden = noList;
+    if (selToggle) selToggle.hidden = noList;
   }
   // artist/album pages get a download-all for the list on the page
   // (group download where the ui already groups; the index groups

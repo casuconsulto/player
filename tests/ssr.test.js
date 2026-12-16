@@ -28,10 +28,11 @@ test('index renders groups with every suno/yin row and sc artist rows', async ()
     assert.ok(r.body.includes(`data-group="${g}"`), g);
   assert.ok(r.body.includes('id="spa-content"'));
   const rows = (r.body.match(/class="t has-artist"/g) || []).length;
-  // index rows: suno groups + suno-added + yung innanet
+  // index rows: suno groups + suno-added + yung innanet + stems
   // (soundcloud/youtube are artist rows, expanded client-side)
   const expected = tracks.filter(
-    (t) => t.source === 'suno' || t.source === 'yung-innanet').length;
+    (t) => t.source === 'suno' || t.source === 'yung-innanet'
+      || t.source === 'stems').length;
   assert.strictEqual(rows, expected);
 });
 
@@ -163,4 +164,21 @@ test('build.py no longer writes page trees', () => {
       'build.py still writes ' + tree);
   assert.ok(build.includes('_ssr-templates.js'));
   assert.ok(build.includes('_tracks.js'));
+});
+
+test('spa shell pages carry the header icon cluster (dec 13)', async () => {
+  // the shell header survives spa navigation; a plain-header entry
+  // page (settings/artists/...) stranded later pages iconless.
+  for (const p of ['/', '/files/', '/artists/', '/albums/']) {
+    const r = await ssr.renderPage(p);
+    assert.ok(r.body.includes('id="filter-btn"'), p);
+    assert.ok(r.body.includes('id="more-menu"'), p);
+  }
+  for (const p of ['settings', 'recaps', 'now']) {
+    const html = fs.readFileSync(path.join(ROOT, p, 'index.html'), 'utf8');
+    assert.ok(html.includes('id="filter-btn"'), p);
+  }
+  const css = fs.readFileSync(path.join(ROOT, 'assets/style.css'), 'utf8');
+  assert.ok(css.includes('scrollbar-width:thin'), 'themed scrollbars');
+  assert.ok(css.includes('::-webkit-scrollbar{width:8px'), 'webkit scrollbar');
 });

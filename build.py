@@ -247,7 +247,7 @@ def load_added():
     for e in data:
         for k in ("id", "title", "artist", "duration", "audio_url", "source"):
             assert k in e, f"added entry missing {k}: {e}"
-        assert e["source"] in ("youtube", "soundcloud", "suno"), f"bad added source: {e['source']}"
+        assert e["source"] in ("youtube", "soundcloud", "suno", "stems"), f"bad added source: {e['source']}"
         if e["id"] in seen:
             print(f"warn: duplicate added id {e['id']}, keeping first", file=sys.stderr)
             continue
@@ -409,7 +409,7 @@ for e in added:
     dur_s = float(e["duration"])
     if dur_s > 10000:  # milliseconds, not seconds
         dur_s = dur_s / 1000.0
-    slug_prefix = {"youtube": "yt-", "soundcloud": "sc-", "suno": "suno-"}[e["source"]]
+    slug_prefix = {"youtube": "yt-", "soundcloud": "sc-", "suno": "suno-", "stems": "stems-"}[e["source"]]
     tracks.append({
         "id": e["id"],
         "slug": slug_prefix + e["id"].split(":", 1)[1],
@@ -460,7 +460,9 @@ su_added = sorted([t for t in tracks if t["source"] == "suno" and t.get("added")
                   key=lambda t: t.get("created_at") or "", reverse=True)
 # yung innanet: the loader's order already (album, then track number).
 yin = [t for t in tracks if t["source"] == "yung-innanet"]
-tracks = sc + su_v45 + su_pub + su_added + yt + yin
+stems = sorted([t for t in tracks if t["source"] == "stems"],
+               key=lambda t: (t.get("album") or "", t.get("track_number") or 0, t["title"].lower()))
+tracks = sc + su_v45 + su_pub + su_added + yt + yin + stems
 
 # next/prev links follow data.json order
 for i, t in enumerate(tracks):
@@ -600,7 +602,7 @@ with open(os.path.join(SRC, "api/player/_ids.js"), "w") as f:
 # duration_ms/permalink_url/suno_clip_id ride along for the remix
 # route (dec 11, 2026): the bidipoqo job payload carries the song
 # context server-side, resolved from here, never from the client.
-meta = {t["id"]: {"title": t["title"], "artist": t["artist"], "source": t["source"], "cover_url": t.get("cover_url"), "short_id": t["short_id"], "album": t.get("album"), "audio_url": t.get("audio_url"), "duration_ms": t.get("duration_ms"), "permalink_url": t.get("permalink_url"), "suno_clip_id": t.get("suno_clip_id")} for t in tracks}
+meta = {t["id"]: {"title": t["title"], "artist": t["artist"], "source": t["source"], "cover_url": t.get("cover_url"), "short_id": t["short_id"], "album": t.get("album"), "audio_url": t.get("audio_url"), "duration_ms": t.get("duration_ms"), "permalink_url": t.get("permalink_url"), "suno_clip_id": t.get("suno_clip_id"), "suno_group": t.get("suno_group")} for t in tracks}
 with open(os.path.join(SRC, "api/player/_meta.js"), "w") as f:
     f.write("// track metadata for the play api (generated from the combined index).\n")
     f.write("module.exports = " + json.dumps(meta) + ";\n")
@@ -622,6 +624,18 @@ CSS = """:root{--bg:#050505;--pane:#0b0b0a;--pane2:#0e0e0c;--row:#111010;--line:
    player vars, so they follow theme + palette automatically.
    attention has no player var; amber is the closest signal. */
 :root{--theme-background:var(--bg);--theme-surface:var(--pane);--theme-surface-raised:var(--pane2);--theme-separator:var(--row);--theme-border:var(--line);--theme-border-strong:var(--line-strong);--theme-dim:var(--dim);--theme-text:var(--text);--theme-muted:var(--muted);--theme-positive:var(--green);--theme-warning:var(--amber);--theme-attention:var(--amber);--theme-highlight:var(--pink);--theme-info:var(--cyan);--theme-danger:var(--red);--theme-tint:var(--tint);--theme-tint-active:var(--tint2);--theme-on-positive:var(--on-green);--theme-on-info:var(--on-cyan);--theme-on-highlight:var(--on-pink)}
+/* material role aliases (dec 13, 2026 pilot): --mat-* is this
+   stylesheet's vocabulary for the canonical --theme-* material
+   vars the vendored theme css emits (panel/control/separator
+   border roles, card radius/shadow, heading case/spacing/shadow,
+   density, texture). fallbacks are playa's material (dotted
+   panel + separator, solid controls), so a theme with no
+   material vars still renders playa-shaped. hub/bbs/terminal
+   hand-set the canonical vars in themes-language.css.
+   --mat-motion is deliberately NOT the theme motion token: that
+   token is the texture animation (7s tracking drift), not a ui
+   transition duration. */
+:root{--mat-panel-border-width:var(--theme-card-border-width,1px);--mat-panel-border-style:var(--theme-border-panel-style,dotted);--mat-panel-radius:var(--theme-radius-card,0px);--mat-panel-shadow:var(--theme-card-shadow,4px 4px 0 var(--tint));--mat-control-border-width:var(--theme-border-width,1px);--mat-control-border-style:var(--theme-border-control-style,solid);--mat-separator-border-width:var(--theme-border-width,1px);--mat-separator-border-style:var(--theme-border-separator-style,dotted);--mat-surface-texture:var(--theme-texture-image,none);--mat-surface-texture-size:var(--theme-texture-size,auto);--mat-heading-letter-spacing:var(--theme-typography-heading-letter-spacing,.04em);--mat-heading-case:var(--theme-typography-heading-case,lowercase);--mat-heading-shadow:var(--theme-heading-text-shadow,none);--mat-density-row-padding:var(--theme-density-row-padding-y,10px);--mat-motion:.15s}
 /* theme vars: the base :root above holds the hub defaults (the global
    default). --mono is gohufont: gohu is the default font for the
    entire site (oz, Dec 10) — every project starts on gohu unless a
@@ -629,12 +643,39 @@ CSS = """:root{--bg:#050505;--pane:#0b0b0a;--pane2:#0e0e0c;--row:#111010;--line:
    rules in assets/themes.css override the colors per theme and per
    palette; :root[data-font] rules in assets/fonts.css swap --mono.
    playa's rule is vendored from the central themes repo
-   (ozmos343/themes) as assets/themes-playa.css, linked after
-   themes.css. the reskin layer lives in assets/themes-language.css
-   (linked after both): hub/bbs/terminal restate the chrome there,
-   playa is this base. (the old .fs-art border line this comment used to
+   (ozmos343/themes) as assets/themes-playa.css, and the other
+   twelve catalogue themes as assets/themes-central.css, both
+   linked after themes.css (full 16-theme parity, dec 13, 2026
+   material pilot). assets/material.css (vendored from the same
+   repo) links after them and binds the canonical --theme-*
+   material vars to generic roles; the --mat-* aliases below map
+   those vars onto this stylesheet's components (settings surface
+   especially). the reskin layer lives in
+   assets/themes-language.css (linked after material.css, higher
+   specificity): hub/bbs/terminal restate the chrome there and
+   hand-set their material vars, the rest ride this base with
+   their vendored colors + structure tokens. (the old .fs-art border line this comment used to
    protect is gone — the art-border branch removed it.) */
 *{box-sizing:border-box}
+/* themed scrollbars site-wide (oz, dec 13 2026): native chrome bars
+   are off-theme and painful on the track/fullscreen pages. thin,
+   accent-tinted thumb on transparent track, theme vars so every
+   theme/palette follows. firefox via scrollbar-*, webkit via
+   pseudo-elements; containers (lyrics, drawer, queue) inherit. */
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--cyan) 45%,transparent) transparent}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--cyan) 45%,transparent);border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:var(--cyan)}
+::-webkit-scrollbar-corner{background:transparent}
+/* share sheet: full vs short link, copy or native share */
+#share-sheet{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--pane);border:1px solid var(--green);padding:16px;z-index:95;max-width:90vw;width:360px}
+#share-sheet h3{margin:0 0 4px;color:var(--green);font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#share-sheet .sub{margin:0 0 12px;word-break:break-all}
+#share-sheet button{display:block;width:100%;background:none;border:0;color:var(--text);font:inherit;cursor:pointer;padding:10px 8px;text-align:left}
+#share-sheet button:hover{background:var(--tint);color:var(--green)}
+#share-sheet button:disabled{color:var(--dim);cursor:default}
+#share-sheet .close{color:var(--muted)}
 /* bottom padding must clear the fixed now-playing bar, which runs to
    three rows tall on narrow screens (~168px: buttons, wrapped queue
    button, seek), or the last rows of a list sit under the bar and
@@ -646,9 +687,9 @@ a:hover{color:var(--green);text-decoration:underline}
 h1{color:var(--green);font-size:clamp(28px,6vw,56px);margin:24px 0 4px;letter-spacing:.04em}
 h1.glitch{animation:flick 9s infinite}
 @keyframes flick{0%,93%,96%,100%{opacity:1}94%,95%{opacity:.55}}
-h2{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
+h2{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);padding-bottom:4px}
 h2 .count{color:var(--cyan);font-size:14px}
-details.group summary.ghead{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px;cursor:pointer;list-style:none}
+details.group summary.ghead{color:var(--pink);font-size:20px;margin:32px 0 8px;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);padding-bottom:4px;cursor:pointer;list-style:none}
 details.group summary.ghead::-webkit-details-marker{display:none}
 details.group summary.ghead::before{content:"▸  ";color:var(--cyan)}
 details.group[open] summary.ghead::before{content:"▾  ";color:var(--cyan)}
@@ -697,7 +738,7 @@ select,input[type=number]{background:var(--pane);color:var(--text);border:1px so
 table.stats{border-collapse:collapse;margin:16px 0;max-width:640px;width:100%}
 table.stats td,table.stats th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}
 table.stats td.n,table.stats th.n{text-align:right;color:var(--cyan)}
-.empty{border:1px dashed var(--line-strong);padding:24px;margin:24px 0;color:var(--muted);max-width:640px}
+.empty{border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);border-radius:var(--mat-panel-radius);padding:24px;margin:24px 0;color:var(--muted);max-width:640px}
 .visually-hidden{position:absolute;width:1px;height:1px;margin:0;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 [hidden]{display:none!important}
 ul.tracks li.playing a.t{color:var(--green)}
@@ -848,35 +889,100 @@ ul.tracks li.playing{background:var(--tint2)}
 ul.tracks li.selected{background:var(--tint);outline:1px solid var(--green)}
 ul.tracks li.pg-hidden{display:none}
 .pg-sentinel{color:var(--muted);font-size:12px}
-/* settings */
-#settings{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
-#settings h2{margin:0 0 8px;border:0}
-#settings .set-row{margin:10px 0;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-#settings label{cursor:pointer}
-#settings input[type=radio],#settings input[type=checkbox]{accent-color:var(--green);width:18px;height:18px}
-#settings button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
-#settings button:hover{border-color:var(--green);color:var(--green)}
+/* settings page (redesign dec 13, 2026 — oz: native chrome felt
+   imported from win3). section cards, label-left/control-right
+   rows, custom toggles + range sliders in theme vars so every
+   theme reskins it. ids/functionality unchanged. */
+/* material roles (dec 13, 2026 pilot): panels / controls /
+   separators / headings bind to the --mat-* aliases of the
+   canonical material vars (defined at :root above), so the
+   settings surface reskins with the theme's material — playa
+   dotted, vhs dashed separators + chroma headings, gameboy/lsdj
+   3px solid + hard shadow, paper dotted + ruled texture. */
+#oz-login,#device-session,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{
+  margin:20px 0;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);
+  border-radius:var(--mat-panel-radius);
+  background:var(--pane);background-image:var(--mat-surface-texture);background-size:var(--mat-surface-texture-size);
+  padding:18px 20px 14px;box-shadow:var(--mat-panel-shadow)}
+#oz-login h2,#device-session h2,#settings h2,#shortcuts h2,#keybinds h2,#library-tags h2,#storage h2,#audio h2,#appearance h2{
+  margin:0 0 14px;border:0;padding:0 0 8px;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);
+  color:var(--green);text-transform:var(--mat-heading-case);letter-spacing:var(--mat-heading-letter-spacing);text-shadow:var(--mat-heading-shadow)}
+#oz-login h2::before,#device-session h2::before,#settings h2::before,#shortcuts h2::before,#keybinds h2::before,#library-tags h2::before,#storage h2::before,#audio h2::before,#appearance h2::before{content:"▸ ";color:var(--pink)}
+.set-row{margin:0;padding:var(--mat-density-row-padding) 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap;border-bottom:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line)}
+.set-row:last-child{border-bottom:0}
+.set-row>label:first-child,.set-row>span:first-child{min-width:150px;color:var(--text)}
+.set-row label{cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+#oz-login button,#settings button,#keybinds button,#library-tags button,#storage button,#audio button,#appearance button{
+  background:transparent;color:var(--cyan);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;
+  cursor:pointer;padding:7px 14px;min-height:38px;text-transform:lowercase}
+#oz-login button:hover,#settings button:hover,#keybinds button:hover,#library-tags button:hover,#storage button:hover,#audio button:hover,#appearance button:hover{
+  border-color:var(--green);color:var(--green);background:var(--tint)}
+/* custom toggle switch for checkboxes */
+.set-row input[type=checkbox]{appearance:none;-webkit-appearance:none;width:44px;height:24px;flex:none;
+  border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);background:var(--bg);cursor:pointer;position:relative;margin:0;transition:background var(--mat-motion)}
+.set-row input[type=checkbox]::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;
+  background:var(--cyan);transition:left .15s,background .15s}
+.set-row input[type=checkbox]:checked{background:var(--tint);border-color:var(--green)}
+.set-row input[type=checkbox]:checked::after{left:22px;background:var(--green)}
+.set-row input[type=checkbox]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+/* radio pills */
+.set-row input[type=radio]{appearance:none;-webkit-appearance:none;width:18px;height:18px;flex:none;margin:0;
+  border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);border-radius:50%;background:var(--bg);cursor:pointer;position:relative}
+.set-row input[type=radio]:checked{border-color:var(--green)}
+.set-row input[type=radio]:checked::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--green)}
+.set-row input[type=radio]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+/* themed range sliders */
+.set-row input[type=range]{appearance:none;-webkit-appearance:none;flex:1 1 160px;max-width:340px;height:24px;background:transparent;cursor:pointer}
+.set-row input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--line-strong)}
+.set-row input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;
+  background:var(--bg);border:2px solid var(--green);border-radius:0}
+.set-row input[type=range]::-moz-range-track{height:4px;background:var(--line-strong)}
+.set-row input[type=range]::-moz-range-thumb{width:14px;height:14px;background:var(--bg);border:2px solid var(--green);border-radius:0}
+.set-row input[type=range]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+.set-row select,.set-row input[type=number],.set-row input[type=text],.set-row input[type=password]{
+  background:var(--bg);color:var(--text);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;padding:8px 10px;min-height:38px}
+.set-row select:focus,.set-row input[type=number]:focus{outline:2px solid var(--pink);outline-offset:1px}
+#audio .sub,#settings .sub{color:var(--muted);line-height:1.5}
+#audio-diagnostics{margin-top:12px;border-top:var(--mat-separator-border-width) var(--mat-separator-border-style) var(--line);padding-top:10px}
+#audio-diagnostics summary{cursor:pointer;color:var(--cyan);text-transform:lowercase;padding:6px 0}
+@media (max-width:600px){
+  #oz-login,#device-session,#settings,#shortcuts,#keybinds,#library-tags,#storage,#audio,#appearance{padding:14px 14px 10px}
+  .set-row{gap:10px}
+  .set-row>label:first-child,.set-row>span:first-child{min-width:0;flex:1 1 100%}
+  .set-row input[type=range]{max-width:none}
+}
+/* eq v2 (dec 13): graphic bands + parametric canvas */
+#eq-bands{display:flex;gap:4px;overflow-x:auto;padding:8px 2px;align-items:flex-end}
+.eq-band{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:34px}
+.eq-band-val{font-size:11px;color:var(--muted)}
+.eq-band-freq{font-size:11px;color:var(--cyan)}
+.eq-band-slider{writing-mode:vertical-lr;direction:rtl;width:24px;height:140px;accent-color:var(--green);cursor:pointer}
+#eq-band-count{width:64px;background:var(--pane);color:var(--fg,inherit);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;padding:4px 6px}
+#eq-canvas{width:100%;max-width:640px;height:auto;background:var(--pane);border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);border-radius:var(--mat-panel-radius);touch-action:none;cursor:crosshair}
+.eq-filter-chip.sel{border-color:var(--green);color:var(--green)}
+@media (max-width:600px){.eq-band-slider{height:110px}.eq-band{min-width:30px}}
+
 /* custom keybinds editor (assets/keybinds.js renders the rows) */
-#keybinds{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
+#keybinds{margin:24px 0;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);padding:12px 16px}
 #keybinds h2{margin:0 0 8px;border:0}
 .kb-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0}
 .kb-label{width:190px;color:var(--muted)}
 .kb-binds{display:flex;gap:6px;flex-wrap:wrap}
 .kb-chip{display:inline-flex}
-.kb-chip button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
+.kb-chip button{background:var(--pane);color:var(--cyan);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
 .kb-chip button:hover{border-color:var(--green);color:var(--green)}
 .kb-chip .kb-del{border-left:0;color:var(--red)}
 .kb-chip.kb-capturing button{border-color:var(--red);color:var(--red)}
-.kb-add,.kb-reset{background:transparent;color:var(--muted);border:1px solid var(--line-strong);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
+.kb-add,.kb-reset{background:transparent;color:var(--muted);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--line-strong);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px}
 .kb-add:hover,.kb-reset:hover{border-color:var(--green);color:var(--green)}
 .kb-fixed-note{color:var(--muted);font-size:12px}
 .kb-warn{color:var(--red)}
-.kb-warn button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px;margin-left:8px}
-.kb-reset-all{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px;margin-top:8px}
+.kb-warn button{background:var(--pane);color:var(--cyan);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;cursor:pointer;padding:4px 10px;min-height:32px;margin-left:8px}
+.kb-reset-all{background:var(--pane);color:var(--cyan);border:var(--mat-control-border-width) var(--mat-control-border-style) var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px;margin-top:8px}
 .kb-reset-all:hover{border-color:var(--green);color:var(--green)}
 /* font + theme picker (shared selector component mounts here;
    assets/appearance.js wires the mount + living-bg toggle) */
-#appearance{margin:24px 0;border:1px dashed var(--line-strong);padding:12px 16px}
+#appearance{margin:24px 0;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);padding:12px 16px}
 #appearance h2{margin:0 0 8px;border:0}
 /* full-screen player overlay — jetaudio-like: back nav on top, song
    info + art in the middle (scrolls), controls anchored to the bottom
@@ -972,7 +1078,7 @@ ul.queue li.played a.t{color:var(--muted)}
 .now-badge h2{margin:0 0 4px;font-size:22px;line-height:1.2}
 .now-badge .sub{margin:0 0 8px}
 .now-badge .meta{margin:8px 0 0}
-.now-art-ph{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;border:1px dashed var(--line-strong);color:var(--dim);font-size:64px;margin:0 0 12px}
+.now-art-ph{aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);color:var(--dim);font-size:64px;margin:0 0 12px}
 .now-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--dim);vertical-align:1px;margin-right:6px}
 .now-dot.now-playing{background:var(--green);animation:nowpulse 1.6s ease-in-out infinite}
 @keyframes nowpulse{0%,100%{opacity:1}50%{opacity:.3}}
@@ -998,7 +1104,7 @@ ul.queue li.played a.t{color:var(--muted)}
 .login-form button{align-self:flex-start;background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;font-weight:700;cursor:pointer;padding:12px 18px;min-height:48px}
 .login-form button:hover{border-color:var(--green);color:var(--green)}
 /* add page: search + download queue + disk */
-#add-disk{border:1px dashed var(--line-strong);padding:12px 16px;margin:16px 0;max-width:640px}
+#add-disk{border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--line-strong);border-radius:var(--mat-panel-radius);padding:12px 16px;margin:16px 0;max-width:640px}
 #add-disk .bar{height:10px;background:var(--pane2);margin:8px 0}
 #add-disk .bar i{display:block;height:100%;background:var(--green)}
 #add-delegates{max-width:640px;margin:0 0 16px}
@@ -1051,7 +1157,7 @@ ul.tracks li button.r-del:disabled{color:var(--dim);border-color:var(--line-stro
 #add-skipped-deleted .r-deleted-name{flex:1;min-width:0;color:var(--amber)}
 #add-skipped-deleted button.r-redownload{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;flex:none}
 #add-skipped-deleted button.r-redownload:disabled{color:var(--dim);border-color:var(--line-strong);cursor:default}
-#add-pass{border:1px dashed var(--pink);padding:16px;margin:16px 0;max-width:640px}
+#add-pass{border:var(--mat-panel-border-width) var(--mat-panel-border-style) var(--pink);border-radius:var(--mat-panel-radius);padding:16px;margin:16px 0;max-width:640px}
 #add-pass input{background:var(--pane);color:var(--text);border:1px solid var(--pink);padding:10px 12px;font:inherit;margin-right:8px}
 #add-pass button{background:var(--pink);color:var(--on-pink);border:0;font:inherit;font-weight:700;cursor:pointer;padding:10px 16px;min-height:44px}
 /* context menu + toast + multi-select bar */
@@ -1078,7 +1184,7 @@ ul.tracks li.dl-missing .dl-meta{color:var(--amber)}
 .offline-actions button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
 .offline-actions button:hover{border-color:var(--green);color:var(--green)}
 .offline-actions button.danger{color:var(--pink);border-color:var(--pink)}
-#local-drop{border:2px dashed var(--line-strong);padding:28px 16px;margin:16px 0;text-align:center;color:var(--muted)}
+#local-drop{border:2px var(--mat-panel-border-style) var(--line-strong);border-radius:var(--mat-panel-radius);padding:28px 16px;margin:16px 0;text-align:center;color:var(--muted)}
 #local-drop.dragging{border-color:var(--green);color:var(--green);background:var(--tint)}
 #local-drop label{color:var(--cyan);cursor:pointer;text-decoration:underline;min-height:44px;display:inline-flex;align-items:center}
 #local-input{max-width:100%;color:var(--text);font:inherit;margin-top:10px}
@@ -1126,13 +1232,19 @@ ul.artist-rows li ul.artist-tracks{margin:0 0 4px;padding-left:34px}
 @media (min-width:1024px){
 body{max-width:1200px}
 #filter{max-width:720px}
-/* library: track rows flow into two columns instead of one long strip.
+/* library: rows flow into two independent columns instead of one long
+   strip. css columns, not grid: grid rows are shared, so expanding
+   one artist stretched its row and left huge gaps in the other
+   columns (oz, dec 13 2026). columns expand only their own stack.
    nested lists stay single-column: the inline artist expansion sits
    inside a row and is too narrow to split. */
-ul.tracks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
-ul.artist-rows ul.tracks{display:block}
-ul.artist-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
-.album-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:32px}
+ul.tracks{columns:2;column-gap:32px}
+ul.tracks>li{break-inside:avoid}
+ul.artist-rows ul.tracks{columns:1}
+ul.artist-rows{columns:2;column-gap:32px}
+ul.artist-rows>li{break-inside:avoid}
+.album-list{columns:2;column-gap:32px}
+.album-list>li{break-inside:avoid}
 /* full-screen player: wider, art and info side by side. the art takes
    the left column and spans all rows; title, artist, buttons and
    lyrics stack in the right one. controls stay anchored at the bottom. */
@@ -1161,9 +1273,9 @@ html.qs-open #nowbar{right:min(420px,36vw)}
 }
 @media (min-width:1440px){
 body{max-width:1440px}
-ul.tracks{grid-template-columns:repeat(3,minmax(0,1fr))}
-ul.artist-rows{grid-template-columns:repeat(3,minmax(0,1fr))}
-.album-list{grid-template-columns:repeat(3,minmax(0,1fr))}
+ul.tracks{columns:3}
+ul.artist-rows{columns:3}
+.album-list{columns:3}
 #fs .fs-top,#fs .fs-mid,#fs .fs-bottom,#fs .fs-viz-ctl{max-width:1280px}
 }
 /* fullscreen visualizer: not full-bleed (the viz behind everything) —
@@ -1194,10 +1306,10 @@ with open(os.path.join(SRC, "assets/style.css"), "w") as f:
 #    from themes.casuconsulto.click/boot-snippet.txt — regenerate by
 #    re-fetching that url when definitions change) reads the
 #    casu-theme cookie and sets data-theme/data-palette/data-font on
-#    <html>. config rides on the script tag: host la.playa, only the
-#    four themes the player has structural css for, all 21 vendored
-#    font slugs, hub default. a cookie pick outside the four (e.g.
-#    paper from the dashboard) falls back to hub, cookie preserved.
+#    <html>. config rides on the script tag: host la.playa, the full
+#    16-theme catalogue (dec 13, 2026 parity + lsdj/nanoloop from
+#    trackist), all 21 vendored font slugs, hub default. a cookie
+#    pick outside the catalogue falls back to hub, cookie preserved.
 # 2. the legacy/columns script: with no casu-theme cookie yet, the
 #    pre-adoption player:* keys paint the stored pick (the adoption
 #    shim in assets/appearance.js transcribes them into the cookie
@@ -1208,7 +1320,7 @@ with open(os.path.join(SRC, "assets/style.css"), "w") as f:
 with open(os.path.join(SRC, "assets/theme-boot.js")) as _f:
     _BOOT_BODY = _f.read().strip()
 BOOT_SCRIPT = ('<script data-host="la.playa" data-default-theme="hub" '
-               'data-themes="hub,playa,bbs,terminal" '
+               'data-themes="hub,phosphor,terminal,bbs,classic,gameboy,c64,vhs,paper,midnight,synthwave,studio,helm,playa,lsdj,nanoloop" '
                'data-fonts="gohu,hack,3270,bigblueterm,daddytimemono,'
                'departuremono,fantasquesansm,heavydata,hurmit,'
                'iosevkatermslab,lekton,monofur,monoid,mononoki,mplus,'
@@ -1249,6 +1361,8 @@ def head(title, desc, url, og_img):
 <link rel="stylesheet" href="/assets/fonts.css" />
 <link rel="stylesheet" href="/assets/themes.css" />
 <link rel="stylesheet" href="/assets/themes-playa.css" />
+<link rel="stylesheet" href="/assets/themes-central.css" />
+<link rel="stylesheet" href="/assets/material.css" />
 <link rel="stylesheet" href="/assets/themes-language.css" />
 <link rel="stylesheet" href="/assets/living-background.css" />
 <link rel="stylesheet" href="https://themes.casuconsulto.click/selector.css" />
@@ -1310,8 +1424,16 @@ def track_li(t, search_extra, show_artist=False):
 # entirely, so a real artist who only arrives via a suno download got
 # no page at all. slugs must be unique.
 artist_names = sorted({t["artist"] for t in tracks})
-artist_slug = {a: slugify(a) for a in artist_names}
-assert len(set(artist_slug.values())) == len(artist_slug), "artist slug collision"
+artist_slug = {}
+_taken_slugs = set()
+for _a in artist_names:
+    _s = slugify(_a) or "artist"
+    _base, _n = _s, 2
+    while _s in _taken_slugs:
+        _s = f"{_base}-{_n}"
+        _n += 1
+    _taken_slugs.add(_s)
+    artist_slug[_a] = _s
 
 # every artist's tracks, in data.json order — for ozmos that is the
 # seed groups in order (v45 originals, then published), since the
@@ -1394,6 +1516,16 @@ def settings_markup():
 <p><button id="oz-logout" type="button" hidden>log out</button></p>
 <p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there.</p>
 </section>
+<section id="device-session">
+<h2>this device + sessions</h2>
+<p class="sub">each logged-in browser is a device session. remotes can target one class (the desktop remote controls only the desktop session) instead of whichever instance polls first.</p>
+<div class="set-row"><label for="device-label">this device label</label><input id="device-label" type="text" maxlength="48" aria-label="device label" /></div>
+<div class="set-row"><label for="device-class">this device class</label>
+<select id="device-class" aria-label="device class">
+<option value="desktop">desktop</option><option value="mobile">mobile</option><option value="web">web</option>
+</select></div>
+<div id="session-list" class="sub">sessions loading…</div>
+</section>
 <section id="settings">
 <h2>settings</h2>
 <div class="set-row"><span>tap a track:</span>
@@ -1443,12 +1575,36 @@ def settings_markup():
 </section>
 <section id="audio">
 <h2>audio — eq + crossfade</h2>
-<p class="sub">eq and crossfade run through webaudio (gain + 3-band eq) with the audio session claimed as playback — proven on ios dec 12, context stays running through lock/background. off = untouched playback, hard cuts exactly as before. once captured, toggling off only flattens the graph — reload the page to fully detach. on browsers without the audio session api (older ios) the graph works in the foreground but background playback may stop. the visualizer keeps its own shadow path either way.</p>
-<div class="set-row"><label><input type="checkbox" id="set-audio-eq" /> eq (3-band)</label></div>
-<div class="set-row"><label for="audio-eq-gain">gain</label><input id="audio-eq-gain" type="range" min="-12" max="12" step="1" value="0" aria-label="gain db" /><span id="audio-eq-gain-val">0 db</span></div>
-<div class="set-row"><label for="audio-eq-low">low</label><input id="audio-eq-low" type="range" min="-12" max="12" step="1" value="0" aria-label="low eq db" /><span id="audio-eq-low-val">0 db</span></div>
-<div class="set-row"><label for="audio-eq-mid">mid</label><input id="audio-eq-mid" type="range" min="-12" max="12" step="1" value="0" aria-label="mid eq db" /><span id="audio-eq-mid-val">0 db</span></div>
-<div class="set-row"><label for="audio-eq-high">high</label><input id="audio-eq-high" type="range" min="-12" max="12" step="1" value="0" aria-label="high eq db" /><span id="audio-eq-high-val">0 db</span></div>
+<p class="sub">eq and crossfade run through webaudio (graphic or parametric eq) with the audio session claimed as playback — proven on ios dec 12, context stays running through lock/background. off = untouched playback, hard cuts exactly as before. once captured, toggling off only flattens the graph — reload the page to fully detach. on browsers without the audio session api (older ios) the graph works in the foreground but background playback may stop. the visualizer keeps its own shadow path either way.</p>
+<div class="set-row"><label><input type="checkbox" id="set-audio-eq" /> eq</label>
+<label><input type="radio" name="eq-mode" value="graphic" checked /> graphic</label>
+<label><input type="radio" name="eq-mode" value="parametric" /> parametric</label></div>
+<div class="set-row"><label for="audio-eq-gain">gain</label><input id="audio-eq-gain" type="range" min="-12" max="12" step="0.5" value="0" aria-label="gain db" /><span id="audio-eq-gain-val">0 db</span></div>
+<div id="eq-graphic">
+<div class="set-row"><span>bands:</span>
+<button type="button" data-eq-bands="3">3</button><button type="button" data-eq-bands="5">5</button><button type="button" data-eq-bands="10">10</button><button type="button" data-eq-bands="15">15</button><button type="button" data-eq-bands="31">31</button>
+<label for="eq-band-count">or</label><input id="eq-band-count" type="number" min="1" max="64" step="1" value="10" aria-label="band count" />
+<button type="button" id="eq-flat">flat</button></div>
+<div class="set-row"><span>presets:</span>
+<button type="button" data-eq-preset="flat">flat</button><button type="button" data-eq-preset="bass boost">bass boost</button><button type="button" data-eq-preset="vocal">vocal</button><button type="button" data-eq-preset="lofi">lofi</button></div>
+<div id="eq-bands" aria-label="graphic eq bands"></div>
+<p class="sub">bands are log-spaced across hearing; more bands, wider span (31 nearly reaches 20hz-20khz). changing the count keeps your curve shape.</p>
+</div>
+<div id="eq-parametric" hidden>
+<canvas id="eq-canvas" width="640" height="220" aria-label="parametric eq curve — drag nodes, double-click to add"></canvas>
+<div class="set-row"><button type="button" id="eq-f-add">add filter</button>
+<span id="eq-f-readout" class="sub">no filter selected</span></div>
+<div id="eq-filter-list" class="set-row"></div>
+<div class="set-row"><label for="eq-f-type">type</label>
+<select id="eq-f-type" aria-label="filter type">
+<option value="peaking">peaking</option><option value="lowshelf">low shelf</option><option value="highshelf">high shelf</option><option value="lowpass">lowpass</option><option value="highpass">highpass</option><option value="bandpass">bandpass</option><option value="notch">notch</option>
+</select>
+<button type="button" id="eq-f-delete">delete filter</button></div>
+<div class="set-row"><label for="eq-f-freq">freq</label><input id="eq-f-freq" type="range" min="3" max="9.91" step="0.01" aria-label="filter frequency log" /></div>
+<div class="set-row"><label for="eq-f-q">q</label><input id="eq-f-q" type="range" min="0.1" max="18" step="0.05" aria-label="filter q" /></div>
+<div class="set-row"><label for="eq-f-gain">gain</label><input id="eq-f-gain" type="range" min="-18" max="18" step="0.5" aria-label="filter gain db" /></div>
+<p class="sub">drag nodes on the curve (x = freq, y = gain), scroll over a node for q, double-click empty curve to add a peaking filter there. the chip list + sliders are the precise/phone path.</p>
+</div>
 <div class="set-row"><label><input type="checkbox" id="set-crossfade" /> crossfade between songs</label></div>
 <div class="set-row"><label for="set-crossfade-secs">fade length</label><input id="set-crossfade-secs" type="range" min="0" max="12" step="0.5" value="4" aria-label="crossfade seconds" /><span id="set-crossfade-secs-val">4s</span></div>
 <p class="sub">crossfade applies at natural track end, on next/previous, and when you tap another track mid-song. equal-power curve. 0s or off = hard cut.</p>
@@ -1518,7 +1674,7 @@ def player_chrome():
 <div class="fs-art" aria-hidden="true"><iframe id="fs-viz" title="visualizer" aria-hidden="true" tabindex="-1" hidden></iframe><img id="fs-art-img" alt="" hidden /><span id="fs-art-title">la.playa</span><button id="fs-viz-fs-exit" type="button" aria-label="exit fullscreen visualizer" title="exit fullscreen (esc)">✕</button></div>
 <h2 id="fs-title">nothing playing</h2>
 <p class="sub" id="fs-artist"></p>
-<p><button id="fs-remix" type="button" hidden>remix…</button> <button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">copy link</button> <button id="fs-download" type="button">download for offline</button></p>
+<p><button id="fs-remix" type="button" hidden>remix…</button> <button id="fs-share" type="button">share to tacitus &middot; remix on suno</button> <button id="fs-copy" type="button">share&hellip;</button> <button id="fs-download" type="button">download for offline</button></p>
 <section id="fs-lyrics" hidden><h2>lyrics</h2><pre id="fs-lyrics-text"></pre></section>
 </div>
 <div class="fs-bottom">
@@ -1553,6 +1709,7 @@ def player_chrome():
 <button id="sel-cancel" type="button">cancel</button>
 </div>
 <script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
+<script src="/assets/api-base.js"></script>
 <script defer src="/assets/keybinds.js"></script>
 <script defer src="https://themes.casuconsulto.click/selector.js"></script>
 <script defer src="/assets/appearance.js"></script>
@@ -1576,7 +1733,7 @@ def player_chrome():
      no controllerchange reload: a new SW claims the page silently and
      the next navigation picks up the new shell — reloading would kill
      playback mid-track. -->
-<script>if('serviceWorker' in navigator){{window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js').catch(function(){{}});}});}}</script>
+<script>if('serviceWorker' in navigator){{window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js',{{updateViaCache:'none'}}).then(function(r){{r.update();}}).catch(function(){{}});}});}}</script>
 """
 
 
@@ -1594,12 +1751,17 @@ print(f"ssr: {TOTAL_N} tracks, {len(artist_names)} artists, "
       f"{len(album_keys)} albums rendered on demand, no page trees")
 
 # ---- settings page -----------------------------------------------------
+# header carries with_more like every spa shell page: the shell (and
+# its header) survives spa navigation, so a page baked without the
+# filter/select/dots cluster strands every later page iconless when
+# entered directly (oz, dec 13 2026). applyHeaderForPage hides
+# filter+select where there is no track list.
 # tap behaviour lives here now, not on the index. same localstorage keys
 # (player:tapAction, player:openPlayer) as the player, wired by
 # assets/settings.js — the page has no track list, so it needs its own
 # small script. the section is NOT hidden: this is the page's content.
 settings_html = head("settings — la.playa", "tap behaviour and full-screen player settings.", SITE + "/settings/", OG) + f"""<body>
-{site_header()}
+{site_header(with_more=True)}
 {filter_input()}
 <div id="spa-content">
 <h1>settings<span class="accent">_</span></h1>
@@ -1616,7 +1778,7 @@ with open(os.path.join(SRC, "settings/index.html"), "w") as f:
 
 # ---- recaps shell ------------------------------------------------------
 recaps_html = head("recaps — la.playa", "year-end recaps: top tracks, top artists, total plays and minutes.", SITE + "/recaps/", OG) + f"""<body>
-{site_header()}
+{site_header(with_more=True)}
 {filter_input()}
 <div id="spa-content">
 <h1>recaps<span class="accent">_</span></h1>
@@ -1654,7 +1816,7 @@ with open(os.path.join(SRC, "recaps/index.html"), "w") as f:
 # no-js fallback is a note + the api link: the state is live data.
 # a section page like recaps/ — never prune-touched.
 now_html = head("now playing — la.playa", "what oz is playing right now.", SITE + "/now/", OG) + f"""<body>
-{site_header()}
+{site_header(with_more=True)}
 {filter_input()}
 <div id="spa-content">
 <h1>now playing<span class="accent">_</span></h1>
@@ -1987,6 +2149,8 @@ SW_PRECACHE = [
     "/assets/fonts.css",
     "/assets/themes.css",
     "/assets/themes-playa.css",
+    "/assets/themes-central.css",
+    "/assets/material.css",
     "/assets/themes-language.css",
     "/assets/living-background.css",
     "/assets/index-player.js",
@@ -2060,7 +2224,7 @@ SW_TEMPLATE = r"""// la.playa service worker — offline app shell (stage 2, Dec
 
 var BUILD_ID = '__BUILD_ID__';
 var SHELL_CACHE = 'laplaya-shell-v' + BUILD_ID;
-var PAGES_CACHE = 'laplaya-pages-v1';
+var PAGES_CACHE = 'laplaya-pages-v3'; // v3 dec 13 2026: v2 may hold redirected responses (safari navigation poison); v2: v1 held prod shells across dev flip
 var DATA_CACHE = 'laplaya-data-v1';
 var ART_CACHE = 'laplaya-art-v1';
 var FONTS_CACHE = 'laplaya-fonts-v1';
@@ -2086,11 +2250,32 @@ function trimCache(cacheName, cap) {
   }).catch(function () { return null; });
 }
 
+function cleanRedirect(response) {
+  // safari refuses a navigation answered with a redirected response
+  // ("Response served by service worker has redirections", dec 13
+  // 2026 on oz's iphone). any navigation fetch that followed a
+  // redirect — switch detour, trailing slash, auth — arrives with
+  // redirected=true; rebuild a clean response from its body so the
+  // flag never reaches the browser or the pages cache. encoding/
+  // length headers describe the wire form fetch already decoded,
+  // so they must not ride along.
+  if (!response || !response.redirected) return response;
+  var headers = new Headers(response.headers);
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: headers,
+  });
+}
+
 function cacheable(response) {
   // opaque (status 0) is fine for art/selector: stored and replayed
   // for the same no-cors loads that produced it. 206 partials and
   // errors are never stored.
-  return response && (response.ok || response.type === 'opaque');
+  return response && !response.redirected &&
+    (response.ok || response.type === 'opaque');
 }
 
 function putAndTrim(cacheName, request, response, cap) {
@@ -2107,7 +2292,7 @@ function seed(cacheName, url) {
   // best-effort: a failed seed (offline install, huge data.json on a
   // bad connection) must not fail the whole install.
   return fetch(url, { cache: 'reload' }).then(function (response) {
-    return putAndTrim(cacheName, url, response, 0);
+    return putAndTrim(cacheName, url, cleanRedirect(response), 0);
   }).catch(function () { return null; });
 }
 
@@ -2147,7 +2332,12 @@ self.addEventListener('activate', function (event) {
 
 function networkFirst(request, event) {
   var pageKey = new URL(request.url).origin + new URL(request.url).pathname;
-  return fetch(request).then(function (response) {
+  // dec 13 2026: fetch(request) can answer from the http cache, so a
+  // hard refresh still showed the prod shell (no dev pill) after the
+  // canonical switch flipped. navigations/spa pages always no-store:
+  // online truly means fresh html; pages cache is offline-only.
+  return fetch(request.url, { cache: 'no-store', credentials: 'same-origin' }).then(function (response) {
+    response = cleanRedirect(response);
     if (response && response.ok) {
       event.waitUntil(putAndTrim(PAGES_CACHE, pageKey, response, PAGES_CAP));
     }
@@ -2156,12 +2346,12 @@ function networkFirst(request, event) {
     return caches.open(PAGES_CACHE).then(function (cache) {
       return cache.match(pageKey);
     }).then(function (cached) {
-      if (cached) return cached;
+      if (cached) return cleanRedirect(cached);
       if (request.mode === 'navigate') {
         return caches.open(SHELL_CACHE).then(function (cache) {
           return cache.match('/offline.html');
         }).then(function (offline) {
-          return offline || new Response('offline', { status: 504 });
+          return cleanRedirect(offline) || new Response('offline', { status: 504 });
         });
       }
       // spa fetch of a never-visited page: 504 makes the player fall
@@ -2317,6 +2507,7 @@ self.addEventListener('fetch', function (event) {
     return; // 343 iframe, add service, everything else: passthrough
   }
 
+  if (url.searchParams.has('env')) return; // env override: browser handles cookie/redirect, never cached
   if (url.pathname.indexOf('/api/') === 0) return;
   if (url.pathname === '/sw.js') return;
   if (url.pathname === '/data.json') {

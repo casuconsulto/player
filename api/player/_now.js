@@ -36,6 +36,7 @@
 
 const lib = require('./_lib');
 const META = require('./_meta');
+const sessions = require('./_sessions');
 
 function emptyState() {
   return {
@@ -60,24 +61,39 @@ async function handleGet(req, res) {
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   const session = req.query.session;
   let key = lib.NOW_OZ_KEY;
-  if (session !== undefined) {
+  // session targeting: ?target=desktop|mobile|web|<sid> reads that
+  // device session's state; sessions list rides along additively.
+  const registry = await sessions.readRegistry();
+  const sessionList = sessions.sortedSessions(registry).map((e) => ({
+    session_id: e.session_id, label: e.label, device_class: e.device_class,
+    last_seen: e.last_seen, poll_seen: e.poll_seen,
+    stale: (Date.now() - Math.max(Date.parse(e.last_seen || '') || 0,
+      Date.parse(e.poll_seen || '') || 0)) > lib.NOW_STALE_MS,
+    now_playing: e.now_playing || null,
+  }));
+  const primaryId = sessionList.length ? sessionList[0].session_id : null;
+  if (req.query.target !== undefined) {
+    const resolved = sessions.resolveTarget(registry, String(req.query.target));
+    if (resolved.sid) key = lib.NOW_PREFIX + 'session:' + resolved.sid;
+  } else if (session !== undefined) {
     if (!lib.isSid(String(session))) return lib.sendError(res, 400, 'bad session');
     key = lib.NOW_PREFIX + String(session);
   }
+  const withSessions = (obj) => ({ ...obj, sessions: sessionList, primary_session_id: primaryId });
   let raw;
   try {
     raw = await lib.kv('GET', key);
   } catch (e) {
     return lib.sendError(res, e.status || 502, 'kv unavailable');
   }
-  if (!raw) return lib.sendJson(res, 200, emptyState());
+  if (!raw) return lib.sendJson(res, 200, withSessions(emptyState()));
   let state;
   try {
     state = JSON.parse(raw);
   } catch (e) {
-    return lib.sendJson(res, 200, emptyState());
+    return lib.sendJson(res, 200, withSessions(emptyState()));
   }
-  if (!state || typeof state.track_id !== 'string') return lib.sendJson(res, 200, emptyState());
+  if (!state || typeof state.track_id !== 'string') return lib.sendJson(res, 200, withSessions(emptyState()));
   const lastSeen = Date.parse(state.last_seen || '');
   const stale = !Number.isFinite(lastSeen) || (Date.now() - lastSeen) > lib.NOW_STALE_MS;
   // short_url is the compact /listen/<short>/ form, next to the
@@ -92,7 +108,7 @@ async function handleGet(req, res) {
   // reader renders them. additive only — old stored states lack
   // them and read back as null/false/'off'. the /np bouncer command
   // reads track/is_playing/position/duration and is unaffected.
-  return lib.sendJson(res, 200, {
+  return lib.sendJson(res, 200, withSessions({
     ok: true,
     track: {
       track_id: state.track_id,
@@ -113,7 +129,7 @@ async function handleGet(req, res) {
     queue_total: (typeof state.queue_total === 'number' && state.queue_total >= 0) ? Math.floor(state.queue_total) : null,
     shuffle: state.shuffle === true,
     repeat: (state.repeat === 'all' || state.repeat === 'one') ? state.repeat : 'off',
-  });
+  }));
 }
 
 async function handlePost(req, res) {
@@ -138,6 +154,18 @@ async function handlePost(req, res) {
       artist: clean(body.artist),
       source: 'local',
     };
+  }
+  if (!meta && trackId && typeof body.title === 'string' && body.title.trim()) {
+    // live-merged track newer than baked _meta (pond ingestion grows
+    // library without redeploy): client metadata, sanitized, same
+    // trust level as local files. without this heartbeat 400s and
+    // /np goes stale for every newly ingested track.
+    const clean = (v) => (typeof v === 'string'
+      ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ')
+          .trim().slice(0, 200)
+      : '');
+    meta = { title: clean(body.title), artist: clean(body.artist),
+      source: clean(body.source) || 'library' };
   }
   if (!meta) return lib.sendError(res, 400, 'unknown track');
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
@@ -205,7 +233,20 @@ async function handlePost(req, res) {
     state.cover_url = body.cover_url;
   }
   try {
-    await lib.kv('SET', key, JSON.stringify(state));
+    // one pipeline for both keys (dec 14 2026): heartbeat response
+    // must not serialize behind multiple store round trips.
+    const writes = [['SET', key, JSON.stringify(state)]];
+    if (ozValid && lib.isSid(body.sid)) {
+      writes.push(['SET', lib.NOW_PREFIX + 'session:' + body.sid, JSON.stringify(state)]);
+    }
+    await lib.kvPipeline(writes);
+    if (ozValid && lib.isSid(body.sid)) {
+      await sessions.touchSession(body.sid, {
+        label: body.label, device_class: body.device_class,
+        ua: req.headers && req.headers['user-agent'],
+        track_id: trackId, is_playing: state.is_playing,
+      }, 'heartbeat');
+    }
     return lib.sendJson(res, 200, { ok: true, oz: ozValid });
   } catch (e) {
     return lib.sendError(res, e.status || 502, 'kv unavailable');

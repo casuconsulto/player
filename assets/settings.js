@@ -133,7 +133,44 @@
     // audio engine (assets/audio-engine.js): eq + crossfade
     // toggles/sliders, diagnostics readout + persisted log.
     if (window.PlayerAudio) window.PlayerAudio.initSettings();
+    initDeviceSession();
     refreshOzUI();
+  }
+
+  // device session editor + list (dec 13, docs/session-targeting.md)
+  function initDeviceSession() {
+    var label = document.getElementById('device-label');
+    var cls = document.getElementById('device-class');
+    var list = document.getElementById('session-list');
+    if (!label || !cls) return;
+    var tag = (window.__playerDevice && window.__playerDevice.tag()) || {};
+    label.value = tag.label || '';
+    cls.value = tag.device_class || 'web';
+    function save() {
+      try {
+        window.localStorage.setItem('player:device',
+          JSON.stringify({ device_class: cls.value, label: label.value.trim() || cls.value }));
+      } catch (e) {}
+    }
+    label.addEventListener('change', save);
+    cls.addEventListener('change', save);
+    if (!list) return;
+    fetch('/api/player/now').then(function (r) { return r.json(); }).then(function (d) {
+      var sessions = (d && d.sessions) || [];
+      if (!sessions.length) { list.textContent = 'no registered sessions yet — play something or wait for a poll.'; return; }
+      var mySid = window.__playerDevice && window.__playerDevice.sid();
+      list.textContent = '';
+      sessions.forEach(function (e) {
+        var row = document.createElement('div');
+        row.className = 'set-row';
+        var np = e.now_playing && e.now_playing.track_id
+          ? (e.now_playing.is_playing ? 'playing ' : 'paused ') + e.now_playing.track_id : 'idle';
+        row.textContent = e.label + ' · ' + e.device_class
+          + (e.session_id === mySid ? ' · this device' : '')
+          + (e.stale ? ' · stale' : ' · live') + ' · ' + np;
+        list.appendChild(row);
+      });
+    }).catch(function () { list.textContent = 'session list unavailable.'; });
   }
 
   window.__spaSettings = {

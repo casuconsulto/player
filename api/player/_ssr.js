@@ -104,7 +104,7 @@ function cmpStr(a, b) {
 function transformAdded(e) {
   let durS = Number(e.duration);
   if (durS > 10000) durS = durS / 1000;
-  const prefix = { youtube: 'yt-', soundcloud: 'sc-', suno: 'suno-' }[e.source];
+  const prefix = { youtube: 'yt-', soundcloud: 'sc-', suno: 'suno-', stems: 'stems-' }[e.source];
   const t = {
     id: e.id,
     slug: prefix + String(e.id).split(':').slice(1).join(':'),
@@ -144,7 +144,11 @@ function assemble(seed, added) {
     .concat(suGroup('published'))
     .concat(newest(all.filter((t) => t.source === 'suno' && t.added)))
     .concat(newest(all.filter((t) => t.source === 'youtube')))
-    .concat(all.filter((t) => t.source === 'yung-innanet'));
+    .concat(all.filter((t) => t.source === 'yung-innanet'))
+    .concat(all.filter((t) => t.source === 'stems')
+      .sort((a, b) => cmpStr(a.album || '', b.album || '')
+        || (a.track_number || 0) - (b.track_number || 0)
+        || cmpStr(a.title.toLowerCase(), b.title.toLowerCase())));
   tracks.forEach((t, i) => {
     t.prev_slug = i > 0 ? tracks[i - 1].slug : null;
     t.next_slug = i < tracks.length - 1 ? tracks[i + 1].slug : null;
@@ -193,28 +197,58 @@ const SEED = BAKED.filter((t) => !t.added);
 const BAKED_ADDED = BAKED.filter((t) => t.added);
 let cache = null; // {at, lib, addedKey}
 
+// stale-while-revalidate + single-flight (dec 14 2026 timeout
+// hunt): after the 60s ttl every concurrent caller used to await
+// its own pond fetch (8s timeout) — playlists/library/search
+// requests stacked up behind a slow pond and competed with
+// heartbeat/poll traffic. now: a warm cache answers immediately
+// and one background refresh updates it; only a cold cache waits.
+let refreshing = null;
 async function getLibrary() {
   const now = Date.now();
   if (cache && now - cache.at < LIVE_TTL_MS) return cache.lib;
+  if (cache) {
+    if (!refreshing) {
+      refreshing = refreshLibrary().catch(() => {}).finally(() => { refreshing = null; });
+    }
+    return cache.lib;
+  }
+  if (!refreshing) {
+    refreshing = refreshLibrary().finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
+async function refreshLibrary() {
+  const now = Date.now();
   let added = BAKED_ADDED;
+  let liveOk = false;
   if (!process.env.SSR_NO_LIVE && ADD_SERVICE) {
     try {
       const r = await fetch(ADD_SERVICE + '/api/library.json',
         { signal: AbortSignal.timeout(8000) });
       if (r.ok) {
+        liveOk = true;
         const data = await r.json();
         if (Array.isArray(data)) {
           const seen = new Set();
           added = [];
           for (const e of data) {
             if (!e || seen.has(e.id)) continue;
-            if (!['youtube', 'soundcloud', 'suno'].includes(e.source)) continue;
+            if (!['youtube', 'soundcloud', 'suno', 'stems'].includes(e.source)) continue;
             seen.add(e.id);
             added.push(transformAdded(e));
           }
         }
       }
     } catch (e) { /* baked snapshot stands */ }
+  }
+  // pond unreachable + warm cache: keep serving live-merged
+  // library, retry after another ttl instead of downgrading
+  // to the baked snapshot on a transient failure.
+  if (!liveOk && cache && !process.env.SSR_NO_LIVE && ADD_SERVICE) {
+    cache.at = now;
+    return cache.lib;
   }
   const addedKey = added.map((t) => t.id).join('\n');
   if (cache && cache.addedKey === addedKey) {
@@ -263,6 +297,7 @@ ${TPL.legacyScript}
 <link rel="stylesheet" href="/assets/fonts.css" />
 <link rel="stylesheet" href="/assets/themes.css" />
 <link rel="stylesheet" href="/assets/themes-playa.css" />
+<link rel="stylesheet" href="/assets/themes-central.css" />
 <link rel="stylesheet" href="/assets/themes-language.css" />
 <link rel="stylesheet" href="/assets/living-background.css" />
 <link rel="stylesheet" href="https://themes.casuconsulto.click/selector.css" />
@@ -298,7 +333,7 @@ function trackLi(t, searchExtra, showArtist) {
 
 function srcTag(t) {
   const m = { soundcloud: 'soundcloud', youtube: 'youtube',
-    'yung-innanet': 'yung innanet' };
+    'yung-innanet': 'yung innanet', stems: 'stems' };
   return m[t.source] || (t.suno_group ? 'suno / ' + t.suno_group
     : (t.added ? 'suno / added' : 'suno'));
 }
@@ -358,6 +393,14 @@ function renderIndex(lib) {
       + `<summary class="ghead">yung innanet <span class="count">(${plural(yin.length)})</span></summary>\n`
       + `<ul class="tracks">\n${items}\n</ul>\n</details>`);
   }
+  const stems = tracks.filter((t) => t.source === 'stems');
+  if (stems.length) {
+    const items = stems.map(
+      (t) => trackLi(t, t.artist + ' ' + (t.album || ''), true)).join('\n');
+    sections.push(`<details class="group" data-group="yung-innanet-instrumental-stems" id="yung-innanet-instrumental-stems">\n`
+      + `<summary class="ghead">yung innanet instrumental stems <span class="count">(${plural(stems.length)})</span></summary>\n`
+      + `<ul class="tracks">\n${items}\n</ul>\n</details>`);
+  }
   const desc = "la.playa — oz's music library: soundcloud tracks, "
     + 'published suno tracks and yung innanet tracks, with year-end recaps.';
   return shellPage('la.playa', desc, SITE + '/', OG,
@@ -382,7 +425,7 @@ function renderArtists(lib) {
   ).join('\n');
   return shellPage('artists — la.playa',
     'every artist in the library, one page each.',
-    SITE + '/artists/', OG, TPL.header,
+    SITE + '/artists/', OG, TPL.headerMore,
     `<h1>artists<span class="accent">_</span></h1>\n`
     + `<p class="sub">one page each.</p>\n`
     + `<ul class="artist-list">\n${rows}\n</ul>`);
@@ -396,7 +439,7 @@ function renderAlbums(lib) {
   ).join('\n');
   return shellPage('albums — la.playa',
     'every album in the library, one page each.',
-    SITE + '/albums/', OG, TPL.header,
+    SITE + '/albums/', OG, TPL.headerMore,
     `<h1>albums<span class="accent">_</span></h1>\n`
     + `<p class="sub">tracks with no album tag sit under their artist's Unknown Album.</p>\n`
     + `<ul class="album-list">\n${rows}\n</ul>`);
@@ -601,5 +644,6 @@ module.exports = async (req, res) => {
 };
 
 module.exports.renderPage = renderPage;
+module.exports.getLibrary = getLibrary;
 module.exports._internals = { esc, dur, slugify, shortIdFor, uuidAliasFor,
   transformAdded, assemble, buildIndexes, trackLi };

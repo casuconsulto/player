@@ -45,9 +45,51 @@
 //   round trip, so two polls can't both deliver the same command.
 //   the playing session polls every ~5s, so delivery latency is
 //   up to ~5s (longer if the tab is backgrounded/throttled).
+//
+// mcp dialogues + approval cards (dec 14, 2026; contract:
+// laplaya-remote/docs/mcp-dialogues.md): every entry is tagged
+// origin by credential — command key = 'mcp', oz token = 'remote'
+// — and GET returns the tag, so the desktop daemon can gate
+// mcp-origin commands behind an approval card (yes/no/other)
+// while oz's own /remote/ commands never gate. cmd '__dialogue'
+// (command key only) carries an arbitrary dialogue schema
+// { title, body, fields, timeout_secs } validated here against
+// the contract caps; its queue entry lives clamp(timeout,30,900)s
+// instead of 60s so a card oz answers slowly still delivers.
+// answers come back on the result channel:
+//   POST /command/result { token, id, result } — oz token only
+//     (oztoken accepted as alias: shipped daemons dec 14 posted
+//     that field name and every answer 401'd until this alias)
+//     (the daemon holds it); kv player:cmd-result:<id> EX 600.
+//   GET /command/result?id= — command key or oz token;
+//     { ok, result|null } (null = not answered yet).
+// dispatch: vercel rewrite adds ?sub=result; the api-box node
+// service passes the raw path, so the handler sniffs both.
+// agent-presented views (oz ~14:06 same day): cmd '__view'
+// (command key only) carries { view_id, title, mode
+// (replace|append, ~14:17), blocks, ttl_secs, present } or the
+// close form { view_id, close:true }, validated against the
+// contract caps; button/field submissions return as results
+// kind:'view' on the same result channel.
+// hub lifecycle (oz dec 15 2026 ~17:07): cmd '__hub' (command
+// key only) carries { action: 'update'|'reload', reason? } --
+// explicit mcp-triggered casu-deck self-update / in-place
+// reload. the daemon always gates it behind an approval card
+// (lifecycle never auto-approves) and posts the outcome on
+// the result channel when the shell reports done. distinct
+// from the manifest watcher, which only swaps presentation.
+// remote diagnostics (dec 16, 2026): cmd '__diagnostics'
+// (command key only) carries { log_lines, audit_limit,
+// errors_only } -- a read-only query the daemon answers on
+// the result channel with its log/audit payload (~80KB,
+// hence the raised result cap below; _lib readJson already
+// allows 256KB bodies, so no body-cap change needed). the
+// queue entry lives 300s: the daemon may be slow to poll,
+// and a late answer to a read-only query is still useful.
 
 const crypto = require('crypto');
 const lib = require('./_lib');
+const sessions = require('./_sessions');
 
 const COMMANDS = {
   play: [],
@@ -68,6 +110,324 @@ const COMMANDS = {
 const QUEUE_CAP = 20;
 const TRACK_ID_MAX = 128;
 const TITLE_MAX = 200;
+
+// dialogue schema caps (mcp-dialogues.md). validation here is the
+// first of three (daemon, wpf core repeat it) — a malformed
+// dialogue is refused, never rendered half-broken.
+const DIALOGUE_CMD = '__dialogue';
+const DIALOGUE_TITLE_MAX = 200;
+const DIALOGUE_BODY_MAX = 4000;
+const DIALOGUE_FIELDS_MAX = 12;
+const DIALOGUE_OPTIONS_MAX = 24;
+const DIALOGUE_LABEL_MAX = 200;
+const DIALOGUE_OPTION_MAX = 200;
+const DIALOGUE_FIELD_ID_RE = /^[a-z0-9_-]{1,64}$/;
+const DIALOGUE_FIELD_TYPES = ['text', 'choice', 'yes-no-other'];
+const DIALOGUE_TIMEOUT_MIN = 30;
+const DIALOGUE_TIMEOUT_MAX = 900;
+const DIALOGUE_TIMEOUT_DEFAULT = 300;
+const RESULT_TTL_SECONDS = 600;
+const RESULT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+// 96KB (dec 16, 2026): diagnostics answers run ~80KB of
+// log/audit payload. the result post is oz-token-only, so
+// raising this is not a public surface.
+const RESULT_MAX_BYTES = 96 * 1024;
+
+function clampDialogueTimeout(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DIALOGUE_TIMEOUT_DEFAULT;
+  }
+  return Math.min(DIALOGUE_TIMEOUT_MAX,
+    Math.max(DIALOGUE_TIMEOUT_MIN, Math.round(value)));
+}
+
+// one dialogue field (shared by __dialogue fields and __view
+// field blocks), normalized or null. id uniqueness is the
+// caller's job (scope differs: dialogue vs whole view).
+function validField(field) {
+  if (!field || typeof field !== 'object' || Array.isArray(field)) return null;
+  if (typeof field.id !== 'string'
+      || !DIALOGUE_FIELD_ID_RE.test(field.id)) return null;
+  if (typeof field.label !== 'string'
+      || field.label.length < 1
+      || field.label.length > DIALOGUE_LABEL_MAX) return null;
+  if (!DIALOGUE_FIELD_TYPES.includes(field.type)) return null;
+  const clean = { id: field.id, label: field.label, type: field.type };
+  if (field.required !== undefined) {
+    if (typeof field.required !== 'boolean') return null;
+    clean.required = field.required;
+  }
+  if (field.type === 'text') {
+    if (field.placeholder !== undefined) {
+      if (typeof field.placeholder !== 'string'
+          || field.placeholder.length > DIALOGUE_LABEL_MAX) return null;
+      clean.placeholder = field.placeholder;
+    }
+    if (field.multiline !== undefined) {
+      if (typeof field.multiline !== 'boolean') return null;
+      clean.multiline = field.multiline;
+    }
+  } else if (field.type === 'choice') {
+    if (!Array.isArray(field.options)
+        || field.options.length < 1
+        || field.options.length > DIALOGUE_OPTIONS_MAX) return null;
+    for (const option of field.options) {
+      if (typeof option !== 'string'
+          || option.length < 1
+          || option.length > DIALOGUE_OPTION_MAX) return null;
+    }
+    clean.options = field.options.slice();
+  }
+  return clean;
+}
+
+// validate + normalize a __dialogue body into args, or null.
+// only contract keys survive; anything else is dropped, not stored.
+function validDialogue(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  if (typeof body.title !== 'string'
+      || body.title.length < 1
+      || body.title.length > DIALOGUE_TITLE_MAX) return null;
+  const out = { title: body.title, body: '', fields: [] };
+  if (body.body !== undefined) {
+    if (typeof body.body !== 'string'
+        || body.body.length > DIALOGUE_BODY_MAX) return null;
+    out.body = body.body;
+  }
+  if (body.fields !== undefined) {
+    if (!Array.isArray(body.fields)
+        || body.fields.length > DIALOGUE_FIELDS_MAX) return null;
+    const seen = new Set();
+    for (const field of body.fields) {
+      const clean = validField(field);
+      if (!clean || seen.has(clean.id)) return null;
+      seen.add(clean.id);
+      out.fields.push(clean);
+    }
+  }
+  if (body.timeout_secs !== undefined
+      && (typeof body.timeout_secs !== 'number'
+        || !Number.isFinite(body.timeout_secs))) return null;
+  out.timeout_secs = clampDialogueTimeout(body.timeout_secs);
+  return out;
+}
+
+// agent-presented views (oz dec 14 ~14:06, mcp-dialogues.md):
+// a persistent named panel the agent creates/updates; blocks are
+// safe declarative only — no code, no urls as links, no images.
+// re-posting the same view_id replaces blocks in place;
+// {view_id, close:true} removes it. button/field submissions
+// come back as results kind:'view' on the result channel.
+// mode (~14:17 immediate-mode composition): 'replace' (default)
+// redraws; 'append' composites blocks onto the existing
+// surface daemon-side (cap/drop/refuse rules live there).
+const VIEW_CMD = '__view';
+const VIEW_MODES = ['replace', 'append'];
+const VIEW_BLOCKS_MAX = 24;
+const VIEW_ROWS_MAX = 100;
+const VIEW_COLUMNS_MAX = 8;
+const VIEW_CELL_MAX = 200;
+const VIEW_BUTTONS_MAX = 12;
+const VIEW_TEXT_MAX = 4000;
+const VIEW_TTL_DEFAULT = 3600;
+const VIEW_TTL_MAX = 86400;
+const VIEW_BLOCK_TYPES = ['text', 'progress', 'table', 'buttons', 'field'];
+
+function clampViewTtl(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return VIEW_TTL_DEFAULT;
+  }
+  return Math.min(VIEW_TTL_MAX, Math.max(30, Math.round(value)));
+}
+
+function validViewBlock(block, seenButtons, seenFields) {
+  if (!block || typeof block !== 'object' || Array.isArray(block)) return null;
+  if (!VIEW_BLOCK_TYPES.includes(block.type)) return null;
+  if (block.type === 'text') {
+    if (typeof block.text !== 'string'
+        || block.text.length > VIEW_TEXT_MAX) return null;
+    return { type: 'text', text: block.text };
+  }
+  if (block.type === 'progress') {
+    const clean = { type: 'progress' };
+    if (block.label !== undefined) {
+      if (typeof block.label !== 'string'
+          || block.label.length > DIALOGUE_LABEL_MAX) return null;
+      clean.label = block.label;
+    }
+    if (block.percent !== undefined) {
+      if (typeof block.percent !== 'number'
+          || !Number.isFinite(block.percent)) return null;
+      clean.percent = Math.min(100, Math.max(0, block.percent));
+    } else {
+      if (typeof block.value !== 'number' || !Number.isFinite(block.value)
+          || block.value < 0
+          || typeof block.max !== 'number' || !Number.isFinite(block.max)
+          || block.max <= 0) return null;
+      clean.value = block.value;
+      clean.max = block.max;
+    }
+    return clean;
+  }
+  if (block.type === 'table') {
+    if (!Array.isArray(block.columns)
+        || block.columns.length < 1
+        || block.columns.length > VIEW_COLUMNS_MAX) return null;
+    for (const col of block.columns) {
+      if (typeof col !== 'string' || col.length > VIEW_CELL_MAX) return null;
+    }
+    const rows = block.rows === undefined ? [] : block.rows;
+    if (!Array.isArray(rows) || rows.length > VIEW_ROWS_MAX) return null;
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length > VIEW_COLUMNS_MAX) return null;
+      for (const cell of row) {
+        if (typeof cell !== 'string'
+            || cell.length > VIEW_CELL_MAX) return null;
+      }
+    }
+    return {
+      type: 'table',
+      columns: block.columns.slice(),
+      rows: rows.map((row) => row.slice()),
+    };
+  }
+  if (block.type === 'buttons') {
+    if (!Array.isArray(block.buttons)
+        || block.buttons.length < 1
+        || block.buttons.length > VIEW_BUTTONS_MAX) return null;
+    const buttons = [];
+    for (const button of block.buttons) {
+      if (!button || typeof button !== 'object' || Array.isArray(button)) {
+        return null;
+      }
+      if (typeof button.id !== 'string'
+          || !DIALOGUE_FIELD_ID_RE.test(button.id)
+          || seenButtons.has(button.id)) return null;
+      seenButtons.add(button.id);
+      if (typeof button.label !== 'string'
+          || button.label.length < 1
+          || button.label.length > DIALOGUE_LABEL_MAX) return null;
+      const clean = { id: button.id, label: button.label };
+      if (button.danger !== undefined) {
+        if (typeof button.danger !== 'boolean') return null;
+        clean.danger = button.danger;
+      }
+      buttons.push(clean);
+    }
+    return { type: 'buttons', buttons };
+  }
+  // field: one dialogue field, same validation as __dialogue.
+  const field = validField(block.field);
+  if (!field || seenFields.has(field.id)) return null;
+  seenFields.add(field.id);
+  return { type: 'field', field };
+}
+
+// validate + normalize a __view body into args, or null. the
+// close form {view_id, close:true} needs nothing else. mode
+// enum-validated and passed through (absent = 'replace');
+// title optional only on append (existing surface keeps its
+// own; the daemon refuses append-create without one).
+// ttl_secs/present pass through only when sent, so an append
+// that omits them preserves the existing panel's values
+// daemon-side instead of resetting to defaults here.
+function validView(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  if (typeof body.view_id !== 'string'
+      || !DIALOGUE_FIELD_ID_RE.test(body.view_id)) return null;
+  if (body.mode !== undefined && !VIEW_MODES.includes(body.mode)) return null;
+  const mode = body.mode === undefined ? 'replace' : body.mode;
+  if (body.close !== undefined && typeof body.close !== 'boolean') return null;
+  if (body.close === true) return { view_id: body.view_id, close: true };
+  if (body.title !== undefined
+      && (typeof body.title !== 'string'
+        || body.title.length > DIALOGUE_TITLE_MAX)) return null;
+  if (mode !== 'append'
+      && (typeof body.title !== 'string' || body.title.length < 1)) {
+    return null;
+  }
+  if (!Array.isArray(body.blocks)
+      || body.blocks.length > VIEW_BLOCKS_MAX) return null;
+  const seenButtons = new Set();
+  const seenFields = new Set();
+  const blocks = [];
+  for (const block of body.blocks) {
+    const clean = validViewBlock(block, seenButtons, seenFields);
+    if (!clean) return null;
+    blocks.push(clean);
+  }
+  if (body.ttl_secs !== undefined
+      && (typeof body.ttl_secs !== 'number'
+        || !Number.isFinite(body.ttl_secs))) return null;
+  if (body.present !== undefined && typeof body.present !== 'boolean') {
+    return null;
+  }
+  const out = {
+    view_id: body.view_id,
+    mode,
+    blocks,
+  };
+  if (body.title) out.title = body.title;
+  if (body.ttl_secs !== undefined) out.ttl_secs = clampViewTtl(body.ttl_secs);
+  if (body.present !== undefined) out.present = body.present;
+  return out;
+}
+
+// hub lifecycle (dec 15 ~17:07): action enum + optional
+// reason shown on the approval card. only contract keys
+// survive.
+const HUB_CMD = '__hub';
+const HUB_ACTIONS = ['update', 'reload'];
+const HUB_REASON_MAX = 500;
+
+function validHub(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  if (!HUB_ACTIONS.includes(body.action)) return null;
+  const out = { action: body.action };
+  if (body.reason !== undefined) {
+    if (typeof body.reason !== 'string'
+        || body.reason.length > HUB_REASON_MAX) return null;
+    if (body.reason) out.reason = body.reason;
+  }
+  return out;
+}
+
+// remote diagnostics (dec 16, 2026): read-only log/audit
+// query. ints clamp to their caps (out-of-range is a
+// request for "as much as allowed", not an error); wrong
+// types -- strings, floats, bools in int fields -- are
+// refused. defaults always stored, only contract keys
+// survive.
+const DIAGNOSTICS_CMD = '__diagnostics';
+const DIAGNOSTICS_LOG_LINES_MAX = 200;
+const DIAGNOSTICS_LOG_LINES_DEFAULT = 60;
+const DIAGNOSTICS_AUDIT_LIMIT_MAX = 100;
+const DIAGNOSTICS_AUDIT_LIMIT_DEFAULT = 30;
+const DIAGNOSTICS_MAX_AGE_MS = 300 * 1000;
+
+function validDiagnostics(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const out = {
+    log_lines: DIAGNOSTICS_LOG_LINES_DEFAULT,
+    audit_limit: DIAGNOSTICS_AUDIT_LIMIT_DEFAULT,
+    errors_only: false,
+  };
+  if (body.log_lines !== undefined) {
+    if (!Number.isInteger(body.log_lines)) return null;
+    out.log_lines = Math.min(DIAGNOSTICS_LOG_LINES_MAX,
+      Math.max(0, body.log_lines));
+  }
+  if (body.audit_limit !== undefined) {
+    if (!Number.isInteger(body.audit_limit)) return null;
+    out.audit_limit = Math.min(DIAGNOSTICS_AUDIT_LIMIT_MAX,
+      Math.max(0, body.audit_limit));
+  }
+  if (body.errors_only !== undefined) {
+    if (typeof body.errors_only !== 'boolean') return null;
+    out.errors_only = body.errors_only;
+  }
+  return out;
+}
 
 function validArgs(cmd, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
@@ -148,10 +508,18 @@ function parseQueue(raw) {
 }
 
 function freshEntries(entries, now) {
-  return entries.filter((entry) => entry
-    && typeof entry.cmd === 'string'
-    && entry.created_at
-    && (now - Date.parse(entry.created_at)) <= lib.CMD_MAX_AGE_MS);
+  return entries.filter((entry) => {
+    if (!entry || typeof entry.cmd !== 'string' || !entry.created_at) {
+      return false;
+    }
+    // per-entry staleness: dialogues carry max_age_ms from their
+    // timeout (up to 900s); everything else (and legacy entries
+    // without the field) keeps the 60s bound.
+    const maxAge = (typeof entry.max_age_ms === 'number'
+      && Number.isFinite(entry.max_age_ms) && entry.max_age_ms > 0)
+      ? entry.max_age_ms : lib.CMD_MAX_AGE_MS;
+    return (now - Date.parse(entry.created_at)) <= maxAge;
+  });
 }
 
 async function handlePost(req, res) {
@@ -164,21 +532,72 @@ async function handlePost(req, res) {
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   // auth before validation: a bad credential learns nothing about
   // the command set. key first (no KV round trip), token second.
-  if (!validCommandKey(req, body)
-      && !await lib.validateOzToken(body.token)) {
+  // the credential that authenticated IS the origin tag: command
+  // key = mcp (gated by the desktop daemon), oz token = remote
+  // (oz's own page, never gated). key wins if both are presented.
+  const viaKey = validCommandKey(req, body);
+  if (!viaKey && !await lib.validateOzToken(body.token)) {
     return lib.sendError(res, 401, 'oz login or command key required');
   }
+  const origin = viaKey ? 'mcp' : 'remote';
   const cmd = String(body.cmd || '');
-  if (!Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
-    return lib.sendError(res, 400, 'unknown command');
+  let args;
+  if (cmd === DIALOGUE_CMD || cmd === VIEW_CMD || cmd === HUB_CMD
+      || cmd === DIAGNOSTICS_CMD) {
+    // dialogues/views/hub-lifecycle/diagnostics are an agent
+    // surface; oz's remote page has no business asking oz
+    // questions, pinning panels, updating the shell, or
+    // pulling daemon logs through his own session.
+    const label = cmd === DIALOGUE_CMD ? 'dialogue'
+      : cmd === VIEW_CMD ? 'view'
+        : cmd === HUB_CMD ? 'hub' : 'diagnostics';
+    if (!viaKey) {
+      return lib.sendError(res, 403, label + ' requires command key');
+    }
+    args = cmd === DIALOGUE_CMD ? validDialogue(body)
+      : cmd === VIEW_CMD ? validView(body)
+        : cmd === HUB_CMD ? validHub(body) : validDiagnostics(body);
+    if (args === null) {
+      return lib.sendError(res, 400,
+        cmd === HUB_CMD ? 'bad hub action' : 'bad ' + label);
+    }
+  } else {
+    if (!Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
+      return lib.sendError(res, 400, 'unknown command');
+    }
+    args = validArgs(cmd, body);
+    if (args === null) return lib.sendError(res, 400, 'bad args');
   }
-  const args = validArgs(cmd, body);
-  if (args === null) return lib.sendError(res, 400, 'bad args');
+  // session targeting (dec 13): resolve target against the device
+  // registry now; absent = most recently active oz session.
+  const resolved = sessions.resolveTarget(await sessions.readRegistry(), body.target);
   const entry = {
     id: crypto.randomBytes(8).toString('hex'),
     cmd,
     args,
+    origin,
+    // dialogue entries live for their (clamped) timeout so a card
+    // answered minutes later still counts as delivered; view
+    // entries get the same treatment off ttl, capped at the
+    // dialogue ceiling — ttl governs the panel once the daemon
+    // has it, max_age only bounds delivery of a stale update.
+    // diagnostics gets a flat 300s (daemon may be slow to
+    // poll; read-only, so a late delivery harms nothing).
+    // normal commands keep the 60s staleness bound.
+    max_age_ms: cmd === DIALOGUE_CMD
+      ? args.timeout_secs * 1000
+      : cmd === HUB_CMD
+        ? DIALOGUE_TIMEOUT_MAX * 1000
+        : cmd === DIAGNOSTICS_CMD
+          ? DIAGNOSTICS_MAX_AGE_MS
+          : cmd === VIEW_CMD
+            ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
+              DIALOGUE_TIMEOUT_MAX) * 1000
+            : lib.CMD_MAX_AGE_MS,
     created_at: new Date().toISOString(),
+    ...(resolved.broadcast ? { broadcast: true } : {}),
+    ...(resolved.sid ? { target_sid: resolved.sid } : {}),
+    ...(resolved.unresolved !== undefined ? { unresolved: resolved.unresolved } : {}),
   };
   try {
     // append to the ordered queue (read-modify-write; senders are
@@ -190,7 +609,7 @@ async function handlePost(req, res) {
     existing.push(entry);
     const queue = existing.slice(-QUEUE_CAP);
     await lib.kv('SET', lib.CMD_OZ_KEY, JSON.stringify(queue));
-    return lib.sendJson(res, 200, { ok: true, id: entry.id, queued: queue.length });
+    return lib.sendJson(res, 200, { ok: true, id: entry.id, queued: queue.length, target: resolved });
   } catch (e) {
     return lib.sendError(res, e.status || 502, 'kv unavailable');
   }
@@ -201,20 +620,45 @@ async function handleGet(req, res) {
   // receiving is oz-token-only. the command key is deliberately
   // not consulted here — it can send, never receive.
   if (!await lib.validateOzToken(req.query.oztoken)) return lib.sendError(res, 401, 'oz login required');
+  // presence registration: this poller is a device session.
+  const sid = lib.isSid(req.query.sid) ? req.query.sid : null;
+  const deviceClass = sessions.cleanClass(req.query.class, req.headers && req.headers['user-agent']);
+  if (sid) {
+    await sessions.touchSession(sid,
+      { label: req.query.label, device_class: deviceClass }, 'poll');
+  }
   let raw;
   try {
-    // take-once: read + delete in one pipeline so a second poll
-    // can't deliver the same commands.
-    const results = await lib.kvPipeline([['GET', lib.CMD_OZ_KEY], ['DEL', lib.CMD_OZ_KEY]]);
-    raw = results[0];
+    raw = await lib.kv('GET', lib.CMD_OZ_KEY);
   } catch (e) {
     return lib.sendError(res, e.status || 502, 'kv unavailable');
   }
   // stale: older than ~60s means the playing session is gone or
   // never polled — never deliver a dead command (a pause from ten
   // minutes ago must not land on the next track).
-  const cmds = freshEntries(parseQueue(raw), Date.now()).map((entry) => ({
-    id: entry.id, cmd: entry.cmd, args: entry.args || {}, created_at: entry.created_at,
+  // targeting: take only entries addressed to this session (or
+  // broadcast / unresolved-matching / legacy untargeted when the
+  // poller sends no sid); the rest stay queued for their session.
+  const fresh = freshEntries(parseQueue(raw), Date.now());
+  const mine = [];
+  const keep = [];
+  for (const entry of fresh) {
+    const take = !sid && !entry.target_sid && !entry.broadcast
+      ? true
+      : sessions.deliverableTo(entry, sid, deviceClass);
+    (take ? mine : keep).push(entry);
+  }
+  try {
+    if (keep.length) await lib.kv('SET', lib.CMD_OZ_KEY, JSON.stringify(keep));
+    else if (fresh.length) await lib.kv('DEL', lib.CMD_OZ_KEY);
+  } catch (e) { /* delivery still proceeds; staleness bounds dupes */ }
+  const cmds = mine.map((entry) => ({
+    id: entry.id, cmd: entry.cmd, args: entry.args || {},
+    // legacy entries predate the tag; they expire in 60s either
+    // way, and non-mcp is the ungated default.
+    origin: entry.origin === 'mcp' ? 'mcp' : 'remote',
+    max_age_ms: entry.max_age_ms || lib.CMD_MAX_AGE_MS,
+    created_at: entry.created_at,
   }));
   return lib.sendJson(res, 200, {
     ok: true,
@@ -225,7 +669,90 @@ async function handleGet(req, res) {
   });
 }
 
+// ---- result channel -------------------------------------------------
+// the daemon posts the answer (approval decision / dialogue
+// answers) here with oz's token; casu-mcp polls it back with the
+// command key. neither side needs the other's credential.
+
+async function handleResultPost(req, res) {
+  let body;
+  try {
+    body = await lib.readJson(req);
+  } catch (e) {
+    return lib.sendError(res, e.status || 400, 'invalid json');
+  }
+  if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
+  // oz token only — the command key must never forge an answer.
+  if (!await lib.validateOzToken(body.token || body.oztoken)) {
+    return lib.sendError(res, 401, 'oz login required');
+  }
+  if (typeof body.id !== 'string' || !RESULT_ID_RE.test(body.id)) {
+    return lib.sendError(res, 400, 'bad id');
+  }
+  if (!body.result || typeof body.result !== 'object'
+      || Array.isArray(body.result)) {
+    return lib.sendError(res, 400, 'bad result');
+  }
+  const stored = JSON.stringify(body.result);
+  if (stored.length > RESULT_MAX_BYTES) {
+    return lib.sendError(res, 400, 'result too large');
+  }
+  try {
+    await lib.kv('SET', lib.CMD_RESULT_PREFIX + body.id, stored,
+      'EX', RESULT_TTL_SECONDS);
+  } catch (e) {
+    return lib.sendError(res, e.status || 502, 'kv unavailable');
+  }
+  return lib.sendJson(res, 200, { ok: true, id: body.id });
+}
+
+async function handleResultGet(req, res) {
+  if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
+  // command key (bearer header or ?command_key=) or oz token
+  // (?oztoken= / ?token= / bearer). key first, no kv round trip.
+  const query = req.query || {};
+  let authed = validCommandKey(req, query);
+  if (!authed) {
+    const auth = req.headers
+      && (req.headers.authorization || req.headers.Authorization);
+    const bearer = (typeof auth === 'string' && auth.startsWith('Bearer '))
+      ? auth.slice('Bearer '.length) : null;
+    authed = await lib.validateOzToken(query.oztoken || query.token || bearer);
+  }
+  if (!authed) return lib.sendError(res, 401, 'oz login or command key required');
+  if (typeof query.id !== 'string' || !RESULT_ID_RE.test(query.id)) {
+    return lib.sendError(res, 400, 'bad id');
+  }
+  let raw;
+  try {
+    raw = await lib.kv('GET', lib.CMD_RESULT_PREFIX + query.id);
+  } catch (e) {
+    return lib.sendError(res, e.status || 502, 'kv unavailable');
+  }
+  let result = null;
+  if (raw) {
+    try { result = JSON.parse(raw); } catch (e) { result = null; }
+  }
+  return lib.sendJson(res, 200, { ok: true, result });
+}
+
+function isResultRequest(req) {
+  if (req.query && req.query.sub === 'result') return true;
+  try {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    return pathname.endsWith('/command/result');
+  } catch (e) {
+    return false;
+  }
+}
+
 const handler = async (req, res) => {
+  if (isResultRequest(req)) {
+    if (req.method === 'POST') return handleResultPost(req, res);
+    if (req.method === 'GET') return handleResultGet(req, res);
+    res.setHeader('Allow', 'GET, POST');
+    return lib.sendError(res, 405, 'method not allowed');
+  }
   if (req.method === 'POST') return handlePost(req, res);
   if (req.method === 'GET') return handleGet(req, res);
   res.setHeader('Allow', 'GET, POST');
@@ -239,5 +766,15 @@ handler.validArgs = validArgs;
 handler.validCommandKey = validCommandKey;
 handler.parseQueue = parseQueue;
 handler.freshEntries = freshEntries;
+handler.DIALOGUE_CMD = DIALOGUE_CMD;
+handler.validDialogue = validDialogue;
+handler.VIEW_CMD = VIEW_CMD;
+handler.validView = validView;
+handler.clampDialogueTimeout = clampDialogueTimeout;
+handler.HUB_CMD = HUB_CMD;
+handler.validHub = validHub;
+handler.DIAGNOSTICS_CMD = DIAGNOSTICS_CMD;
+handler.validDiagnostics = validDiagnostics;
+handler.RESULT_TTL_SECONDS = RESULT_TTL_SECONDS;
 
 module.exports = handler;
