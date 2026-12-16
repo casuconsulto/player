@@ -78,6 +78,14 @@
 // (lifecycle never auto-approves) and posts the outcome on
 // the result channel when the shell reports done. distinct
 // from the manifest watcher, which only swaps presentation.
+// remote diagnostics (dec 16, 2026): cmd '__diagnostics'
+// (command key only) carries { log_lines, audit_limit,
+// errors_only } -- a read-only query the daemon answers on
+// the result channel with its log/audit payload (~80KB,
+// hence the raised result cap below; _lib readJson already
+// allows 256KB bodies, so no body-cap change needed). the
+// queue entry lives 300s: the daemon may be slow to poll,
+// and a late answer to a read-only query is still useful.
 
 const crypto = require('crypto');
 const lib = require('./_lib');
@@ -120,7 +128,10 @@ const DIALOGUE_TIMEOUT_MAX = 900;
 const DIALOGUE_TIMEOUT_DEFAULT = 300;
 const RESULT_TTL_SECONDS = 600;
 const RESULT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const RESULT_MAX_BYTES = 16 * 1024;
+// 96KB (dec 16, 2026): diagnostics answers run ~80KB of
+// log/audit payload. the result post is oz-token-only, so
+// raising this is not a public surface.
+const RESULT_MAX_BYTES = 96 * 1024;
 
 function clampDialogueTimeout(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -381,6 +392,43 @@ function validHub(body) {
   return out;
 }
 
+// remote diagnostics (dec 16, 2026): read-only log/audit
+// query. ints clamp to their caps (out-of-range is a
+// request for "as much as allowed", not an error); wrong
+// types -- strings, floats, bools in int fields -- are
+// refused. defaults always stored, only contract keys
+// survive.
+const DIAGNOSTICS_CMD = '__diagnostics';
+const DIAGNOSTICS_LOG_LINES_MAX = 200;
+const DIAGNOSTICS_LOG_LINES_DEFAULT = 60;
+const DIAGNOSTICS_AUDIT_LIMIT_MAX = 100;
+const DIAGNOSTICS_AUDIT_LIMIT_DEFAULT = 30;
+const DIAGNOSTICS_MAX_AGE_MS = 300 * 1000;
+
+function validDiagnostics(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const out = {
+    log_lines: DIAGNOSTICS_LOG_LINES_DEFAULT,
+    audit_limit: DIAGNOSTICS_AUDIT_LIMIT_DEFAULT,
+    errors_only: false,
+  };
+  if (body.log_lines !== undefined) {
+    if (!Number.isInteger(body.log_lines)) return null;
+    out.log_lines = Math.min(DIAGNOSTICS_LOG_LINES_MAX,
+      Math.max(0, body.log_lines));
+  }
+  if (body.audit_limit !== undefined) {
+    if (!Number.isInteger(body.audit_limit)) return null;
+    out.audit_limit = Math.min(DIAGNOSTICS_AUDIT_LIMIT_MAX,
+      Math.max(0, body.audit_limit));
+  }
+  if (body.errors_only !== undefined) {
+    if (typeof body.errors_only !== 'boolean') return null;
+    out.errors_only = body.errors_only;
+  }
+  return out;
+}
+
 function validArgs(cmd, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
   const out = {};
@@ -494,22 +542,24 @@ async function handlePost(req, res) {
   const origin = viaKey ? 'mcp' : 'remote';
   const cmd = String(body.cmd || '');
   let args;
-  if (cmd === DIALOGUE_CMD || cmd === VIEW_CMD || cmd === HUB_CMD) {
-    // dialogues/views/hub-lifecycle are an agent surface; oz's
-    // remote page has no business asking oz questions, pinning
-    // panels, or updating the shell through his own session.
+  if (cmd === DIALOGUE_CMD || cmd === VIEW_CMD || cmd === HUB_CMD
+      || cmd === DIAGNOSTICS_CMD) {
+    // dialogues/views/hub-lifecycle/diagnostics are an agent
+    // surface; oz's remote page has no business asking oz
+    // questions, pinning panels, updating the shell, or
+    // pulling daemon logs through his own session.
+    const label = cmd === DIALOGUE_CMD ? 'dialogue'
+      : cmd === VIEW_CMD ? 'view'
+        : cmd === HUB_CMD ? 'hub' : 'diagnostics';
     if (!viaKey) {
-      return lib.sendError(res, 403,
-        (cmd === DIALOGUE_CMD ? 'dialogue'
-          : cmd === VIEW_CMD ? 'view' : 'hub')
-        + ' requires command key');
+      return lib.sendError(res, 403, label + ' requires command key');
     }
     args = cmd === DIALOGUE_CMD ? validDialogue(body)
-      : cmd === VIEW_CMD ? validView(body) : validHub(body);
+      : cmd === VIEW_CMD ? validView(body)
+        : cmd === HUB_CMD ? validHub(body) : validDiagnostics(body);
     if (args === null) {
       return lib.sendError(res, 400,
-        cmd === DIALOGUE_CMD ? 'bad dialogue'
-          : cmd === VIEW_CMD ? 'bad view' : 'bad hub action');
+        cmd === HUB_CMD ? 'bad hub action' : 'bad ' + label);
     }
   } else {
     if (!Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
@@ -531,15 +581,19 @@ async function handlePost(req, res) {
     // entries get the same treatment off ttl, capped at the
     // dialogue ceiling — ttl governs the panel once the daemon
     // has it, max_age only bounds delivery of a stale update.
+    // diagnostics gets a flat 300s (daemon may be slow to
+    // poll; read-only, so a late delivery harms nothing).
     // normal commands keep the 60s staleness bound.
     max_age_ms: cmd === DIALOGUE_CMD
       ? args.timeout_secs * 1000
       : cmd === HUB_CMD
         ? DIALOGUE_TIMEOUT_MAX * 1000
-        : cmd === VIEW_CMD
-          ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
-            DIALOGUE_TIMEOUT_MAX) * 1000
-          : lib.CMD_MAX_AGE_MS,
+        : cmd === DIAGNOSTICS_CMD
+          ? DIAGNOSTICS_MAX_AGE_MS
+          : cmd === VIEW_CMD
+            ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
+              DIALOGUE_TIMEOUT_MAX) * 1000
+            : lib.CMD_MAX_AGE_MS,
     created_at: new Date().toISOString(),
     ...(resolved.broadcast ? { broadcast: true } : {}),
     ...(resolved.sid ? { target_sid: resolved.sid } : {}),
@@ -719,6 +773,8 @@ handler.validView = validView;
 handler.clampDialogueTimeout = clampDialogueTimeout;
 handler.HUB_CMD = HUB_CMD;
 handler.validHub = validHub;
+handler.DIAGNOSTICS_CMD = DIAGNOSTICS_CMD;
+handler.validDiagnostics = validDiagnostics;
 handler.RESULT_TTL_SECONDS = RESULT_TTL_SECONDS;
 
 module.exports = handler;

@@ -588,3 +588,103 @@ test('hub validation caps', async () => {
   const body = (await get({ oztoken: OZ_TOKEN })).parsed();
   assert.deepStrictEqual(body.cmds[0].args, { action: 'reload' });
 });
+
+// ---- remote diagnostics (dec 16, 2026) ----
+
+test('diagnostics: command key only, defaults stored', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer ' + 'k' };
+  assert.strictEqual(handler.DIAGNOSTICS_CMD, '__diagnostics');
+  assert.deepStrictEqual(handler.validDiagnostics({}),
+    { log_lines: 60, audit_limit: 30, errors_only: false });
+  assert.strictEqual(handler.validDiagnostics(null), null);
+  assert.strictEqual((await post(
+    { token: OZ_TOKEN, cmd: '__diagnostics' })).statusCode, 403,
+    'oz token cannot pull daemon diagnostics');
+  const res = await post(
+    { cmd: '__diagnostics', target: 'desktop', junk: true }, h);
+  assert.strictEqual(res.statusCode, 200);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  const entry = body.cmds[0];
+  assert.strictEqual(entry.cmd, '__diagnostics');
+  assert.strictEqual(entry.origin, 'mcp');
+  assert.deepStrictEqual(entry.args,
+    { log_lines: 60, audit_limit: 30, errors_only: false },
+    'defaults stored, only contract keys survive');
+  assert.strictEqual(entry.max_age_ms, 300 * 1000,
+    'daemon may be slow to poll; read-only query');
+});
+
+test('diagnostics args clamp to caps', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer ' + 'k' };
+  await post({ cmd: '__diagnostics', log_lines: 999,
+    audit_limit: 101, errors_only: true }, h);
+  await post({ cmd: '__diagnostics', log_lines: -5,
+    audit_limit: -1 }, h);
+  await post({ cmd: '__diagnostics', log_lines: 0,
+    audit_limit: 100 }, h);
+  await post({ cmd: '__diagnostics', log_lines: 200,
+    audit_limit: 0 }, h);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds.map((c) => c.args), [
+    { log_lines: 200, audit_limit: 100, errors_only: true },
+    { log_lines: 0, audit_limit: 0, errors_only: false },
+    { log_lines: 0, audit_limit: 100, errors_only: false },
+    { log_lines: 200, audit_limit: 0, errors_only: false },
+  ]);
+});
+
+test('diagnostics bad types are 400', async () => {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  const h = { authorization: 'Bearer ' + 'k' };
+  for (const bad of [
+    { cmd: '__diagnostics', log_lines: '60' },
+    { cmd: '__diagnostics', log_lines: 60.5 },
+    { cmd: '__diagnostics', log_lines: true },
+    { cmd: '__diagnostics', log_lines: null },
+    { cmd: '__diagnostics', log_lines: [60] },
+    { cmd: '__diagnostics', audit_limit: '30' },
+    { cmd: '__diagnostics', audit_limit: 1.5 },
+    { cmd: '__diagnostics', audit_limit: false },
+    { cmd: '__diagnostics', audit_limit: null },
+    { cmd: '__diagnostics', errors_only: 'yes' },
+    { cmd: '__diagnostics', errors_only: 1 },
+    { cmd: '__diagnostics', errors_only: 0 },
+    { cmd: '__diagnostics', errors_only: null },
+  ]) {
+    assert.strictEqual((await post(bad, h)).statusCode, 400,
+      JSON.stringify(bad));
+  }
+});
+
+test('result cap: diagnostics payload >16KB up to 96KB, refused above',
+  async () => {
+    seed();
+    process.env.PLAYER_COMMAND_KEY = 'k';
+    // ascii blob, so json chars == bytes; size the whole
+    // stored result to an exact total.
+    const sized = (total) => {
+      const overhead = JSON.stringify(
+        { kind: 'diagnostics', blob: '' }).length;
+      return { kind: 'diagnostics',
+        blob: 'x'.repeat(total - overhead) };
+    };
+    const atCap = sized(96 * 1024);
+    assert.strictEqual(JSON.stringify(atCap).length, 96 * 1024);
+    assert.ok(JSON.stringify(atCap).length > 16 * 1024,
+      'past the old 16KB cap');
+    let res = await postResult(
+      { token: OZ_TOKEN, id: 'diag1', result: atCap });
+    assert.strictEqual(res.statusCode, 200);
+    res = await getResult({ id: 'diag1' },
+      { authorization: 'Bearer k' });
+    assert.strictEqual(res.parsed().result.blob.length,
+      atCap.blob.length);
+    res = await postResult({ token: OZ_TOKEN, id: 'diag2',
+      result: sized(96 * 1024 + 1) });
+    assert.strictEqual(res.statusCode, 400, 'one byte over refused');
+  });
