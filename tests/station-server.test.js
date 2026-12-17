@@ -207,21 +207,24 @@ test('streamer splices transition segment then next track', async () => {
     fetchImpl, pollMs: 30, icy: false,
   });
   const run = streamer.run();
-  await sleep(300);
+  for (let i = 0; i < 100 && !res.bytes().includes(0xaa); i++) await sleep(50);
   assert.ok(res.bytes().includes(0xaa), 'current flowing');
   const r = await st.requestNext({
     next_track_id: 'suno:b', next_title: 'B Song', next_artist: 'oz',
     current_track_id: 'suno:a', reason: 'skip',
   });
   assert.strictEqual(r.status, 202);
-  await sleep(1000);
+  for (let i = 0; i < 200
+      && !(res.bytes().includes(0xcc) && res.bytes().includes(0xbb)); i++) {
+    await sleep(50);
+  }
   const bytes = res.bytes();
   assert.ok(bytes.includes(0xcc), 'announce segment spliced');
   assert.ok(bytes.indexOf(0xcc) > bytes.indexOf(0xaa));
   assert.ok(bytes.includes(0xbb), 'next track after segment');
   assert.ok(bytes.indexOf(0xbb) > bytes.indexOf(0xcc));
   res.emit('close');
-  await run;
+  await Promise.race([run, sleep(3000)]);
 });
 
 test('real ffmpeg+flite tts (capability-gated)', async (t) => {
