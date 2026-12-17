@@ -2035,6 +2035,12 @@
     }
     qsList.scrollTop = top;
     updateNbQpos();
+    var delBtn = document.getElementById('qs-delete-selected');
+    if (delBtn) {
+      var selN = Object.keys(queueSelected).length;
+      delBtn.textContent = selN <= 1 ? 'remove selected'
+        : 'remove ' + selN + ' selected';
+    }
   }
 
   // ---- queue sheet (bottom sheet, hidden unless engaged) -----------------
@@ -2268,39 +2274,74 @@
     del.addEventListener('click', deleteSelectedQueueTracks);
     host.appendChild(del);
   }
-  // queue multi-select delete (oz dec 17): remove selected queue
-  // entries, preserve current identity/index remap. current
-  // deleted = direct-remove semantics (deleteLibraryTrack): the
-  // playing track keeps playing, queuePos falls to the previous
-  // kept entry (or -1). stream mode syncs the explicit queue.
+  // queue multi-select delete (oz dec 17, deck parity bbfba17):
+  // shift range / ctrl toggle selection; Delete key, context
+  // menu "remove N selected", and the remove button all land
+  // here. the currently PLAYING track is protected (kept, toast
+  // says so); a paused current track is removable and the index
+  // lands on the slid-in track without autoplaying. stream mode
+  // syncs the explicit queue_tracks+queue_index after removal.
+  function queueCurrentPlaying() {
+    if (queuePos < 0) return false;
+    if (radioMode === 'stream') {
+      return radioPlaying || !!(stationState &&
+        (stationState.phase === 'playing' ||
+         stationState.phase === 'announcing' ||
+         stationState.phase === 'crossfading'));
+    }
+    return !!currentId && currentId === queue[queuePos] &&
+      !audio.paused;
+  }
   function deleteSelectedQueueTracks() {
     var doomed = {};
+    var keptCurrentPlaying = false;
+    var playing = queueCurrentPlaying();
     Object.keys(queueSelected).forEach(function (key) {
       var idx = parseInt(key, 10);
-      if (queue[idx] && key === idx + ':' + queue[idx]) doomed[idx] = true;
+      if (!queue[idx] || key !== idx + ':' + queue[idx]) return;
+      if (playing && idx === queuePos) {
+        keptCurrentPlaying = true;
+        return;
+      }
+      doomed[idx] = true;
     });
     var n = Object.keys(doomed).length;
-    if (!n) return;
+    if (!n) {
+      if (keptCurrentPlaying) {
+        showToast('kept current playing track -- ' +
+          'pause it to remove it');
+      }
+      return;
+    }
     var kept = [];
     var newPos = -1;
+    var before = 0;
     queue.forEach(function (id, idx) {
+      if (idx < queuePos && !doomed[idx]) before += 1;
       if (doomed[idx]) return;
       if (idx === queuePos) newPos = kept.length;
       kept.push(id);
     });
-    if (newPos < 0 && queuePos >= 0) {
-      // current deleted: previous kept entry, like direct remove
-      var before = 0;
-      queue.forEach(function (id, idx) {
-        if (idx < queuePos && !doomed[idx]) before += 1;
-      });
-      newPos = before - 1;
+    var currentRemoved = queuePos >= 0 && !!doomed[queuePos];
+    if (currentRemoved) {
+      // paused current removed: index lands on the slid-in
+      // track (or the new last), no autoplay
+      newPos = kept.length ? Math.min(before, kept.length - 1) : -1;
     }
     queue = kept;
     queuePos = newPos;
     baseQueue = null;
     queueSelected = {};
     queueSelectAnchor = -1;
+    if (currentRemoved && radioMode !== 'stream') {
+      if (queuePos >= 0 && queue[queuePos]) {
+        loadTrack(queue[queuePos], false);
+      } else {
+        audio.pause();
+        currentId = null;
+        renderFS();
+      }
+    }
     renderQueueSheet();
     updateNbQpos();
     renderFS();
@@ -2308,7 +2349,32 @@
       radioSendIntent('queue-sync',
         { silent: true, explicitQueue: true });
     }
-    showToast('removed ' + n + ' from queue');
+    showToast((n === 1 ? 'removed 1 track from queue'
+      : 'removed ' + n + ' tracks from queue') +
+      (keptCurrentPlaying ? ' (kept current playing track)' : ''));
+  }
+  function openQueueCtx(x, y) {
+    if (!ctxEl) return;
+    closeCtx();
+    var n = Object.keys(queueSelected).length;
+    ctxEl.innerHTML = '';
+    var h = document.createElement('h3');
+    h.textContent = 'queue';
+    ctxEl.appendChild(h);
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = n <= 1 ? 'remove selected'
+      : 'remove ' + n + ' selected';
+    b.addEventListener('click', function () {
+      closeCtx();
+      deleteSelectedQueueTracks();
+    });
+    ctxEl.appendChild(b);
+    ctxEl.hidden = false;
+    ctxEl.style.left =
+      Math.max(8, Math.min(x || 8, window.innerWidth - 268)) + 'px';
+    ctxEl.style.top =
+      Math.max(8, Math.min(y || 8, window.innerHeight - 120)) + 'px';
   }
 
   // ---- full-screen player ---------------------------------------------
@@ -4531,6 +4597,22 @@
         { silent: true, explicitQueue: true });
     }
     showToast('queue cleared');
+  });
+  if (qsList) qsList.addEventListener('contextmenu', function (ev) {
+    // right-click inside a multi-selection keeps it; elsewhere
+    // selects just that row (deck parity). menu: remove selected.
+    var a = ev.target.closest('a.t');
+    if (!a) return;
+    ev.preventDefault();
+    var idx = parseInt(a.getAttribute('data-qidx') || '-1', 10);
+    if (idx < 0 || idx >= queue.length) return;
+    if (!queueSelected[idx + ':' + queue[idx]]) {
+      queueSelected = {};
+      queueSelected[idx + ':' + queue[idx]] = true;
+      queueSelectAnchor = idx;
+      renderQueueSheet();
+    }
+    openQueueCtx(ev.clientX, ev.clientY);
   });
   if (navQueue) navQueue.addEventListener('click', function (ev) {
     // in place on player pages (no navigation — playback keeps going);

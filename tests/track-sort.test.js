@@ -120,8 +120,16 @@ test('queue multi-select + Delete wiring (oz dec 17)', () => {
   assert.match(src, /queueSelectAnchor/);
   assert.match(src, /ev\.key === 'Delete' \|\| ev\.key === 'Backspace'/);
   assert.match(src, /function deleteSelectedQueueTracks\(\)/);
-  // current deleted: previous kept entry (direct-remove semantics)
-  assert.match(src, /current deleted: previous kept entry/);
+  // deck parity (bbfba17): current PLAYING track protected,
+  // paused current removable landing on the slid-in track
+  assert.match(src, /keptCurrentPlaying/);
+  assert.match(src, /kept current playing track -- /);
+  assert.match(src, /pause it to remove it/);
+  assert.match(src, /index lands on the slid-in/);
+  // context menu: remove N selected, right-click selection rules
+  assert.match(src, /'remove ' \+ n \+ ' selected'/);
+  assert.match(src, /qsList\.addEventListener\('contextmenu'/);
+  assert.match(src, /right-click inside a multi-selection keeps it/);
   // stream mode syncs explicit queue after delete
   assert.match(src,
     /function deleteSelectedQueueTracks\(\)[\s\S]*?radioSendIntent\('queue-sync',\s*\{ silent: true, explicitQueue: true \}\)/);
