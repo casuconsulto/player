@@ -182,3 +182,33 @@ test('spa shell pages carry the header icon cluster (dec 13)', async () => {
   assert.ok(css.includes('scrollbar-width:thin'), 'themed scrollbars');
   assert.ok(css.includes('::-webkit-scrollbar{width:8px'), 'webkit scrollbar');
 });
+
+test('[v5.5] remasters with v4.5 originals are excluded, unique kept', () => {
+  // baked library: no [v5.5] title may shadow a v45-originals title
+  const v45 = new Set(tracks
+    .filter((t) => t.suno_group === 'v45-originals')
+    .map((t) => t.title.normalize('NFKC').trim().toLowerCase()));
+  assert.ok(v45.size > 0);
+  for (const t of tracks) {
+    const m = /^(.*?)\s*\[v5\.5\]\s*$/i.exec(t.title);
+    if (m) assert.ok(!v45.has(m[1].normalize('NFKC').trim().toLowerCase()),
+      'remaster still in library: ' + t.title);
+  }
+  // assemble (live pond merge path): matched remaster dropped from
+  // both seed and added, unique [v5.5] and non-bracket titles kept
+  const mk = (id, title, group, added) => ({
+    id, slug: id.replace(':', '-'), title, artist: 'ozmos',
+    source: 'suno', suno_group: group || null, added: !!added,
+    created_at: '2026-01-01T00:00:00Z', duration_ms: 1000,
+    audio_url: 'https://example.invalid/x.mp3',
+  });
+  const out = assemble(
+    [mk('suno:orig', 'Experience', 'v45-originals'),
+     mk('suno:rem', 'Experience [v5.5]', 'published'),
+     mk('suno:uniq', 'brand new [v5.5]', 'published'),
+     mk('suno:terra', 'Terra Firma (1213 v5.5)', 'published')],
+    [mk('suno:rem2', 'experience [V5.5]', null, true),
+     mk('suno:uniq2', 'another new [v5.5]', null, true)]);
+  assert.deepStrictEqual(out.map((t) => t.id).sort(),
+    ['suno:orig', 'suno:terra', 'suno:uniq', 'suno:uniq2']);
+});

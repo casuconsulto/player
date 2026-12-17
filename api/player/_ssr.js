@@ -128,9 +128,25 @@ function transformAdded(e) {
   return t;
 }
 
+// [v5.5] remasters of v4.5 originals are not needed (oz, dec 16
+// 2026; build.py applies the same rule to the baked seed): drop a
+// suno "<title> [v5.5]" when a v45-originals track shares the
+// title. unique [v5.5] tracks stay. this guards the live pond
+// merge, which bypasses build.py.
+function isV55Remaster(title, v45Titles) {
+  const m = /^(.*?)\s*\[v5\.5\]\s*$/i.exec(title || '');
+  return !!m && v45Titles.has(m[1].normalize('NFKC').trim().toLowerCase());
+}
+
 function assemble(seed, added) {
   const seedIds = new Set(seed.map((t) => t.id));
-  const all = seed.concat(added.filter((t) => !seedIds.has(t.id)));
+  const v45Titles = new Set(seed
+    .filter((t) => t.suno_group === 'v45-originals')
+    .map((t) => (t.title || '').normalize('NFKC').trim().toLowerCase()));
+  const keep = (t) => !(t.source === 'suno'
+    && isV55Remaster(t.title, v45Titles));
+  const all = seed.filter(keep)
+    .concat(added.filter((t) => !seedIds.has(t.id) && keep(t)));
   const sc = all.filter((t) => t.source === 'soundcloud')
     .sort((a, b) => cmpStr(a.artist.toLowerCase(), b.artist.toLowerCase())
       || cmpStr(a.title.toLowerCase(), b.title.toLowerCase()));

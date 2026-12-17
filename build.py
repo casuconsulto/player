@@ -314,11 +314,35 @@ assert SC_SEED_N > 0, "no soundcloud seed tracks"
 
 suno_raw = json.load(open(SUNO_DATA))["songs"]
 suno_pub = [s for s in suno_raw if s.get("visibility") == "public"]
-SUNO_PUB_N = len(suno_pub)
-assert SUNO_PUB_N > 0, "no public suno tracks"
+assert suno_pub, "no public suno tracks"
 
 suno_files = load_suno_files()
-assert len(suno_files) == SUNO_PUB_N, len(suno_files)
+assert len(suno_files) == len(suno_pub), len(suno_files)
+
+# [v5.5] remasters of v4.5 originals are not needed (oz, dec 16
+# 2026): a suno track titled "<title> [v5.5]" is excluded when a
+# v45-originals track with the same title exists. unique [v5.5]
+# tracks (no v4.5 original) stay. title match is exact after
+# NFKC + casefold + whitespace trim — no fuzzy guessing.
+def _norm_title(s):
+    return unicodedata.normalize("NFKC", s or "").strip().casefold()
+
+V45_TITLES = {_norm_title(s["title"]) for s in suno_pub
+              if suno_files[s["id"]][0] == "v45-originals"}
+
+def is_v55_remaster(title):
+    m = re.match(r"^(.*?)\s*\[v5\.5\]\s*$", title or "", re.IGNORECASE)
+    return bool(m) and _norm_title(m.group(1)) in V45_TITLES
+
+_v55_excluded = [s for s in suno_pub if is_v55_remaster(s["title"])]
+if _v55_excluded:
+    print(f"suno: excluding {len(_v55_excluded)} [v5.5] remaster(s) "
+          f"with v4.5 originals: "
+          f"{', '.join(s['title'] for s in _v55_excluded)}")
+    _excluded_ids = {s["id"] for s in _v55_excluded}
+    suno_pub = [s for s in suno_pub if s["id"] not in _excluded_ids]
+SUNO_PUB_N = len(suno_pub)
+assert SUNO_PUB_N > 0, "no public suno tracks after [v5.5] dedupe"
 
 added = load_added()
 print(f"added: {len(added)} tracks from {ADD_SERVICE_URL} "
@@ -329,6 +353,17 @@ added = load_added()
 print(f"added: {len(added)} tracks from {ADD_SERVICE_URL} "
       f"({sum(1 for e in added if e['source'] == 'youtube')} youtube, "
       f"{sum(1 for e in added if e['source'] == 'soundcloud')} soundcloud)")
+
+# same [v5.5]-remaster rule for pond-added suno tracks, so a future
+# /add of one can't reintroduce what the seed filter excluded.
+_added_v55 = [e for e in added
+              if e["source"] == "suno" and is_v55_remaster(e["title"])]
+if _added_v55:
+    print(f"added: excluding {len(_added_v55)} [v5.5] remaster(s) "
+          f"with v4.5 originals: "
+          f"{', '.join(e['title'] for e in _added_v55)}")
+    _added_excluded = {e["id"] for e in _added_v55}
+    added = [e for e in added if e["id"] not in _added_excluded]
 
 tracks = []
 for t in music:
