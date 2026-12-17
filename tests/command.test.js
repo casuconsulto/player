@@ -40,6 +40,7 @@ function seed() {
     expires_at: new Date(Date.now() + 3600e3).toISOString(),
   }));
   delete process.env.PLAYER_COMMAND_KEY;
+  delete process.env.PLAYER_TCPBOT_KEY;
 }
 
 function mockRes() {
@@ -710,4 +711,134 @@ test('play-playlist arg validation + queue delivery', async () => {
   const entry2 = got2.parsed().cmds.find((c) => c.cmd === 'playlist');
   assert.deepStrictEqual(entry2.args,
     { playlist_id: 'sys:all', title: 'all tracks', name: 'all tracks' });
+});
+
+// ---- tcpbot relay key (oz dec 17 2026: music, no approval) ----
+
+test('tcpbot key: music cmd lands origin=remote via=tcpbot + nick',
+  async () => {
+    seed();
+    process.env.PLAYER_TCPBOT_KEY = 'tcpbot-sekrit-1';
+    const h = { authorization: 'Bearer tcpbot-sekrit-1' };
+    const res = await post(
+      { cmd: 'next', requested_by: 'oz' }, h);
+    assert.strictEqual(res.statusCode, 200);
+    // body-field form too, playlist shape tcpbot actually sends
+    assert.strictEqual((await post({
+      cmd: 'playlist', playlist_id: 'sys:suno', name: 'suno',
+      requested_by: 'some[nick]', tcpbot_key: 'tcpbot-sekrit-1',
+    })).statusCode, 200);
+    // stored entries carry the audit fields (checked pre-drain)
+    const raw = JSON.parse(store.get(lib.CMD_OZ_KEY));
+    assert.deepStrictEqual(raw.map((e) => [e.origin, e.via,
+      e.requested_by]), [['remote', 'tcpbot', 'oz'],
+      ['remote', 'tcpbot', 'some[nick]']]);
+    const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+    assert.deepStrictEqual(body.cmds.map((c) => c.cmd),
+      ['next', 'playlist']);
+    for (const c of body.cmds) {
+      assert.strictEqual(c.origin, 'remote',
+        'daemon no-gate contract: never mcp, never carded');
+      assert.strictEqual(c.via, 'tcpbot');
+    }
+    assert.strictEqual(body.cmds[0].requested_by, 'oz');
+    assert.strictEqual(body.cmds[1].requested_by, 'some[nick]');
+  });
+
+test('tcpbot key: requested_by sanitized, junk omitted', async () => {
+  seed();
+  process.env.PLAYER_TCPBOT_KEY = 'tk';
+  const h = { authorization: 'Bearer tk' };
+  await post({ cmd: 'pause',
+    requested_by: '  evil\r\nnick <script> ' }, h);
+  await post({ cmd: 'play', requested_by: 42 }, h);
+  await post({ cmd: 'stop', requested_by: 'x'.repeat(200) }, h);
+  await post({ cmd: 'toggle' }, h);
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.strictEqual(body.cmds[0].requested_by, 'evilnickscript');
+  assert.strictEqual(body.cmds[1].requested_by, undefined);
+  assert.strictEqual(body.cmds[2].requested_by.length, 64);
+  assert.strictEqual(body.cmds[3].requested_by, undefined);
+  assert.ok(body.cmds.every((c) => c.via === 'tcpbot'));
+  assert.strictEqual(handler.sanitizeRequestedBy(null), '');
+  assert.strictEqual(handler.sanitizeRequestedBy('a b\tc'), 'abc');
+});
+
+test('tcpbot key: agent surfaces are 403, unknown cmd 400', async () => {
+  seed();
+  process.env.PLAYER_TCPBOT_KEY = 'tk';
+  process.env.PLAYER_COMMAND_KEY = 'ck';
+  const h = { authorization: 'Bearer tk' };
+  for (const body of [
+    { cmd: '__hub', action: 'update' },
+    { cmd: '__hub', action: 'config-set', settings: [] },
+    { cmd: '__dialogue', title: 't' },
+    { cmd: '__view', view_id: 'v', close: true },
+    { cmd: '__diagnostics' },
+    { cmd: '__local_proposal', id: 'x', title: 't',
+      scope_summary: 's', approve_url: 'https://example.test/' },
+    { cmd: '__local_proposal_clear', id: 'x' },
+    { cmd: '__phone_answer', card_id: 'x' },
+    { cmd: '__phone_pause', card_id: 'x' },
+  ]) {
+    assert.strictEqual((await post(body, h)).statusCode, 403,
+      body.cmd + ' refused for tcpbot key');
+  }
+  assert.strictEqual((await post({ cmd: 'explode' }, h)).statusCode,
+    400, 'unknown music cmd still 400, auth already passed');
+  // nothing queued by the refusals
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds, []);
+});
+
+test('tcpbot key: bad key 401, disabled when env unset', async () => {
+  seed();
+  process.env.PLAYER_TCPBOT_KEY = 'right-tcpbot-key';
+  assert.strictEqual((await post({ cmd: 'next' },
+    { authorization: 'Bearer wrong-tcpbot-key' })).statusCode, 401);
+  assert.strictEqual((await post({ cmd: 'next' },
+    { authorization: 'Bearer short' })).statusCode, 401,
+    'length guard, no throw');
+  assert.strictEqual((await post(
+    { cmd: 'next', tcpbot_key: '' })).statusCode, 401);
+  seed(); // env unset again
+  assert.strictEqual((await post({ cmd: 'next' },
+    { authorization: 'Bearer right-tcpbot-key' })).statusCode, 401,
+    'no env, no match');
+  assert.strictEqual(handler.validTcpbotKey(
+    { headers: { authorization: 'Bearer x' } }, {}), false);
+});
+
+test('tcpbot key: cannot receive or touch result channel', async () => {
+  seed();
+  process.env.PLAYER_TCPBOT_KEY = 'tk';
+  const h = { authorization: 'Bearer tk' };
+  await post({ cmd: 'pause', requested_by: 'oz' }, h);
+  assert.strictEqual((await get({}, h)).statusCode, 401,
+    'GET receive is oz-token-only');
+  assert.strictEqual((await getResult({ id: 'abc123' }, h))
+    .statusCode, 401, 'result read is command-key/oz only');
+  assert.strictEqual((await postResult(
+    { id: 'abc123', result: { ok: true } }, h)).statusCode, 401);
+  const ok = await get({ oztoken: OZ_TOKEN });
+  assert.strictEqual(ok.parsed().cmds.length, 1,
+    'queue untouched by rejected reads');
+});
+
+test('mcp + oz paths unchanged beside tcpbot key', async () => {
+  seed();
+  process.env.PLAYER_TCPBOT_KEY = 'tk';
+  process.env.PLAYER_COMMAND_KEY = 'ck';
+  await post({ cmd: 'pause', requested_by: 'spoof' },
+    { authorization: 'Bearer ck' });
+  await post({ token: OZ_TOKEN, cmd: 'play',
+    requested_by: 'spoof' });
+  await post({ cmd: '__hub', action: 'reload' },
+    { authorization: 'Bearer ck' });
+  const body = (await get({ oztoken: OZ_TOKEN })).parsed();
+  assert.deepStrictEqual(body.cmds.map((c) => c.origin),
+    ['mcp', 'remote', 'mcp'], 'mcp still carded, oz still remote');
+  assert.ok(body.cmds.every((c) => c.via === undefined
+    && c.requested_by === undefined),
+  'via/requested_by only ever minted by the tcpbot key');
 });

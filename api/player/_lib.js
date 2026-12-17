@@ -84,26 +84,43 @@ async function validateOzToken(token) {
   }
 }
 
-// scoped machine credential for the command channel (POST only in
-// _command; also the radio queue-next intent, dec 17 2026 — same
-// auth, one implementation). env unset/empty disables it entirely:
-// an absent key must never match an absent env.
-function validCommandKey(req, body) {
-  const expected = process.env.PLAYER_COMMAND_KEY || '';
+// scoped machine credentials for the command channel (POST only
+// in _command; the command key also covers the radio queue-next
+// intent, dec 17 2026 — same auth, one implementation). env
+// unset/empty disables a key entirely: an absent key must never
+// match an absent env.
+//   PLAYER_COMMAND_KEY — mcp/agent surface; entries origin=mcp,
+//     approval-carded by the desktop daemon.
+//   PLAYER_TCPBOT_KEY — tcpbot :music relay (oz dec 17 2026
+//     14:28 cst: "music requests no approval relay api same
+//     daemon"); entries origin=remote via=tcpbot, never carded,
+//     music commands only (enforced in _command). separate key
+//     so tcpbot never holds the mcp credential (or oz's token)
+//     and either can rotate without touching the other.
+function validScopedKey(req, body, envName, bodyField) {
+  const expected = process.env[envName] || '';
   if (!expected) return false;
   let presented = '';
   const auth = req && req.headers
     && (req.headers.authorization || req.headers.Authorization);
   if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
     presented = auth.slice('Bearer '.length);
-  } else if (body && typeof body.command_key === 'string') {
-    presented = body.command_key;
+  } else if (body && typeof body[bodyField] === 'string') {
+    presented = body[bodyField];
   }
   if (!presented) return false;
   const a = Buffer.from(presented);
   const b = Buffer.from(expected);
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+function validCommandKey(req, body) {
+  return validScopedKey(req, body, 'PLAYER_COMMAND_KEY', 'command_key');
+}
+
+function validTcpbotKey(req, body) {
+  return validScopedKey(req, body, 'PLAYER_TCPBOT_KEY', 'tcpbot_key');
 }
 
 function kvConfig() {
@@ -172,7 +189,7 @@ module.exports = {
   SESSIONS_PREFIX, HANDOFF_PREFIX, NOW_OZ_KEY, NOW_PREFIX,
   CMD_OZ_KEY, CMD_RESULT_PREFIX, CMD_MAX_AGE_MS, EVENT_ID_PREFIX,
   OZ_TOKEN_TTL_SECONDS, NOW_STALE_MS,
-  isSid, validateOzToken, validCommandKey,
+  isSid, validateOzToken, validCommandKey, validTcpbotKey,
   kv, kvPipeline, kvConfigured,
   sendJson, sendError, readJson,
 };
