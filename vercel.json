@@ -127,6 +127,14 @@
     {
       "destination": "/now/index.html",
       "source": "/now/:id"
+    },
+    {
+      "source": "/api/player/radio.pls",
+      "destination": "/api/player/router?route=radio&sub=pls"
+    },
+    {
+      "source": "/api/player/radio.mp3",
+      "destination": "/api/player/router?route=radio&sub=mp3"
     }
   ],
   "headers": [

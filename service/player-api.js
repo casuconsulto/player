@@ -21,6 +21,7 @@ const HANDLERS = {
   play: require('../api/player/_play'),
   playlist: require('../api/player/_playlist'),
   playlists: require('../api/player/_playlists'),
+  radio: require('../api/player/_radio'),
   remix: require('../api/player/_remix'),
   stats: require('../api/player/_stats'),
 };
@@ -139,6 +140,10 @@ async function route(req, res) {
     return res.status(r.status).send(r.body);
   }
   if (name === 'add') return addProxy(req, res, url);
+  // radio (dec 16 2026): /player/radio.pls + /player/radio.mp3 —
+  // the handler sniffs the pathname; long-lived stream, see
+  // api/player/_radio.js + docs/radio-stream.md.
+  if (name === 'radio.pls' || name === 'radio.mp3') return HANDLERS.radio(req, res);
   const handler = HANDLERS[name];
   if (!handler) return lib.sendError(res, 404, 'unknown player route');
   return handler(req, res);
