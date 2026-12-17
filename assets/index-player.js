@@ -1504,6 +1504,19 @@
       else if (cmd === 'play-track' || cmd === 'queue') {
         return remoteTrack(cmd, args);
       }
+      else if (cmd === 'play-playlist' || cmd === 'playlist') {
+        // dec 16 2026 (tcpbot :music playlist start): load the
+        // playlist as the queue and play. registry first, same as
+        // play-track; unknown/empty playlist toasts, never throws.
+        if (typeof args.playlist_id !== 'string' || !args.playlist_id) return null;
+        return ensureFullRegistry().then(function () {
+          return playPlaylist(args.playlist_id, args.shuffle === true);
+        }).then(function (ok) {
+          showToast(ok
+            ? 'remote: playlist ' + ((typeof args.title === 'string' && args.title) || args.playlist_id)
+            : 'remote: unknown or empty playlist');
+        }).catch(function () { /* registry/api failed: ignore */ });
+      }
       // unknown command: ignored, never throws.
     } catch (e) { /* a bad remote command must never break playback */ }
     return null;
@@ -1540,6 +1553,140 @@
     if (remoteTimer) return;
     pollRemoteCommands();
     remoteTimer = setInterval(pollRemoteCommands, REMOTE_POLL_MS);
+  }
+
+  // ---- radio: stream mode (default) vs direct mode -------------------
+  // oz dec 16 2026 ~23:46-23:51 cst; spec docs/radio-stream.md.
+  // stream mode: listen to what oz is playing, at oz's position,
+  // following track changes — the /player/radio.mp3 splice stream,
+  // played on its OWN audio element so it never touches the direct
+  // player's queue/heartbeat/play-events (a radio listener is not a
+  // session; /now stays oz's). direct mode: the existing player,
+  // pick a song. mode persists (localStorage player:mode); first
+  // visit defaults to stream. nothing autoplays — the bar is the
+  // control surface, play is a tap. tapping a track (direct audio
+  // 'play') stops the stream and flips to direct: one thing at a
+  // time, and the flip says which mode you're in.
+  var MODE_KEY = 'player:mode';
+  var radioMode = 'stream';
+  try {
+    var storedMode = window.localStorage.getItem(MODE_KEY);
+    if (storedMode === 'direct' || storedMode === 'stream') radioMode = storedMode;
+  } catch (e) { /* stream default stands */ }
+  function radioApiBase() {
+    try {
+      var v = window.localStorage.getItem('player:apiBase');
+      if (v === 'same-origin' || v === '') return '/api/player';
+      if (v) return v.replace(/\/$/, '');
+    } catch (e) { /* default below */ }
+    return 'https://api.casuconsulto.click/player';
+  }
+  var radioAudio = null;
+  var radioPlaying = false;
+  var radioPollTimer = null;
+  var radioEls = null;
+  function radioSetMode(mode, announce) {
+    radioMode = mode;
+    try { window.localStorage.setItem(MODE_KEY, mode); } catch (e) {}
+    if (mode === 'direct') radioStop();
+    radioRender();
+    if (announce) showToast(mode === 'stream'
+      ? 'stream mode — following oz live'
+      : 'direct mode — pick a song');
+  }
+  function radioStop() {
+    radioPlaying = false;
+    if (radioAudio) {
+      radioAudio.pause();
+      radioAudio.removeAttribute('src');
+      radioAudio.load();
+    }
+    radioRender();
+  }
+  function radioToggle() {
+    if (radioPlaying) { radioStop(); return; }
+    // one thing at a time: stream play pauses the direct player.
+    if (audio && !audio.paused) audio.pause();
+    if (!radioAudio) {
+      radioAudio = new Audio();
+      radioAudio.preload = 'none';
+    }
+    // cache-bust: rejoining radio means joining at oz's position
+    // now, never resuming a buffered old position.
+    radioAudio.src = radioApiBase() + '/radio.mp3?t=' + Date.now();
+    radioPlaying = true;
+    radioAudio.play().catch(function () {
+      radioPlaying = false;
+      radioRender();
+      showToast('radio stream failed to start');
+    });
+    radioRender();
+    radioPollNow();
+  }
+  function radioPollNow() {
+    if (radioMode !== 'stream' || !radioEls) return;
+    fetch('/api/player/now').then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!radioEls) return;
+        var label;
+        if (!d || !d.track || d.stale) label = 'off air — oz is not playing';
+        else if (!d.is_playing) label = 'paused — ' + d.track.title + ' — ' + d.track.artist;
+        else label = 'live — ' + d.track.title + ' — ' + d.track.artist;
+        radioEls.now.textContent = label;
+      }).catch(function () { /* readout retries next poll */ });
+  }
+  function radioRender() {
+    if (!radioEls) return;
+    var stream = radioMode === 'stream';
+    radioEls.bar.dataset.mode = radioMode;
+    radioEls.streamBtn.setAttribute('aria-pressed', stream ? 'true' : 'false');
+    radioEls.directBtn.setAttribute('aria-pressed', stream ? 'false' : 'true');
+    radioEls.playBtn.hidden = !stream;
+    radioEls.now.hidden = !stream;
+    radioEls.plsBtn.hidden = !stream;
+    radioEls.playBtn.textContent = radioPlaying ? 'pause stream' : 'play stream';
+    if (stream) radioPollNow();
+  }
+  function initRadioBar() {
+    var topbar = document.querySelector('.topbar');
+    if (!topbar || document.getElementById('radio-bar')) return;
+    var bar = document.createElement('div');
+    bar.id = 'radio-bar';
+    bar.innerHTML = '<span class="radio-label">la.playa radio</span>'
+      + '<span class="radio-modes" role="group" aria-label="listening mode">'
+      + '<button id="radio-mode-stream" type="button">stream</button>'
+      + '<button id="radio-mode-direct" type="button">direct</button></span>'
+      + '<button id="radio-play" type="button">play stream</button>'
+      + '<span id="radio-now" class="radio-now">…</span>'
+      + '<button id="radio-pls" type="button">copy pls link</button>';
+    topbar.parentNode.insertBefore(bar, topbar.nextSibling);
+    radioEls = {
+      bar: bar,
+      streamBtn: bar.querySelector('#radio-mode-stream'),
+      directBtn: bar.querySelector('#radio-mode-direct'),
+      playBtn: bar.querySelector('#radio-play'),
+      now: bar.querySelector('#radio-now'),
+      plsBtn: bar.querySelector('#radio-pls'),
+    };
+    radioEls.streamBtn.addEventListener('click', function () { radioSetMode('stream', true); });
+    radioEls.directBtn.addEventListener('click', function () { radioSetMode('direct', true); });
+    radioEls.playBtn.addEventListener('click', radioToggle);
+    radioEls.plsBtn.addEventListener('click', function () {
+      var url = radioApiBase() + '/radio.pls';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(
+          function () { showToast('pls link copied'); },
+          function () { showToast('copy failed'); });
+      } else showToast(url);
+    });
+    // direct playback wins: a track tap stops the stream and the
+    // mode follows the sound.
+    if (audio) audio.addEventListener('play', function () {
+      if (radioPlaying || radioMode === 'stream') radioSetMode('direct', false);
+    });
+    radioRender();
+    if (radioPollTimer) clearInterval(radioPollTimer);
+    radioPollTimer = setInterval(radioPollNow, 5000);
   }
 
   // ---- queue: the slide-up sheet ----------------------------------------
@@ -2110,16 +2257,29 @@
     }).catch(function () { /* playlists are optional; the library still works */ });
     });
   }
-  function playPlaylist(id) {
-    api('/api/player/playlist?id=' + encodeURIComponent(id)).then(function (d) {
+  function playPlaylist(id, shuffleWanted) {
+    return api('/api/player/playlist?id=' + encodeURIComponent(id)).then(function (d) {
       var ids = (d && d.playlist && d.playlist.tracks) || [];
       ids = ids.filter(function (tid) { return tracks[tid]; });
-      if (!ids.length) return;
+      if (!ids.length) return false;
       queue = ids.slice();
       queuePos = 0;
-      baseQueue = null;
-      shuffleOn = false;
+      if (shuffleWanted && queue.length > 1) {
+        // remote play-playlist shuffle: whole queue shuffled, base
+        // kept so unshuffle restores playlist order (toggleShuffle's
+        // own bookkeeping shape).
+        baseQueue = queue.slice();
+        for (var i = queue.length - 1; i > 0; i--) {
+          var j = Math.floor(Math.random() * (i + 1));
+          var tmp = queue[i]; queue[i] = queue[j]; queue[j] = tmp;
+        }
+        shuffleOn = true;
+      } else {
+        baseQueue = null;
+        shuffleOn = false;
+      }
       loadTrack(queue[0], true);
+      return true;
     });
   }
   // ---- shared playlist page ------------------------------------------
@@ -4360,6 +4520,7 @@
 
   setupMediaSession();
   startRemotePoll(); // oz-only command poll (no-op without a token)
+  initRadioBar(); // stream (default) / direct mode bar, dec 16 2026
   refreshPageEls();
   renderFS();
   // the per-page module (add / settings / recaps) auto-ran its own

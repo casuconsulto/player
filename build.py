@@ -1336,6 +1336,18 @@ ul.artist-rows{columns:3}
    everything, since it is opaque and fills the viewport. */
 #fs.viz-fs .fs-mid .fs-art{position:fixed;inset:0;z-index:10;margin:0;padding:0;min-height:0;max-width:none;aspect-ratio:auto;background:#000}
 #fs.viz-fs .fs-mid{z-index:20}
+/* radio bar (dec 16 2026): stream (default) / direct mode surface,
+   injected after .topbar by initRadioBar. theme vars only, wraps on
+   narrow screens, in-flow so it can never cover the library. */
+#radio-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);background:var(--pane);font-size:14px}
+#radio-bar .radio-label{color:var(--pink)}
+#radio-bar .radio-modes{display:inline-flex;border:1px solid var(--line-strong)}
+#radio-bar button{background:none;border:0;color:var(--text);font:inherit;cursor:pointer;padding:4px 10px}
+#radio-bar button:hover{color:var(--green);background:var(--tint)}
+#radio-bar .radio-modes button[aria-pressed="true"]{background:var(--tint2);color:var(--green)}
+#radio-bar #radio-play{border:1px solid var(--green);color:var(--green)}
+#radio-bar .radio-now{color:var(--muted);flex:1 1 160px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#radio-bar #radio-pls{color:var(--cyan)}
 """
 os.makedirs(os.path.join(SRC, "assets"), exist_ok=True)
 with open(os.path.join(SRC, "assets/style.css"), "w") as f:
