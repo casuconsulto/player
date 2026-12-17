@@ -414,3 +414,54 @@ later wants a monitor feed — separate call).
   should be. announce is garnish; it must never be able to take
   the station off air. mixer failure mid-announce restores gain
   and continues the track.
+
+### server build status (dec 17 2026, oz "do it" 00:51 cst)
+
+built server-side in `api/player/_station.js` (+ splice hook in
+`_radio.js`); the controller contract above is the client half.
+
+- **state machine**: `playing -> announcing -> crossfading ->
+  playing` (plus `off-air`/`paused` readouts). `GET
+  /player/radio.json` (alias `station.json`) publishes
+  `phase/current/next/pending/switch_id/seq/switch_complete_at/
+  next_position_s/radio_latency_ms/last_switch/announce{enabled,
+  ffmpeg,flite,voice,duck_gain,crossfade_ms}`. `current` flips only
+  when the switch completes — that advertisement is what updates
+  controller displays. `next_position_s` is where the next track
+  sits at completion (it faded in over the crossfade).
+- **intents**: `POST /player/radio/queue` `{action:
+  next|prev|play-track, track_id?, title?, origin, token}` (ack
+  `200 {ok,intent_id,phase,next}` = queued, not switched) and
+  `POST /player/radio/queue-next` / command `queue-next`
+  `{next_track_id,next_title,next_artist,current_track_id,
+  position_s,reason}` for a dj client that knows its queue. auth =
+  command channel (oz token or `PLAYER_COMMAND_KEY`). mid-transition
+  intents get `409`; unknown next (heartbeat without
+  `next_track_id`) gets an honest `409`; incapable station gets
+  `503 {fallback:'local'}` on queue-next. `next` resolves from the
+  heartbeat's `next_track_id` (new heartbeat field, repeat-one sends
+  none), `prev` from station history.
+- **mix**: one shared transition segment per switch, built once:
+  ffmpeg decode current tail + next head, duck envelope to
+  `PLAYER_RADIO_DUCK` (default 0.3) with 0.3s ramp, flite tts voice
+  (`PLAYER_RADIO_VOICE`, default `slt`; template
+  `PLAYER_RADIO_TEMPLATE`, default "up next, {title} by {artist}")
+  over the duck, next afade-in over `PLAYER_RADIO_CROSSFADE_MS`
+  (default 2500), amix + limiter, libmp3lame 128k. listeners splice
+  the segment at the elapsed offset; the rest of the stream stays
+  byte passthrough. tts generates ahead when `next_track_id` is
+  known and caches by track id (flite is ~realtime, ahead-gen is
+  what makes a skip feel station-paced instead of stuck).
+- **boundary**: when remaining time fits lead-in + tts + crossfade
+  + build allowance, the station starts the same transition itself
+  (reason `boundary`); repeat-one never announces.
+- **capability/fallback**: ffmpeg+flite detected at runtime (both
+  present on the api box, ffmpeg 6.1.1); `PLAYER_RADIO_ANNOUNCE=0`
+  is the kill switch back to passthrough. any failure (no ffmpeg,
+  tts down, unresolvable next audio, build error) leaves the stream
+  untouched and records `last_switch.status:'failed'`.
+- **latency**: `radio_latency_ms` = measured segment build +
+  500ms pacing allowance, with `latency_breakdown`. controllers
+  sync off `switch_complete_at`/`switch_id`, not this estimate.
+- tests: `tests/station-server.test.js` (state machine, fallback,
+  boundary, streamer splice, real flite tts capability-gated).

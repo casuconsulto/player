@@ -116,6 +116,14 @@ const COMMANDS = {
   // tcpbot :music sends cmd 'playlist' {playlist_id, name} (dec 16
   // 2026); same command, name normalized to title in validArgs.
   playlist: ['playlist_id', 'title', 'name', 'shuffle'],
+  // queue-next (oz dec 17 2026): a skip intent for the radio
+  // station, not a realtime local skip. intercepted in handlePost:
+  // the station ducks + announces + crossfades server-side and
+  // advertises completion on /player/radio.json; only when the
+  // station cannot announce does this queue as a plain local
+  // command (the client then skips immediately, today's behavior).
+  'queue-next': ['next_track_id', 'next_title', 'next_artist',
+    'current_track_id', 'position_s', 'reason'],
 };
 
 const QUEUE_CAP = 20;
@@ -478,6 +486,26 @@ function validArgs(cmd, args) {
       if (typeof args.next !== 'boolean') return null;
       out.next = args.next;
     }
+  } else if (cmd === 'queue-next') {
+    if (typeof args.next_track_id !== 'string'
+        || args.next_track_id.length < 1
+        || args.next_track_id.length > TRACK_ID_MAX) return null;
+    out.next_track_id = args.next_track_id;
+    for (const k of ['next_title', 'next_artist', 'current_track_id']) {
+      if (args[k] !== undefined) {
+        if (typeof args[k] !== 'string') return null;
+        out[k] = args[k].slice(0, TITLE_MAX);
+      }
+    }
+    if (args.position_s !== undefined) {
+      if (typeof args.position_s !== 'number'
+          || !Number.isFinite(args.position_s) || args.position_s < 0) return null;
+      out.position_s = args.position_s;
+    }
+    if (args.reason !== undefined) {
+      if (!['skip', 'boundary', 'queue-next'].includes(args.reason)) return null;
+      out.reason = args.reason;
+    }
   } else if (cmd === 'play-playlist' || cmd === 'playlist') {
     if (typeof args.playlist_id !== 'string'
         || args.playlist_id.length < 1
@@ -498,24 +526,9 @@ function validArgs(cmd, args) {
   return out;
 }
 
-// scoped machine credential (POST only). env unset/empty disables
-// it entirely — an absent key must never match an absent env.
-function validCommandKey(req, body) {
-  const expected = process.env.PLAYER_COMMAND_KEY || '';
-  if (!expected) return false;
-  let presented = '';
-  const auth = req.headers && (req.headers.authorization || req.headers.Authorization);
-  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
-    presented = auth.slice('Bearer '.length);
-  } else if (body && typeof body.command_key === 'string') {
-    presented = body.command_key;
-  }
-  if (!presented) return false;
-  const a = Buffer.from(presented);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
+// scoped machine credential: lib.validCommandKey (shared with the
+// radio queue-next intent, dec 17 2026).
+const validCommandKey = lib.validCommandKey;
 
 // stored queue: JSON array of entries. tolerate the pre-queue
 // single-object shape (one pending command) during transition.
@@ -594,6 +607,26 @@ async function handlePost(req, res) {
     }
     args = validArgs(cmd, body);
     if (args === null) return lib.sendError(res, 400, 'bad args');
+  }
+  if (cmd === 'queue-next') {
+    // station first: accepted intent is NOT queued for the client —
+    // the controller polls radio.json and switches on completion.
+    // station refusal (no ffmpeg/tts, unresolvable audio, vercel)
+    // falls through to the normal queue as a local-skip command.
+    try {
+      const station = require('./_station').station;
+      const r = await station.requestNext(args);
+      if (r.status === 202) {
+        return lib.sendJson(res, 202, {
+          ok: true, accepted: true, station: r.body.station,
+        });
+      }
+      if (r.status === 409) {
+        return lib.sendJson(res, 409, {
+          ok: false, error: r.body.error, station: r.body.station,
+        });
+      }
+    } catch (e) { /* fall through to local queue */ }
   }
   // session targeting (dec 13): resolve target against the device
   // registry now; absent = most recently active oz session.

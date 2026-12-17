@@ -718,6 +718,19 @@
       shuffle: shuffleOn,
       repeat: repeatMode,
     };
+    // next_track_id (dec 17 2026): what a skip/crossfade will take,
+    // so the radio station can pre-generate the dj announce and
+    // resolve action:'next' intents. repeat-one announces nothing.
+    var nextId = null;
+    if (repeatMode !== 'one' && queuePos >= 0) {
+      if (queuePos + 1 < queue.length) nextId = queue[queuePos + 1];
+      else if (repeatMode === 'all' && queue.length > 1) nextId = queue[0];
+    }
+    if (nextId && nextId !== currentId && tracks[nextId]) {
+      payload.next_track_id = nextId;
+      payload.next_title = tracks[nextId].title;
+      payload.next_artist = tracks[nextId].artist;
+    }
     var idf = identityFields();
     payload.sid = idf.sid;
     payload.device_class = device.device_class;

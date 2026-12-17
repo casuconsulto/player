@@ -125,6 +125,16 @@ async function handleGet(req, res) {
     duration: clampNum(state.duration, 0),
     last_seen: state.last_seen || null,
     stale,
+    // next track (dec 17 2026): what the crossfade/skip will take,
+    // for the radio station announcer (docs/radio-stream.md).
+    next_track: (typeof state.next_track_id === 'string' && state.next_track_id)
+      ? {
+        track_id: state.next_track_id,
+        title: state.next_title || null,
+        artist: state.next_artist || null,
+      } : null,
+    next_track_id: (typeof state.next_track_id === 'string' && state.next_track_id)
+      ? state.next_track_id : null,
     queue_position: (typeof state.queue_position === 'number' && state.queue_position >= 1) ? Math.floor(state.queue_position) : null,
     queue_total: (typeof state.queue_total === 'number' && state.queue_total >= 0) ? Math.floor(state.queue_total) : null,
     shuffle: state.shuffle === true,
@@ -220,6 +230,20 @@ async function handlePost(req, res) {
     queue_total: (typeof body.queue_total === 'number' && Number.isFinite(body.queue_total) && body.queue_total >= 0) ? Math.floor(body.queue_total) : null,
     shuffle: body.shuffle === true,
     repeat: (body.repeat === 'all' || body.repeat === 'one') ? body.repeat : 'off',
+    // next_track_id (dec 17 2026): the track the queue will take
+    // next (shuffle/repeat aware, computed client-side; repeat-one
+    // sends null). title/artist ride along for the announcer.
+    // validated like the track id; a bad value drops to null.
+    next_track_id: (typeof body.next_track_id === 'string'
+      && body.next_track_id.length >= 1 && body.next_track_id.length <= 128
+      && !/[\u0000-\u001f\u007f]/.test(body.next_track_id)
+      && body.next_track_id !== trackId) ? body.next_track_id : null,
+    next_title: (typeof body.next_title === 'string' && body.next_title.trim())
+      ? body.next_title.replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .replace(/\s+/g, ' ').trim().slice(0, 200) : null,
+    next_artist: (typeof body.next_artist === 'string' && body.next_artist.trim())
+      ? body.next_artist.replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .replace(/\s+/g, ' ').trim().slice(0, 200) : null,
   };
   // cover art: _meta carries it when the build provides it (added
   // Dec 9, 2026 for the /np bouncer command — the reader needs the
@@ -246,6 +270,12 @@ async function handlePost(req, res) {
         ua: req.headers && req.headers['user-agent'],
         track_id: trackId, is_playing: state.is_playing,
       }, 'heartbeat');
+    }
+    if (ozValid) {
+      // feed the radio station: current/next knowledge, tts
+      // ahead-generation, boundary announce (dec 17 2026). lazy
+      // require, failure never fails the heartbeat.
+      try { require('./_station').station.observe(state); } catch (e) {}
     }
     return lib.sendJson(res, 200, { ok: true, oz: ozValid });
   } catch (e) {
