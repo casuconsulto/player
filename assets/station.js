@@ -149,11 +149,37 @@
   // POST /player/radio/queue body. token only when we have one —
   // no token still sends, the server's 401 is the honest answer
   // and the controller surfaces it; never a local skip instead.
+  // local queue ids + registry -> queue_tracks objects for
+  // station adoption (oz dec 17): the station adopts the full
+  // local queue from flat queue_tracks + queue_index on intents.
+  function queueTracks(queueIds, tracksById) {
+    return (queueIds || []).map(function (id) {
+      var t = (tracksById || {})[id] || {};
+      return {
+        track_id: id,
+        title: t.title || id,
+        artist: t.artist || '',
+        duration_s: t.durationMs ? Math.round(t.durationMs / 1000)
+          : (t.duration_s || 0),
+      };
+    });
+  }
+
   function intentBody(action, opts) {
     opts = opts || {};
     var body = { action: action, origin: opts.origin || 'web' };
     if (opts.track_id) body.track_id = opts.track_id;
     if (opts.title) body.title = opts.title;
+    if (opts.artist) body.artist = opts.artist;
+    if (opts.duration_s) body.duration_s = opts.duration_s;
+    if (Array.isArray(opts.tracks)) body.tracks = opts.tracks;
+    // flat queue adoption fields: queue_tracks present (even
+    // empty = explicit clear) is distinct from absent.
+    if (Array.isArray(opts.queue_tracks)) {
+      body.queue_tracks = opts.queue_tracks;
+      body.queue_index = typeof opts.queue_index === 'number'
+        ? opts.queue_index : -1;
+    }
     // explicit target wins server-side over resolving next/prev
     // from heartbeat next_track_id / station history
     if (opts.next_track_id) {
@@ -277,6 +303,7 @@
     switchComplete: switchComplete,
     label: label,
     intentBody: intentBody,
+    queueTracks: queueTracks,
     intentErrorMessage: intentErrorMessage,
   };
   root.Station = Station;

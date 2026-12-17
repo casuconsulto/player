@@ -114,6 +114,25 @@ test('intentBody + error messages: never a local skip', () => {
   assert.match(Station.intentErrorMessage(501), /nothing skipped locally/);
   assert.match(Station.intentErrorMessage(0), /unreachable/);
   assert.match(Station.intentErrorMessage(500), /http 500/);
+  // flat queue adoption fields (oz dec 17): queue_tracks +
+  // queue_index ride every intent; empty array = explicit clear,
+  // absent = no adoption
+  const qt = Station.queueTracks(['a', 'b'],
+    { a: { title: 'A', artist: 'oz', durationMs: 61000 } });
+  assert.deepStrictEqual(qt, [
+    { track_id: 'a', title: 'A', artist: 'oz', duration_s: 61 },
+    { track_id: 'b', title: 'b', artist: '', duration_s: 0 }]);
+  assert.deepStrictEqual(
+    Station.intentBody('next',
+      { queue_tracks: qt, queue_index: 1, token: 'tok' }),
+    { action: 'next', origin: 'web', token: 'tok',
+      queue_tracks: qt, queue_index: 1 });
+  assert.deepStrictEqual(
+    Station.intentBody('queue-sync',
+      { queue_tracks: [], queue_index: -1 }),
+    { action: 'queue-sync', origin: 'web',
+      queue_tracks: [], queue_index: -1 });
+  assert.ok(!('queue_tracks' in Station.intentBody('next', {})));
 });
 
 test('bar wiring: intent buttons, radio.json poll, direct untouched', () => {
@@ -126,7 +145,8 @@ test('bar wiring: intent buttons, radio.json poll, direct untouched', () => {
   assert.match(src, /\/radio\.json/);
   assert.match(src, /\/radio\/queue/);
   // intent only in stream mode; direct mode hides the buttons
-  assert.match(src, /if \(radioMode !== 'stream' \|\| stationSending\) return;/);
+  assert.match(src, /if \(radioMode !== 'stream'\) return false;/);
+  assert.match(src, /if \(isSwitch && stationSending\) return false;/);
   assert.match(src, /radioEls\.nextBtn\.hidden = !stream/);
   // station.js loads before index-player in the shell
   const build = fs.readFileSync(
@@ -208,4 +228,36 @@ test('mirror wiring: stream-only, registry synthesis, sheet render', () => {
   assert.match(src, /Station\.mirrorQueue\(queue, queuePos, state\)/);
   assert.match(src, /radioMode === 'stream' && window\.Station/);
   assert.match(src, /source: 'station'/);
+});
+
+test('adoption wiring: stream intents carry local queue (oz dec 17)', () => {
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'assets/index-player.js'), 'utf8');
+  // every stream control path sends queue_tracks + queue_index
+  assert.match(src, /intentOpts\.queue_tracks = Station\.queueTracks/);
+  assert.match(src, /intentOpts\.queue_index = targetIdx/);
+  assert.match(src, /radioSendIntent\('queue-sync'/); // entering/edit/clear
+  assert.match(src, /radioSendIntent\('queue-add', \{ tracks: \[id\] \}\)/);
+  assert.match(src, /radioSendIntent\('queue-next', \{ tracks: \[id\] \}\)/);
+  assert.match(src, /radioSendIntent\('playlist'/);
+  assert.match(src, /radioSendIntent\('play-track'/);
+  // station control gated on oz token; direct/visitor untouched
+  assert.match(src, /return radioMode === 'stream' && !!ozToken\(\);/);
+  // clear upcoming sends explicit short queue
+  assert.match(src, /explicitQueue: true/);
+  assert.match(src, /id="qs-clear"|qsClear/);
+  const build = fs.readFileSync(
+    path.join(__dirname, '..', 'build.py'), 'utf8');
+  assert.match(build, /id="qs-clear"/);
+});
+
+test('double-click current track resumes, no queue mutation (oz dec 17)', () => {
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'assets/index-player.js'), 'utf8');
+  // queue sheet: clicking the current spot resumes
+  assert.match(src, /if \(idx === queuePos\) \{ resumeCurrent\(\); return; \}/);
+  // track list tap on current: resume before add/replace
+  assert.match(src, /if \(isCurrentTrack\(id\)\) \{ resumeCurrent\(\); return; \}/);
+  assert.match(src, /function resumeCurrent\(\)/);
+  assert.match(src, /stationState\.current\.track_id === id/);
 });

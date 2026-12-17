@@ -282,6 +282,7 @@
   var qsBackdrop = document.getElementById('qs-backdrop');
   var qsClose = document.getElementById('qs-close');
   var qsOpenPlayer = document.getElementById('qs-open-player');
+  var qsClear = document.getElementById('qs-clear');
   var qsNow = document.getElementById('qs-now');
   var qsList = document.getElementById('qs-list');
   var navQueue = document.getElementById('nav-queue');
@@ -997,9 +998,24 @@
     queuePos = 0;
     baseQueue = null;
     shuffleOn = false;
+    // stream mode + oz token: play-track intent carrying the new
+    // local queue (queue_tracks + queue_index 0); the station
+    // adopts it and switches with announce+crossfade. no token:
+    // existing direct behavior stands (visitor tap plays direct).
+    if (stationControl()) {
+      renderQueueSheet();
+      updateNbQpos();
+      radioSendIntent('play-track', { targetId: id, targetIdx: 0 });
+      return;
+    }
     loadTrack(id, true);
   }
   function handleTap(id, alt) {
+    // double-clicking (or tapping) the currently playing track
+    // resumes it — never queues a new copy, never restarts the
+    // queue (oz dec 17). first click must already resume, or the
+    // double-click's first half does the damage.
+    if (isCurrentTrack(id)) { resumeCurrent(); return; }
     // alt (ctrl/cmd-click on desktop) always does the other action.
     var mode = alt ? (settings.tap === 'add' ? 'replace' : 'add') : settings.tap;
     if (mode === 'add') {
@@ -1013,11 +1029,34 @@
   }
   function playNextItem(id) {
     // context menu "play next": right after the current track.
+    if (stationControl()) {
+      if (queuePos < 0) { playFromList(id); return; }
+      queue.splice(queuePos + 1, 0, id);
+      renderFS();
+      renderQueueSheet();
+      radioSendIntent('queue-next', { tracks: [id] });
+      return;
+    }
     if (!currentId) { playFromList(id); return; }
     queue.splice(queuePos + 1, 0, id);
     renderFS();
   }
   function addToQueue(id) {
+    if (stationControl()) {
+      if (queuePos < 0 && !(stationState && stationState.current)) {
+        queue = [id];
+        queuePos = 0;
+        renderQueueSheet();
+        updateNbQpos();
+        radioSendIntent('play-track', { targetId: id, targetIdx: 0 });
+        return;
+      }
+      queue.push(id);
+      renderFS();
+      renderQueueSheet();
+      radioSendIntent('queue-add', { tracks: [id] });
+      return;
+    }
     if (!currentId) {
       queue = [id];
       queuePos = 0;
@@ -1028,6 +1067,7 @@
     renderFS();
   }
   function playNext() {
+    if (stationControl()) { radioSendIntent('next'); return; }
     if (queuePos < 0) return;
     if (queuePos + 1 < queue.length) {
       queuePos += 1;
@@ -1040,6 +1080,7 @@
     }
   }
   function playPrev() {
+    if (stationControl()) { radioSendIntent('prev'); return; }
     if (!currentId) return;
     if (audio.currentTime > 3) {
       // restart: same load, counters keep going, no second play.
@@ -1093,6 +1134,11 @@
     }
     showToast(shuffleOn ? 'shuffle on' : 'shuffle off');
     renderFS();
+    renderQueueSheet();
+    // queue edit in stream mode: station tail/history follow
+    if (stationControl()) {
+      radioSendIntent('queue-sync', { silent: true });
+    }
   }
   function cycleRepeat() {
     repeatMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
@@ -1607,6 +1653,35 @@
   // readout. pure parse/label/intent logic: assets/station.js.
   var stationState = null;   // last parsed radio.json (or /now)
   var stationSending = false;
+  // stream-mode station control is oz's: with an oz token, queue
+  // actions (next/prev/jump/play-track/queue-add/queue-next/
+  // playlist/edits) go to the station as intents carrying the
+  // full local queue; without one, taps keep the existing direct
+  // behavior (a visitor is never locked out of playing a track).
+  function stationControl() {
+    return radioMode === 'stream' && !!ozToken();
+  }
+  function isCurrentTrack(id) {
+    if (!id) return false;
+    if (radioMode === 'stream' && stationState && stationState.current) {
+      return stationState.current.track_id === id;
+    }
+    if (currentId) return currentId === id;
+    return queuePos >= 0 && queue[queuePos] === id;
+  }
+  function resumeCurrent() {
+    // unpause/resume the current track, no queue mutation
+    // (oz dec 17 double-click-current).
+    if (radioMode === 'stream') {
+      if (!radioPlaying) radioToggle();
+      return;
+    }
+    if (currentId) {
+      if (audio.paused) audio.play().catch(function () {});
+    } else if (queuePos >= 0 && queue[queuePos]) {
+      loadTrack(queue[queuePos], true);
+    }
+  }
   function radioSetMode(mode, announce) {
     radioMode = mode;
     try { window.localStorage.setItem(MODE_KEY, mode); } catch (e) {}
@@ -1615,6 +1690,15 @@
     if (announce) showToast(mode === 'stream'
       ? 'stream mode — following oz live'
       : 'direct mode — pick a song');
+    // entering stream mode: the station adopts the local queue
+    // (queue-sync) so its tail/history match before mirror polls
+    // start reconciling display state. silent: entering stream
+    // is not a control action to toast about.
+    if (mode === 'stream' && stationControl() &&
+        queue.length && queuePos >= 0) {
+      radioSendIntent('queue-sync',
+        { silent: true, silentFailure: true });
+    }
   }
   function radioStop() {
     radioPlaying = false;
@@ -1722,53 +1806,95 @@
   // readout keeps showing the current track until radio.json
   // advertises announcing/crossfading and then the completed
   // switch. failure surfaces honestly — nothing skips locally.
-  function radioSendIntent(action) {
-    if (radioMode !== 'stream' || stationSending) return;
+  function radioSendIntent(action, opts) {
+    opts = opts || {};
+    if (radioMode !== 'stream') return false;
+    var isSwitch = action === 'next' || action === 'prev' ||
+      action === 'play-track' || action === 'playlist';
+    if (isSwitch && stationSending) return false;
     if (!window.Station) {
       showToast('station controls unavailable — nothing skipped locally');
-      return;
+      return false;
     }
-    stationSending = true;
-    radioApplyStation(stationState);
+    if (isSwitch) {
+      stationSending = true;
+      radioApplyStation(stationState);
+    }
     // explicit target from the local queue when known (wins
     // server-side); bare action lets the station resolve
     // next from heartbeat next_track_id / prev from history.
+    // every intent carries the full local queue as flat
+    // queue_tracks + queue_index (target index for switch
+    // intents, current index for add/next/sync) so the station
+    // adopts it — jumps/edits/clear/add all match local state.
     var intentOpts = { origin: 'web', token: ozToken() || '' };
-    var targetId = null;
-    if (action === 'next' && queuePos >= 0 &&
-        queuePos + 1 < queue.length) targetId = queue[queuePos + 1];
-    if (action === 'prev' && queuePos > 0) {
-      targetId = queue[queuePos - 1];
-    }
-    if (targetId && tracks[targetId]) {
+    var targetIdx = typeof opts.targetIdx === 'number'
+      ? opts.targetIdx
+      : action === 'next' ? queuePos + 1
+      : action === 'prev' ? queuePos - 1
+      : queuePos;
+    var targetId = opts.targetId ||
+      (targetIdx >= 0 && targetIdx < queue.length
+        ? queue[targetIdx] : null);
+    if ((action === 'next' || action === 'prev') &&
+        targetId && tracks[targetId]) {
       intentOpts.next_track_id = targetId;
       intentOpts.next_title = tracks[targetId].title;
       intentOpts.next_artist = tracks[targetId].artist;
     }
+    if (action === 'play-track' && targetId) {
+      intentOpts.track_id = targetId;
+      if (tracks[targetId]) {
+        intentOpts.title = tracks[targetId].title;
+        intentOpts.artist = tracks[targetId].artist;
+        intentOpts.duration_s =
+          Math.round((tracks[targetId].durationMs || 0) / 1000);
+      }
+    }
+    if (opts.tracks) {
+      intentOpts.tracks = Station.queueTracks(opts.tracks, tracks);
+    }
+    var queueIds = opts.queueIds || queue;
+    if (queueIds.length || opts.explicitQueue ||
+        action === 'queue-sync') {
+      intentOpts.queue_tracks = Station.queueTracks(queueIds, tracks);
+      intentOpts.queue_index = targetIdx;
+    }
     if (stationState && stationState.current) {
       intentOpts.current_track_id = stationState.current.track_id;
     }
+    var toasts = {
+      'next': 'skip queued — station will announce + crossfade',
+      'prev': 'skip queued — station will announce + crossfade',
+      'play-track': 'queued — station will announce + crossfade',
+      'playlist': 'queued — station will announce + crossfade',
+      'queue-add': 'added to station queue',
+      'queue-next': 'up next on station',
+    };
     fetch(radioApiBase() + '/radio/queue', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(Station.intentBody(action, intentOpts)),
     }).then(function (r) {
-      stationSending = false;
+      if (isSwitch) stationSending = false;
       if (!r.ok) {
         return r.json().catch(function () { return {}; })
           .then(function (d) {
             throw { status: r.status, error: d && d.error };
           });
       }
-      showToast('skip queued — station will announce + crossfade');
+      if (!opts.silent && toasts[action]) showToast(toasts[action]);
       radioApplyStation(stationState);
       radioPollNow();
     }).catch(function (e) {
-      stationSending = false;
-      showToast(Station.intentErrorMessage(e && e.status) +
-        (e && e.error ? ' (' + e.error + ')' : ''));
+      if (isSwitch) stationSending = false;
+      if (!opts.silentFailure) {
+        showToast(Station.intentErrorMessage(e && e.status) +
+          (e && e.error ? ' (' + e.error + ')' : ''));
+      }
       radioApplyStation(stationState);
     });
+    return true;
   }
   function radioRender() {
     if (!radioEls) return;
@@ -2424,6 +2550,13 @@
         baseQueue = null;
         shuffleOn = false;
       }
+      if (stationControl()) {
+        renderQueueSheet();
+        updateNbQpos();
+        radioSendIntent('playlist',
+          { tracks: queue.slice(), targetId: queue[0], targetIdx: 0 });
+        return true;
+      }
       loadTrack(queue[0], true);
       return true;
     });
@@ -2772,6 +2905,9 @@
         }
         updateNbQpos();
         renderQueueSheet();
+        if (stationControl()) {
+          radioSendIntent('queue-sync', { silent: true });
+        }
       }
       showToast('deleted ' + (t.title || id) + '.');
     }).catch(function () { showToast('could not delete it — try again.'); });
@@ -4071,10 +4207,36 @@
     if (!a) return;
     ev.preventDefault();
     var idx = parseInt(a.getAttribute('data-qidx') || '-1', 10);
-    if (idx >= 0 && idx < queue.length) {
-      queuePos = idx;
-      loadTrack(queue[idx], true);
+    if (idx < 0 || idx >= queue.length) return;
+    // double-clicking the currently playing queue track resumes
+    // it — no restart, no queue mutation (oz dec 17)
+    if (idx === queuePos) { resumeCurrent(); return; }
+    if (stationControl()) {
+      // queue-play jump: station switches (announce+crossfade)
+      // and adopts the local queue at the target index; local
+      // queuePos moves when the mirror sees the completed switch.
+      radioSendIntent('play-track',
+        { targetId: queue[idx], targetIdx: idx });
+      return;
     }
+    queuePos = idx;
+    loadTrack(queue[idx], true);
+  });
+  if (qsClear) qsClear.addEventListener('click', function () {
+    // clear upcoming: current track (and history) stay, tail goes.
+    // stream mode sends the explicit short queue_tracks so the
+    // station tail clears too (distinct from absent fields).
+    queue = queuePos >= 0 ? queue.slice(0, queuePos + 1) : [];
+    baseQueue = null;
+    shuffleOn = false;
+    renderQueueSheet();
+    updateNbQpos();
+    renderFS();
+    if (stationControl()) {
+      radioSendIntent('queue-sync',
+        { silent: true, explicitQueue: true });
+    }
+    showToast('queue cleared');
   });
   if (navQueue) navQueue.addEventListener('click', function (ev) {
     // in place on player pages (no navigation — playback keeps going);
@@ -4217,13 +4379,34 @@
     queuePos = 0;
     baseQueue = null;
     shuffleOn = false;
-    loadTrack(ids[0], true);
+    if (stationControl()) {
+      renderQueueSheet();
+      updateNbQpos();
+      radioSendIntent('playlist',
+        { tracks: ids.slice(), targetId: ids[0], targetIdx: 0 });
+    } else {
+      loadTrack(ids[0], true);
+    }
     exitSelect();
   });
   if (selQueue) selQueue.addEventListener('click', function () {
     var ids = orderedSelection();
     if (!ids.length) return;
-    if (!currentId) {
+    if (stationControl()) {
+      if (queuePos < 0 && !(stationState && stationState.current)) {
+        queue = ids.slice();
+        queuePos = 0;
+        renderQueueSheet();
+        updateNbQpos();
+        radioSendIntent('playlist',
+          { tracks: ids.slice(), targetId: ids[0], targetIdx: 0 });
+      } else {
+        queue = queue.concat(ids);
+        renderFS();
+        renderQueueSheet();
+        radioSendIntent('queue-add', { tracks: ids.slice() });
+      }
+    } else if (!currentId) {
       queue = ids.slice();
       queuePos = 0;
       loadTrack(ids[0], false);
