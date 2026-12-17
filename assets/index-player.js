@@ -332,8 +332,8 @@
       var raw = window.localStorage.getItem(key);
       return window.TrackSort
         ? TrackSort.normalize(raw ? JSON.parse(raw) : null)
-        : { field: 'default', dir: 'asc' };
-    } catch (e) { return { field: 'default', dir: 'asc' }; }
+        : { field: 'none', dir: 'asc' };
+    } catch (e) { return { field: 'none', dir: 'asc' }; }
   }
   var sortPref = loadSortPref('player:sort');
   var queueSortPref = loadSortPref('player:queueSort');
@@ -2072,7 +2072,7 @@
   // ---- sort options (oz dec 17) -------------------------------------
   // library + playlist views: sort each track list in place
   // (title/artist/album/duration/date, asc/desc toggle, persisted
-  // player:sort; 'default' restores the rendered order). queue:
+  // player:sort; 'none' restores the rendered order). queue:
   // reorder the queue itself, current track identity preserved
   // via index remap, persisted player:queueSort; stream mode
   // syncs queue_tracks+queue_index to the station.
@@ -2099,7 +2099,7 @@
       entries.map(function (e) { return e.id; }),
       byId, sortPref.field, sortPref.dir);
     // default = original rendered order, not current order
-    if (sortPref.field === 'default') {
+    if (sortPref.field === 'none') {
       entries.sort(function (a, b) { return a.orig - b.orig; });
       sortedIds = entries.map(function (e) { return e.id; });
     }
@@ -2123,7 +2123,7 @@
       .forEach(sortListRows);
     // artist rows (soundcloud/youtube sections): name sort only
     if (sortPref.field === 'artist' || sortPref.field === 'title' ||
-        sortPref.field === 'default') {
+        sortPref.field === 'none') {
       document.querySelectorAll('#spa-content ul.artist-rows')
         .forEach(function (ul) {
           var rows = ulRows(ul);
@@ -2133,9 +2133,9 @@
             }
           });
           var sign = sortPref.dir === 'desc' &&
-            sortPref.field !== 'default' ? -1 : 1;
+            sortPref.field !== 'none' ? -1 : 1;
           rows.sort(function (a, b) {
-            if (sortPref.field === 'default') {
+            if (sortPref.field === 'none') {
               return (parseInt(a.dataset.sortOrig, 10) || 0) -
                 (parseInt(b.dataset.sortOrig, 10) || 0);
             }
@@ -2156,9 +2156,10 @@
     label.textContent = 'sort ';
     var sel = document.createElement('select');
     sel.setAttribute('aria-label', kind + ' sort field');
-    [['default', 'default order'], ['title', 'title'],
+    [['none', 'none'], ['title', 'title'],
      ['artist', 'artist'], ['album', 'album'],
-     ['duration', 'duration'], ['date', 'date']].forEach(function (o) {
+     ['duration', 'duration'], ['added', 'added'],
+     ['playcount', 'playcount']].forEach(function (o) {
       var opt = document.createElement('option');
       opt.value = o[0];
       opt.textContent = o[1];
@@ -2197,15 +2198,46 @@
     if (!anchorEl) return;
     var bar = makeSortBar('library', sortPref, function () {
       saveSortPref('player:sort', sortPref);
-      applySortToLists();
+      applyLibrarySort();
     });
     var main = spa.querySelector('main') || spa;
     main.insertBefore(bar, main.firstChild);
-    if (sortPref.field !== 'default') applySortToLists();
+    if (sortPref.field !== 'none') applyLibrarySort();
+  }
+  // playcount sort data: personal play counts for every track
+  // from the stats api (?counts=1). tracks absent from the map
+  // keep playCount undefined = missing (sorts last, stable).
+  var playCountsPromise = null;
+  var playCountsLoaded = false;
+  function ensurePlayCounts() {
+    if (playCountsPromise) return playCountsPromise;
+    playCountsPromise = fetch(
+      radioApiBase() + '/stats?year=all&counts=1')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var counts = (d && d.play_counts) || {};
+        Object.keys(counts).forEach(function (id) {
+          if (tracks[id]) tracks[id].playCount = counts[id];
+        });
+        playCountsLoaded = true;
+      })
+      .catch(function () { playCountsLoaded = true; });
+    return playCountsPromise;
+  }
+  function applyLibrarySort() {
+    if (sortPref.field === 'playcount') {
+      ensurePlayCounts().then(applySortToLists);
+    } else {
+      applySortToLists();
+    }
   }
   function sortQueueNow() {
     if (!window.TrackSort || queue.length < 2) return;
-    if (queueSortPref.field === 'default') return;
+    if (queueSortPref.field === 'none') return;
+    if (queueSortPref.field === 'playcount' && !playCountsLoaded) {
+      ensurePlayCounts().then(sortQueueNow);
+      return;
+    }
     var out = TrackSort.sortQueue(queue, queuePos, tracks,
       queueSortPref.field, queueSortPref.dir);
     queue = out.queue;
@@ -2757,7 +2789,7 @@
             window.__playerRegisterRows(tul);
             wireTrackList(tul);
             applyPaging(tul);
-            if (sortPref.field !== 'default') applySortToLists();
+            if (sortPref.field !== 'none') applyLibrarySort();
           }).catch(function () {
             tul.innerHTML = '<li><span class="sub">couldn\u2019t load these tracks.</span></li>';
           });
@@ -2860,7 +2892,7 @@
           wireTrackList(listEl);
           applyPaging(listEl);
           injectLibrarySortBar();
-          if (sortPref.field !== 'default') applySortToLists();
+          if (sortPref.field !== 'none') applyLibrarySort();
         }
         queue = ids.slice();
         queuePos = 0;
@@ -4261,7 +4293,7 @@
       wireTrackList(ul);
       reorderRegistry();
       applyPaging(ul);
-      if (sortPref.field !== 'default') applySortToLists();
+      if (sortPref.field !== 'none') applyLibrarySort();
       markPlayingRow();
       // a query may be active (filter-driven expansion, or the user
       // expanding by hand mid-search): filter the rows that just

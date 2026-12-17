@@ -1,5 +1,6 @@
-// assets/track-sort.js — basic sort options (oz dec 17, 2026):
-// title / artist / album / duration / date, asc/desc, for the
+// assets/track-sort.js — basic sort options (oz dec 17, 2026,
+// same fields as the deck): none / title / artist / album /
+// duration / added (date) / playcount, asc/desc, for the
 // library + playlist views and the queue. pure logic only:
 // index-player.js owns the dom, persistence, and (stream mode)
 // sending the reordered queue to the station. load before
@@ -8,13 +9,16 @@
   'use strict';
   if (root.TrackSort) return;
 
-  var FIELDS = ['default', 'title', 'artist', 'album', 'duration',
-    'date'];
+  var FIELDS = ['none', 'title', 'artist', 'album', 'duration',
+    'added', 'playcount'];
 
   function normalize(pref) {
     pref = pref || {};
+    // aliases from the first web cut: default -> none, date -> added
+    var field = pref.field === 'default' ? 'none'
+      : pref.field === 'date' ? 'added' : pref.field;
     return {
-      field: FIELDS.indexOf(pref.field) >= 0 ? pref.field : 'default',
+      field: FIELDS.indexOf(field) >= 0 ? field : 'none',
       dir: pref.dir === 'desc' ? 'desc' : 'asc',
     };
   }
@@ -35,11 +39,30 @@
         (track.duration_s ? track.duration_s * 1000 : 0);
       return ms > 0 ? ms : null;
     }
-    if (field === 'date') {
-      var raw = track.createdAt || track.created_at ||
-        track.added_at || track.year || '';
+    if (field === 'added') {
+      var raw = String(track.createdAt || track.created_at ||
+        track.added_at || track.year || '').trim();
+      if (!raw) return null;
+      // partial dates (yyyy, yyyy-mm) sort by their start;
+      // invalid/partial-garbage dates are missing (last, stable),
+      // never a fake epoch ordering ahead of real dates.
+      var m = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(raw);
+      if (m) {
+        var mo = m[2] ? Number(m[2]) : 1;
+        var dy = m[3] ? Number(m[3]) : 1;
+        if (mo < 1 || mo > 12 || dy < 1 || dy > 31) return null;
+        return Date.UTC(Number(m[1]), mo - 1, dy);
+      }
       var ts = Date.parse(raw);
       return isFinite(ts) ? ts : null;
+    }
+    if (field === 'playcount') {
+      var n = track.playCount != null ? track.playCount
+        : track.play_count != null ? track.play_count
+        : track.plays;
+      if (n == null) return null; // missing is not a fake zero
+      n = Number(n);
+      return isFinite(n) && n >= 0 ? n : null;
     }
     return null;
   }
@@ -54,7 +77,7 @@
   function sortEntries(entries, tracksById, field, dir) {
     var pref = normalize({ field: field, dir: dir });
     var out = (entries || []).slice();
-    if (pref.field === 'default') {
+    if (pref.field === 'none') {
       return out.sort(function (a, b) { return a.orig - b.orig; });
     }
     var sign = pref.dir === 'desc' ? -1 : 1;

@@ -51,7 +51,12 @@ function rollup(events) {
   const topTracks = [...trackMap.values()].sort(byCount).slice(0, 25);
   const topArtists = [...artistMap.values()].sort(byCount).slice(0, 25);
   const byDay = [...dayMap.values()].sort((a, b) => (a.day < b.day ? 1 : -1)).slice(0, 90);
+  const playCounts = {};
+  for (const t of trackMap.values()) {
+    if (t.plays > 0) playCounts[t.track_id] = t.plays;
+  }
   return {
+    play_counts: playCounts,
     total_plays: totalPlays,
     total_seconds: Math.round(totalSeconds),
     distinct_tracks: trackMap.size,
@@ -101,6 +106,13 @@ module.exports = async (req, res) => {
   const p = rollup(personal);
   const s = rollup(shared);
 
+  // play_counts (every track's personal play count) only when
+  // asked (?counts=1, the web sort-by-playcount fetch) — the
+  // recaps payload stays as it was.
+  if (String(req.query.counts || '') !== '1') {
+    delete p.play_counts;
+    delete s.play_counts;
+  }
   return lib.sendJson(res, 200, {
     ok: true,
     year,
@@ -108,3 +120,5 @@ module.exports = async (req, res) => {
     shared: s,
   });
 };
+
+module.exports._internals = { rollup };

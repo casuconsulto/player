@@ -15,13 +15,13 @@ const TrackSort = require(
 
 const tracks = {
   a: { title: 'banana', artist: 'zoe', album: 'mid',
-    durationMs: 300000, createdAt: '2026-01-02T00:00:00Z' },
+    durationMs: 300000, createdAt: '2026-01-02T00:00:00Z', playCount: 5 },
   b: { title: 'Apple', artist: 'amy', album: '',
-    durationMs: 60000, createdAt: '2026-03-01T00:00:00Z' },
+    durationMs: 60000, createdAt: '2026-03-01T00:00:00Z', playCount: 12 },
   c: { title: 'cherry', artist: 'amy', album: 'aaa',
     durationMs: 0, createdAt: '' },
   d: { title: 'date', artist: 'zoe', album: 'zzz',
-    durationMs: 120000, year: '2024' },
+    durationMs: 120000, year: '2024', playCount: 0 },
 };
 const ids = ['a', 'b', 'c', 'd'];
 
@@ -42,14 +42,39 @@ test('sortIds: every field, asc + desc, missing last', () => {
   assert.deepStrictEqual(
     TrackSort.sortIds(ids, tracks, 'duration', 'desc'),
     ['a', 'd', 'b', 'c']);
-  assert.deepStrictEqual(TrackSort.sortIds(ids, tracks, 'date', 'asc'),
+  assert.deepStrictEqual(TrackSort.sortIds(ids, tracks, 'added', 'asc'),
     ['d', 'a', 'b', 'c']); // year fallback, missing last
-  assert.deepStrictEqual(TrackSort.sortIds(ids, tracks, 'date', 'desc'),
+  assert.deepStrictEqual(TrackSort.sortIds(ids, tracks, 'added', 'desc'),
     ['b', 'a', 'd', 'c']);
-  assert.deepStrictEqual(TrackSort.sortIds(ids, tracks, 'default', 'desc'),
+  // playcount: known zero sorts as zero, missing last both ways
+  assert.deepStrictEqual(
+    TrackSort.sortIds(ids, tracks, 'playcount', 'asc'),
+    ['d', 'a', 'b', 'c']);
+  assert.deepStrictEqual(
+    TrackSort.sortIds(ids, tracks, 'playcount', 'desc'),
+    ['b', 'a', 'd', 'c']);
+  assert.deepStrictEqual(TrackSort.sortIds(ids, tracks, 'none', 'desc'),
     ids);
   assert.deepStrictEqual(TrackSort.normalize({ field: 'nope' }),
-    { field: 'default', dir: 'asc' });
+    { field: 'none', dir: 'asc' });
+  // aliases from the first web cut
+  assert.deepStrictEqual(TrackSort.normalize({ field: 'date' }),
+    { field: 'added', dir: 'asc' });
+  assert.deepStrictEqual(TrackSort.normalize({ field: 'default' }),
+    { field: 'none', dir: 'asc' });
+  assert.deepStrictEqual(TrackSort.FIELDS,
+    ['none', 'title', 'artist', 'album', 'duration', 'added',
+     'playcount']);
+  // partial / invalid dates: missing, never crash, never epoch-first
+  assert.strictEqual(TrackSort.valueOf({ createdAt: '2024-13' }, 'added'),
+    null);
+  assert.strictEqual(TrackSort.valueOf({ createdAt: 'garbage' }, 'added'),
+    null);
+  assert.strictEqual(TrackSort.valueOf({ createdAt: '' }, 'added'), null);
+  assert.ok(TrackSort.valueOf({ createdAt: '2024-06' }, 'added') >
+    TrackSort.valueOf({ createdAt: '2024' }, 'added'));
+  assert.strictEqual(TrackSort.valueOf({}, 'playcount'), null);
+  assert.strictEqual(TrackSort.valueOf({ playCount: 0 }, 'playcount'), 0);
 });
 
 test('sortQueue: current identity + index remap, duplicates', () => {
@@ -103,4 +128,25 @@ test('queue multi-select + Delete wiring (oz dec 17)', () => {
   const build = fs.readFileSync(
     path.join(__dirname, '..', 'build.py'), 'utf8');
   assert.match(build, /ul\.queue li\.selected/);
+});
+
+test('playcount data: stats counts=1 rollup', () => {
+  const stats = require(
+    path.join(__dirname, '..', 'api/player/_stats.js'));
+  const { rollup } = stats._internals;
+  const r = rollup([
+    { track_id: 'a', title: 'A', artist: 'oz', type: 'play',
+      listened_seconds: 40, ts: '2026-01-01T00:00:00Z' },
+    { track_id: 'a', title: 'A', artist: 'oz', type: 'play',
+      listened_seconds: 40, ts: '2026-01-02T00:00:00Z' },
+    { track_id: 'b', title: 'B', artist: 'oz', type: 'listen',
+      listened_seconds: 10, ts: '2026-01-02T00:00:00Z' },
+  ]);
+  assert.deepStrictEqual(r.play_counts, { a: 2 });
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'assets/index-player.js'), 'utf8');
+  assert.match(src, /stats\?year=all&counts=1/);
+  assert.match(src, /\['playcount', 'playcount'\]/);
+  assert.match(src, /\['added', 'added'\]/);
+  assert.match(src, /\['none', 'none'\]/);
 });
