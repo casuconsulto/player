@@ -217,6 +217,19 @@ for it, never a second realtime source:
   default stays stream). verb: `station-mode {mode}`.
 - web stream mode: the radio bar gains prev/next buttons that send
   intent; tapping a track still flips to direct (existing rule).
+- **local queue mirror** (oz dec 17): stream mode maintains the
+  same local queue state direct mode would. on every `radio.json`
+  poll the local queue index syncs to the station's now-playing
+  track — added to the local queue if absent (full library
+  file/track when known, synthesized from station metadata when
+  not) — and the station queue (`queue[]`, or advertised `next`
+  when empty) becomes the tail after it. history before current
+  is preserved, so prev and the queue display behave like direct.
+  no `queue[]` in the payload (`/now` fallback) = index sync only,
+  tail untouched; off-air leaves local state alone. mirror is
+  state/display only: it never starts local playback, heartbeats,
+  or counts plays. desktop: `mirrorStationQueue` (station.go);
+  web: `Station.mirrorQueue` (assets/station.js).
 
 ### `GET /player/radio.json` — station state (public, no auth)
 

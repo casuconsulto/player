@@ -1649,6 +1649,33 @@
     if (!radioEls || !state) return;
     var prev = stationState;
     stationState = state;
+    // local queue mirror (oz dec 17): stream mode maintains
+    // direct-mode local state — queuePos on station now-playing
+    // (added to the queue if absent), station queue as tail,
+    // history preserved. currentId/audio untouched: the stream
+    // element is the sound, this is state/display only.
+    if (radioMode === 'stream' && window.Station &&
+        Station.mirrorQueue) {
+      var mirror = Station.mirrorQueue(queue, queuePos, state);
+      if (mirror.changed) {
+        (mirror.added || []).forEach(function (t) {
+          if (t && t.track_id && !tracks[t.track_id]) {
+            tracks[t.track_id] = {
+              id: t.track_id, title: t.title || t.track_id,
+              artist: t.artist || '',
+              durationMs: (t.duration || 0) * 1000,
+              href: '/listen/' + t.track_id + '/',
+              audioUrl: '', source: 'station',
+            };
+          }
+        });
+        queue = mirror.queue;
+        queuePos = mirror.queuePos;
+        baseQueue = null; // station order is the order now
+        renderQueueSheet();
+        updateNbQpos();
+      }
+    }
     radioEls.now.textContent = window.Station
       ? Station.label(state)
       : 'live — ' + ((state.current && state.current.title) || '…');
@@ -1816,7 +1843,10 @@
     // keep the scroll spot when the list rebuilds mid-view (auto-advance).
     var top = qsList.scrollTop || 0;
     qsList.innerHTML = '';
-    var t = currentId && tracks[currentId];
+    // stream mirror: queuePos tracks station now-playing even
+    // though currentId (direct deck) never moved
+    var t = (currentId && tracks[currentId]) ||
+      (queuePos >= 0 && tracks[queue[queuePos]]);
     if (qsNow) {
       qsNow.textContent = t
         ? 'now playing: ' + t.title + ' — ' + t.artist

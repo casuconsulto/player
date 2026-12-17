@@ -65,10 +65,24 @@
     }
     if (d.stale && phase === 'playing') phase = 'off-air';
     var pending = obj(d.pending);
+    // station queue (oz dec 17): queue[] after current.
+    // queue_known distinguishes "station queue is empty" from
+    // "server didn't say" (/now fallback) — mirror must not
+    // truncate the local tail on unknown data.
+    var queue = null;
+    if (Array.isArray(d.queue)) {
+      queue = [];
+      for (var qi = 0; qi < d.queue.length; qi++) {
+        var qt = parseTrack(d.queue[qi]);
+        if (qt && qt.track_id) queue.push(qt);
+      }
+    }
     return {
       phase: phase,
       current: current,
       next: parseTrack(d.next || d.next_track),
+      queue: queue,
+      queue_known: queue !== null,
       pending: pending ? {
         intent_id: str(pending.intent_id) || str(pending.id),
         action: str(pending.action),
@@ -177,9 +191,63 @@
     return 'station skip failed (http ' + status + ') — nothing skipped locally';
   }
 
+  // local queue mirror (oz dec 17): in stream mode the local
+  // queue maintains the same state direct mode would — queuePos
+  // on the station's now-playing id, station queue as the tail,
+  // history before current preserved (prev still works). a
+  // now-playing id absent from the local queue is added
+  // (inserted after the old position). queue unknown (/now
+  // fallback): only current/position sync, tail left alone.
+  // off-air / no current: unchanged. pure: ids in, ids out;
+  // caller synthesizes track-registry entries for absent ids.
+  function mirrorQueue(queueIds, queuePos, state) {
+    var queue = (queueIds || []).slice();
+    var pos = typeof queuePos === 'number' ? queuePos : -1;
+    if (!state || !state.current || !state.current.track_id ||
+        state.phase === 'off-air') {
+      return { queue: queue, queuePos: pos, changed: false,
+        added: [] };
+    }
+    var curId = state.current.track_id;
+    var idx = -1;
+    for (var i = Math.max(pos, 0); i < queue.length; i++) {
+      if (queue[i] === curId) { idx = i; break; }
+    }
+    if (idx < 0) {
+      for (var j = queue.length - 1; j >= 0; j--) {
+        if (queue[j] === curId) { idx = j; break; }
+      }
+    }
+    var added = [];
+    if (idx < 0) {
+      idx = Math.min(Math.max(pos + 1, 0), queue.length);
+      queue.splice(idx, 0, curId);
+      added.push(state.current);
+    }
+    if (state.queue_known) {
+      var tail = [];
+      (state.queue || []).forEach(function (t) {
+        tail.push(t.track_id);
+        added.push(t);
+      });
+      // empty station queue + advertised next (heartbeat next)
+      // is the tail, so next/queue display stay truthful
+      if (!tail.length && state.next && state.next.track_id) {
+        tail.push(state.next.track_id);
+        added.push(state.next);
+      }
+      queue = queue.slice(0, idx + 1).concat(tail);
+    }
+    var changed = idx !== pos || queue.length !== (queueIds || []).length ||
+      queue.some(function (id, k) { return id !== queueIds[k]; });
+    return { queue: queue, queuePos: idx, changed: changed,
+      added: added };
+  }
+
   var Station = {
     PHASES: PHASES,
     parseState: parseState,
+    mirrorQueue: mirrorQueue,
     parseTrack: parseTrack,
     isSwitching: isSwitching,
     switchComplete: switchComplete,

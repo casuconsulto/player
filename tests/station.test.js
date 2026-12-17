@@ -135,3 +135,50 @@ test('bar wiring: intent buttons, radio.json poll, direct untouched', () => {
     build.indexOf('/assets/index-player.js'));
   assert.match(build, /"\/assets\/station\.js",/); // sw precache
 });
+
+test('mirrorQueue: local queue syncs station now-playing (oz dec 17)', () => {
+  const st = (current, queue, next) => Station.parseState({
+    phase: 'playing', current, queue, next: next || null });
+  const tr = (id) => ({ track_id: id, title: id, artist: 'oz' });
+  // absent now-playing added after old pos; station queue is
+  // the tail; history preserved
+  let m = Station.mirrorQueue(['a', 'b'], 0, st(tr('c'), [tr('a')]));
+  assert.deepStrictEqual(m.queue, ['a', 'c', 'a']);
+  assert.strictEqual(m.queuePos, 1);
+  assert.ok(m.changed);
+  assert.strictEqual(m.added[0].track_id, 'c');
+  // advance to tail head like direct mode; empty station queue
+  // + advertised next becomes tail
+  m = Station.mirrorQueue(m.queue, m.queuePos, st(tr('a'), [], tr('b')));
+  assert.deepStrictEqual(m.queue, ['a', 'c', 'a', 'b']);
+  assert.strictEqual(m.queuePos, 2);
+  // steady state: no change (position-only polls don't churn)
+  m = Station.mirrorQueue(m.queue, m.queuePos, st(tr('a'), [tr('b')]));
+  assert.strictEqual(m.changed, false);
+  assert.strictEqual(m.queuePos, 2);
+  // queue unknown (/now fallback): pos syncs, tail untouched
+  const nowOnly = Station.parseState({ track: tr('c'),
+    is_playing: true });
+  assert.strictEqual(nowOnly.queue_known, false);
+  m = Station.mirrorQueue(['a', 'c', 'a', 'b'], 2, nowOnly);
+  assert.deepStrictEqual(m.queue, ['a', 'c', 'a', 'b']);
+  assert.strictEqual(m.queuePos, 1);
+  // off-air / no current: unchanged
+  m = Station.mirrorQueue(['a'], 0,
+    Station.parseState({ phase: 'off-air', current: tr('b'),
+      queue: [] }));
+  assert.deepStrictEqual(m.queue, ['a']);
+  assert.strictEqual(m.changed, false);
+  // empty local queue: now-playing becomes the queue
+  m = Station.mirrorQueue([], -1, st(tr('x'), [tr('y')]));
+  assert.deepStrictEqual(m.queue, ['x', 'y']);
+  assert.strictEqual(m.queuePos, 0);
+});
+
+test('mirror wiring: stream-only, registry synthesis, sheet render', () => {
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'assets/index-player.js'), 'utf8');
+  assert.match(src, /Station\.mirrorQueue\(queue, queuePos, state\)/);
+  assert.match(src, /radioMode === 'stream' && window\.Station/);
+  assert.match(src, /source: 'station'/);
+});
