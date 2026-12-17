@@ -140,15 +140,21 @@ test('mirrorQueue: local queue syncs station now-playing (oz dec 17)', () => {
   const st = (current, queue, next) => Station.parseState({
     phase: 'playing', current, queue, next: next || null });
   const tr = (id) => ({ track_id: id, title: id, artist: 'oz' });
-  // absent now-playing added after old pos; station queue is
-  // the tail; history preserved
+  // absent now-playing added after old pos; station queue goes
+  // after current but the local tail is PRESERVED behind it
+  // (oz dec 17 bug: stream playing cleared the queue except
+  // first+current — station only knew current+next)
   let m = Station.mirrorQueue(['a', 'b'], 0, st(tr('c'), [tr('a')]));
-  assert.deepStrictEqual(m.queue, ['a', 'c', 'a']);
+  assert.deepStrictEqual(m.queue, ['a', 'c', 'a', 'b']);
   assert.strictEqual(m.queuePos, 1);
   assert.ok(m.changed);
   assert.strictEqual(m.added[0].track_id, 'c');
+  // repeated poll of the same state: stable/idempotent
+  m = Station.mirrorQueue(m.queue, m.queuePos, st(tr('c'), [tr('a')]));
+  assert.deepStrictEqual(m.queue, ['a', 'c', 'a', 'b']);
+  assert.strictEqual(m.changed, false);
   // advance to tail head like direct mode; empty station queue
-  // + advertised next becomes tail
+  // + advertised next already next: rest preserved, no churn
   m = Station.mirrorQueue(m.queue, m.queuePos, st(tr('a'), [], tr('b')));
   assert.deepStrictEqual(m.queue, ['a', 'c', 'a', 'b']);
   assert.strictEqual(m.queuePos, 2);
@@ -156,6 +162,27 @@ test('mirrorQueue: local queue syncs station now-playing (oz dec 17)', () => {
   m = Station.mirrorQueue(m.queue, m.queuePos, st(tr('a'), [tr('b')]));
   assert.strictEqual(m.changed, false);
   assert.strictEqual(m.queuePos, 2);
+  // station knows only next: everything after survives
+  m = Station.mirrorQueue(['a', 'b', 'c', 'd', 'e'], 0,
+    st(tr('a'), [tr('b')]));
+  assert.deepStrictEqual(m.queue, ['a', 'b', 'c', 'd', 'e']);
+  assert.strictEqual(m.changed, false);
+  // station tail reorders head, local remainder keeps order;
+  // multiset: duplicate ids keep their count, polls stable
+  m = Station.mirrorQueue(['a', 'b', 'x', 'b', 'c'], 0,
+    st(tr('a'), [tr('x'), tr('b')]));
+  assert.deepStrictEqual(m.queue, ['a', 'x', 'b', 'b', 'c']);
+  m = Station.mirrorQueue(m.queue, m.queuePos,
+    st(tr('a'), [tr('x'), tr('b')]));
+  assert.deepStrictEqual(m.queue, ['a', 'x', 'b', 'b', 'c']);
+  assert.strictEqual(m.changed, false);
+  // empty station queue + advertised next not already next:
+  // inserted after current, local tail preserved behind it
+  m = Station.mirrorQueue(['a', 'b', 'c'], 0, st(tr('a'), [], tr('z')));
+  assert.deepStrictEqual(m.queue, ['a', 'z', 'b', 'c']);
+  m = Station.mirrorQueue(m.queue, m.queuePos, st(tr('a'), [], tr('z')));
+  assert.deepStrictEqual(m.queue, ['a', 'z', 'b', 'c']);
+  assert.strictEqual(m.changed, false);
   // queue unknown (/now fallback): pos syncs, tail untouched
   const nowOnly = Station.parseState({ track: tr('c'),
     is_playing: true });

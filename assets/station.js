@@ -68,7 +68,7 @@
     // station queue (oz dec 17): queue[] after current.
     // queue_known distinguishes "station queue is empty" from
     // "server didn't say" (/now fallback) — mirror must not
-    // truncate the local tail on unknown data.
+    // touch the local tail on unknown data.
     var queue = null;
     if (Array.isArray(d.queue)) {
       queue = [];
@@ -193,13 +193,22 @@
 
   // local queue mirror (oz dec 17): in stream mode the local
   // queue maintains the same state direct mode would — queuePos
-  // on the station's now-playing id, station queue as the tail,
-  // history before current preserved (prev still works). a
-  // now-playing id absent from the local queue is added
-  // (inserted after the old position). queue unknown (/now
-  // fallback): only current/position sync, tail left alone.
-  // off-air / no current: unchanged. pure: ids in, ids out;
-  // caller synthesizes track-registry entries for absent ids.
+  // on the station's now-playing id, history before current
+  // preserved (prev still works). a now-playing id absent from
+  // the local queue is added (inserted after the old position).
+  // NON-DESTRUCTIVE tail merge (oz dec 17 bug: playing in stream
+  // mode cleared the local queue except first+current — the
+  // station often only knows current+next, so replacing the tail
+  // truncated everything after): station queue tracks appear in
+  // order after current, then the remaining local tail entries
+  // the station entries didn't consume (multiset merge, so
+  // duplicate ids keep their count). empty station queue +
+  // advertised next inserts next after current only if it isn't
+  // already next, preserving the rest. repeated polls are
+  // stable/idempotent. queue unknown (/now fallback): only
+  // current/position sync, tail left alone. off-air / no
+  // current: unchanged. pure: ids in, ids out; caller
+  // synthesizes track-registry entries for absent ids.
   function mirrorQueue(queueIds, queuePos, state) {
     var queue = (queueIds || []).slice();
     var pos = typeof queuePos === 'number' ? queuePos : -1;
@@ -225,16 +234,31 @@
       added.push(state.current);
     }
     if (state.queue_known) {
-      var tail = [];
+      var localTail = queue.slice(idx + 1);
+      var stationTail = [];
       (state.queue || []).forEach(function (t) {
-        tail.push(t.track_id);
+        stationTail.push(t.track_id);
         added.push(t);
       });
-      // empty station queue + advertised next (heartbeat next)
-      // is the tail, so next/queue display stay truthful
-      if (!tail.length && state.next && state.next.track_id) {
-        tail.push(state.next.track_id);
+      var tail;
+      if (!stationTail.length && state.next && state.next.track_id) {
+        // empty station queue + advertised next (heartbeat next):
+        // next goes right after current (unless already there),
+        // local tail preserved behind it.
         added.push(state.next);
+        tail = localTail[0] === state.next.track_id
+          ? localTail
+          : [state.next.track_id].concat(localTail);
+      } else {
+        // multiset merge: station tail first, consuming one
+        // local occurrence per station entry; whatever local
+        // entries remain keep their order behind it.
+        var remaining = localTail.slice();
+        stationTail.forEach(function (id) {
+          var at = remaining.indexOf(id);
+          if (at >= 0) remaining.splice(at, 1);
+        });
+        tail = stationTail.concat(remaining);
       }
       queue = queue.slice(0, idx + 1).concat(tail);
     }
