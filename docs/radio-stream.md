@@ -364,6 +364,14 @@ later wants a monitor feed — separate call).
   quality; bypass-until-announce complicates frame alignment.
   shared-feed re-encode is the honest radio-station shape; passthrough
   is the honest cheap shape. oz picks.
+- sample-rate normalization (dec 17 2026, oz: irc-requested song
+  "slowed pitched down"): library mixes 48000hz (suno/youtube) and
+  44100hz (soundcloud) mp3s; silence + announce segments are
+  44100. raw passthrough spliced mixed rates into one stream and
+  format-locking clients played 48k frames at 44.1k. wire rate is
+  now always 44100: 44.1k tracks passthrough, others transcode
+  per-listener via ffmpeg (192k, paced), fallback to passthrough
+  on ffmpeg failure, `PLAYER_RADIO_NORMALIZE=0` kill switch.
 
 ### knowing the upcoming track
 
