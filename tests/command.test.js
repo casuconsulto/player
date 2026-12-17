@@ -688,3 +688,26 @@ test('result cap: diagnostics payload >16KB up to 96KB, refused above',
       result: sized(96 * 1024 + 1) });
     assert.strictEqual(res.statusCode, 400, 'one byte over refused');
   });
+
+// play-playlist (dec 16 2026, tcpbot :music playlist start)
+test('play-playlist arg validation + queue delivery', async () => {
+  seed();
+  const t = { token: OZ_TOKEN };
+  assert.strictEqual((await post({ ...t, cmd: 'play-playlist' })).statusCode, 400);
+  assert.strictEqual((await post({ ...t, cmd: 'play-playlist', playlist_id: '' })).statusCode, 400);
+  assert.strictEqual((await post({ ...t, cmd: 'play-playlist', playlist_id: 'x'.repeat(129) })).statusCode, 400);
+  assert.strictEqual((await post({ ...t, cmd: 'play-playlist', playlist_id: 'sys:all', shuffle: 'yes' })).statusCode, 400);
+  const ok = await post({ ...t, cmd: 'play-playlist', playlist_id: 'sys:suno', title: 'suno', shuffle: true });
+  assert.strictEqual(ok.statusCode, 200);
+  const got = await get({ oztoken: OZ_TOKEN });
+  const entry = got.parsed().cmds.find((c) => c.cmd === 'play-playlist');
+  assert.deepStrictEqual(entry.args,
+    { playlist_id: 'sys:suno', title: 'suno', name: 'suno', shuffle: true });
+  // tcpbot shape: cmd 'playlist' + name (dec 16 2026)
+  const alias = await post({ ...t, cmd: 'playlist', playlist_id: 'sys:all', name: 'all tracks' });
+  assert.strictEqual(alias.statusCode, 200);
+  const got2 = await get({ oztoken: OZ_TOKEN });
+  const entry2 = got2.parsed().cmds.find((c) => c.cmd === 'playlist');
+  assert.deepStrictEqual(entry2.args,
+    { playlist_id: 'sys:all', title: 'all tracks', name: 'all tracks' });
+});

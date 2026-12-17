@@ -32,7 +32,14 @@
 //     shuffle ({on} or toggle), repeat ({mode} or cycle),
 //     play-track ({track_id, title?} — play that track now),
 //     queue ({track_id, title?, next?} — append to queue, or
-//       play-next when next is true).
+//       play-next when next is true),
+//     play-playlist ({playlist_id, title?, shuffle?} — load that
+//       playlist as the queue and play from the top; dec 16 2026
+//       for tcpbot :music playlist start, docs/radio-stream.md).
+//       playlist_id is a user playlist id (pl_...) or a system
+//       playlist id (sys:...); the client resolves it against
+//       /player/playlist?id= and ignores unknown ids with a toast,
+//       same trust shape as play-track.
 //   track_id: non-empty string, ≤128 chars. the server doesn't
 //   know the library; the client validates existence and ignores
 //   unknown ids with a toast. title is display-only (toast text).
@@ -105,6 +112,10 @@ const COMMANDS = {
   repeat: ['mode'],
   'play-track': ['track_id', 'title'],
   queue: ['track_id', 'title', 'next'],
+  'play-playlist': ['playlist_id', 'title', 'name', 'shuffle'],
+  // tcpbot :music sends cmd 'playlist' {playlist_id, name} (dec 16
+  // 2026); same command, name normalized to title in validArgs.
+  playlist: ['playlist_id', 'title', 'name', 'shuffle'],
 };
 
 const QUEUE_CAP = 20;
@@ -466,6 +477,22 @@ function validArgs(cmd, args) {
     if (cmd === 'queue' && args.next !== undefined) {
       if (typeof args.next !== 'boolean') return null;
       out.next = args.next;
+    }
+  } else if (cmd === 'play-playlist' || cmd === 'playlist') {
+    if (typeof args.playlist_id !== 'string'
+        || args.playlist_id.length < 1
+        || args.playlist_id.length > TRACK_ID_MAX
+        || /[\u0000-\u001f\u007f]/.test(args.playlist_id)) return null;
+    out.playlist_id = args.playlist_id;
+    const label = args.title !== undefined ? args.title : args.name;
+    if (label !== undefined) {
+      if (typeof label !== 'string') return null;
+      out.title = label.slice(0, TITLE_MAX);
+      out.name = out.title;
+    }
+    if (args.shuffle !== undefined) {
+      if (typeof args.shuffle !== 'boolean') return null;
+      out.shuffle = args.shuffle;
     }
   }
   return out;
