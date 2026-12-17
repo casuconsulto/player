@@ -353,6 +353,8 @@ function trackLi(t, searchExtra, showArtist) {
   const trackAttr = t.track_number
     ? ` data-track="${esc(String(t.track_number))}"` : '';
   const coverAttr = t.cover_url ? ` data-cover="${esc(t.cover_url)}"` : '';
+  const createdAttr = t.created_at
+    ? ` data-created="${esc(String(t.created_at))}"` : '';
   const onSuno = t.suno_clip_id
     ? '<span class="on-suno" title="also on suno">on suno</span>' : '';
   const artist = showArtist
@@ -361,7 +363,7 @@ function trackLi(t, searchExtra, showArtist) {
   return `<li data-title="${esc(t.title.toLowerCase())} ${esc(searchExtra.toLowerCase())}${searchAlias(t.artist)}">`
     + `<a class="${cls}" href="/track/${t.slug}/" data-id="${esc(t.id)}" `
     + `data-url="${esc(t.audio_url)}" data-dur="${t.duration_ms}" data-artist="${esc(t.artist)}" `
-    + `data-source="${src}"${sunoAttr}${addedAttr}${shortAttr}${albumAttr}${yearAttr}${trackAttr}${coverAttr}>`
+    + `data-source="${src}"${sunoAttr}${addedAttr}${shortAttr}${albumAttr}${yearAttr}${trackAttr}${coverAttr}${createdAttr}>`
     + `<span class="t-title">${esc(t.title)}</span>${artist}`
     + `<span class="src">${src}</span>${onSuno}`
     + `<span class="dur">[${dur(t.duration_ms)}]</span></a></li>`;

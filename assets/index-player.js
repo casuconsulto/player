@@ -180,6 +180,7 @@
       // data-* attrs when build.py knows them; lyrics are too big for
       // attrs and arrive via /data.json (lyricsById) instead.
       year: a.getAttribute('data-year') || '',
+      createdAt: a.getAttribute('data-created') || '',
       trackNumber: a.getAttribute('data-track') || '',
       // opaque short id (data-short, 8-char base62 of the semantic
       // id): the compact /listen/<short>/ link. the client never
@@ -212,6 +213,7 @@
       existing.onSuno = t.onSuno;
       existing.added = t.added;
       if (t.year) existing.year = t.year;
+      if (t.createdAt) existing.createdAt = t.createdAt;
       if (t.trackNumber) existing.trackNumber = t.trackNumber;
       existing.shortId = t.shortId;
       existing.local = t.local;
@@ -323,6 +325,23 @@
   var shuffleOn = false;
   var baseQueue = null; // queue order before shuffle, restored on toggle-off
   var repeatMode = 'off'; // off | all | one
+  // sort options (oz dec 17): library/playlist + queue, persisted
+  // per surface like the tap settings. pure logic: track-sort.js.
+  function loadSortPref(key) {
+    try {
+      var raw = window.localStorage.getItem(key);
+      return window.TrackSort
+        ? TrackSort.normalize(raw ? JSON.parse(raw) : null)
+        : { field: 'default', dir: 'asc' };
+    } catch (e) { return { field: 'default', dir: 'asc' }; }
+  }
+  var sortPref = loadSortPref('player:sort');
+  var queueSortPref = loadSortPref('player:queueSort');
+  // queue multi-select (oz dec 17): shift/ctrl-click queue rows,
+  // Delete removes. keys are "idx:id" so a stale selection from
+  // before a queue change can't delete the wrong track.
+  var queueSelected = {};
+  var queueSelectAnchor = -1;
   var selecting = false;
   var selected = {};   // id -> true, in multi-select mode
   var lpTimer = null;  // long-press timer
@@ -1989,6 +2008,10 @@
         var li = document.createElement('li');
         if (idx === queuePos) li.classList.add('playing');
         else if (idx < queuePos) li.classList.add('played');
+        if (queueSelected[idx + ':' + queue[idx]]) {
+          li.classList.add('selected');
+          li.setAttribute('aria-selected', 'true');
+        }
         var a = document.createElement('a');
         a.className = 't';
         a.href = qt.href;
@@ -2021,6 +2044,7 @@
   // list), never anywhere else.
   function openSheet() {
     if (!qsEl) return;
+    injectQueueSortBar();
     renderQueueSheet();
     qsEl.hidden = false;
     // layout-only hook: at desktop widths the queue is a side panel,
@@ -2043,6 +2067,216 @@
   }
   function sheetOpen() {
     return !!(qsEl && !qsEl.hidden);
+  }
+
+  // ---- sort options (oz dec 17) -------------------------------------
+  // library + playlist views: sort each track list in place
+  // (title/artist/album/duration/date, asc/desc toggle, persisted
+  // player:sort; 'default' restores the rendered order). queue:
+  // reorder the queue itself, current track identity preserved
+  // via index remap, persisted player:queueSort; stream mode
+  // syncs queue_tracks+queue_index to the station.
+  function saveSortPref(key, pref) {
+    try { window.localStorage.setItem(key, JSON.stringify(pref)); }
+    catch (e) { /* private mode: sort just doesn't persist */ }
+  }
+  function sortListRows(ul) {
+    if (!ul || !window.TrackSort) return;
+    var rows = ulRows(ul);
+    rows.forEach(function (li, i) {
+      if (li.dataset.sortOrig === undefined) {
+        li.dataset.sortOrig = String(i);
+      }
+    });
+    var entries = rows.map(function (li) {
+      var a = li.querySelector('a.t');
+      return { li: li, id: a && a.getAttribute('data-id'),
+        orig: parseInt(li.dataset.sortOrig, 10) || 0 };
+    }).filter(function (e) { return e.id; });
+    var byId = {};
+    entries.forEach(function (e) { byId[e.id] = tracks[e.id]; });
+    var sortedIds = TrackSort.sortIds(
+      entries.map(function (e) { return e.id; }),
+      byId, sortPref.field, sortPref.dir);
+    // default = original rendered order, not current order
+    if (sortPref.field === 'default') {
+      entries.sort(function (a, b) { return a.orig - b.orig; });
+      sortedIds = entries.map(function (e) { return e.id; });
+    }
+    var pool = {};
+    entries.forEach(function (e) {
+      (pool[e.id] = pool[e.id] || []).push(e.li);
+    });
+    sortedIds.forEach(function (id) {
+      var li = pool[id] && pool[id].shift();
+      if (li) ul.appendChild(li);
+    });
+    var sent = ul.querySelector(':scope > li.pg-sentinel');
+    if (sent) ul.appendChild(sent);
+    var sec = ul.closest('details.group');
+    if (currentQuery()) clearPaging(ul);
+    else if (!sec || sec.open) applyPaging(ul);
+  }
+  function applySortToLists() {
+    if (!window.TrackSort) return;
+    document.querySelectorAll('#spa-content ul.tracks')
+      .forEach(sortListRows);
+    // artist rows (soundcloud/youtube sections): name sort only
+    if (sortPref.field === 'artist' || sortPref.field === 'title' ||
+        sortPref.field === 'default') {
+      document.querySelectorAll('#spa-content ul.artist-rows')
+        .forEach(function (ul) {
+          var rows = ulRows(ul);
+          rows.forEach(function (li, i) {
+            if (li.dataset.sortOrig === undefined) {
+              li.dataset.sortOrig = String(i);
+            }
+          });
+          var sign = sortPref.dir === 'desc' &&
+            sortPref.field !== 'default' ? -1 : 1;
+          rows.sort(function (a, b) {
+            if (sortPref.field === 'default') {
+              return (parseInt(a.dataset.sortOrig, 10) || 0) -
+                (parseInt(b.dataset.sortOrig, 10) || 0);
+            }
+            var na = (a.getAttribute('data-artist') || '').toLowerCase();
+            var nb = (b.getAttribute('data-artist') || '').toLowerCase();
+            return (na < nb ? -1 : na > nb ? 1 : 0) * sign;
+          });
+          rows.forEach(function (li) { ul.appendChild(li); });
+        });
+    }
+    reorderRegistry();
+  }
+  function makeSortBar(kind, pref, onChange) {
+    var bar = document.createElement('div');
+    bar.className = 'sort-bar';
+    bar.setAttribute('data-kind', kind);
+    var label = document.createElement('label');
+    label.textContent = 'sort ';
+    var sel = document.createElement('select');
+    sel.setAttribute('aria-label', kind + ' sort field');
+    [['default', 'default order'], ['title', 'title'],
+     ['artist', 'artist'], ['album', 'album'],
+     ['duration', 'duration'], ['date', 'date']].forEach(function (o) {
+      var opt = document.createElement('option');
+      opt.value = o[0];
+      opt.textContent = o[1];
+      sel.appendChild(opt);
+    });
+    sel.value = pref.field;
+    var dirBtn = document.createElement('button');
+    dirBtn.type = 'button';
+    dirBtn.setAttribute('aria-label', kind + ' sort direction');
+    function paintDir() {
+      dirBtn.textContent = pref.dir === 'desc' ? 'desc ↓' : 'asc ↑';
+    }
+    paintDir();
+    sel.addEventListener('change', function () {
+      pref.field = sel.value;
+      onChange();
+    });
+    dirBtn.addEventListener('click', function () {
+      pref.dir = pref.dir === 'desc' ? 'asc' : 'desc';
+      paintDir();
+      onChange();
+    });
+    label.appendChild(sel);
+    bar.appendChild(label);
+    bar.appendChild(dirBtn);
+    return bar;
+  }
+  function injectLibrarySortBar() {
+    if (!window.TrackSort) return;
+    var spa = document.getElementById('spa-content');
+    if (!spa || spa.querySelector('.sort-bar[data-kind="library"]')) {
+      return;
+    }
+    var anchorEl = spa.querySelector(
+      'ul.tracks, ul.artist-rows, #playlists');
+    if (!anchorEl) return;
+    var bar = makeSortBar('library', sortPref, function () {
+      saveSortPref('player:sort', sortPref);
+      applySortToLists();
+    });
+    var main = spa.querySelector('main') || spa;
+    main.insertBefore(bar, main.firstChild);
+    if (sortPref.field !== 'default') applySortToLists();
+  }
+  function sortQueueNow() {
+    if (!window.TrackSort || queue.length < 2) return;
+    if (queueSortPref.field === 'default') return;
+    var out = TrackSort.sortQueue(queue, queuePos, tracks,
+      queueSortPref.field, queueSortPref.dir);
+    queue = out.queue;
+    queuePos = out.queuePos;
+    baseQueue = null;
+    shuffleOn = false;
+    queueSelected = {};
+    queueSelectAnchor = -1;
+    renderQueueSheet();
+    updateNbQpos();
+    renderFS();
+    if (stationControl()) {
+      radioSendIntent('queue-sync',
+        { silent: true, explicitQueue: true });
+    }
+  }
+  function injectQueueSortBar() {
+    var host = document.getElementById('qs-sort');
+    if (!host || host.querySelector('.sort-bar')) return;
+    host.appendChild(makeSortBar('queue', queueSortPref, function () {
+      saveSortPref('player:queueSort', queueSortPref);
+      sortQueueNow();
+    }));
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.id = 'qs-delete-selected';
+    del.textContent = 'delete selected';
+    del.addEventListener('click', deleteSelectedQueueTracks);
+    host.appendChild(del);
+  }
+  // queue multi-select delete (oz dec 17): remove selected queue
+  // entries, preserve current identity/index remap. current
+  // deleted = direct-remove semantics (deleteLibraryTrack): the
+  // playing track keeps playing, queuePos falls to the previous
+  // kept entry (or -1). stream mode syncs the explicit queue.
+  function deleteSelectedQueueTracks() {
+    var doomed = {};
+    Object.keys(queueSelected).forEach(function (key) {
+      var idx = parseInt(key, 10);
+      if (queue[idx] && key === idx + ':' + queue[idx]) doomed[idx] = true;
+    });
+    var n = Object.keys(doomed).length;
+    if (!n) return;
+    var kept = [];
+    var newPos = -1;
+    queue.forEach(function (id, idx) {
+      if (doomed[idx]) return;
+      if (idx === queuePos) newPos = kept.length;
+      kept.push(id);
+    });
+    if (newPos < 0 && queuePos >= 0) {
+      // current deleted: previous kept entry, like direct remove
+      var before = 0;
+      queue.forEach(function (id, idx) {
+        if (idx < queuePos && !doomed[idx]) before += 1;
+      });
+      newPos = before - 1;
+    }
+    queue = kept;
+    queuePos = newPos;
+    baseQueue = null;
+    queueSelected = {};
+    queueSelectAnchor = -1;
+    renderQueueSheet();
+    updateNbQpos();
+    renderFS();
+    if (stationControl()) {
+      radioSendIntent('queue-sync',
+        { silent: true, explicitQueue: true });
+    }
+    showToast('removed ' + n + ' from queue');
   }
 
   // ---- full-screen player ---------------------------------------------
@@ -2347,6 +2581,7 @@
       if (t.cover_url) a.setAttribute('data-cover', t.cover_url);
       if (t.added) a.setAttribute('data-added', '1');
       if (t.year) a.setAttribute('data-year', String(t.year));
+      if (t.created_at) a.setAttribute('data-created', String(t.created_at));
       if (t.track_number) a.setAttribute('data-track', String(t.track_number));
       if (t.short_id) a.setAttribute('data-short', t.short_id);
       var titleEl = document.createElement('span');
@@ -2408,6 +2643,7 @@
     if (t.cover) a.setAttribute('data-cover', t.cover);
     if (t.added) a.setAttribute('data-added', '1');
     if (t.year) a.setAttribute('data-year', String(t.year));
+    if (t.createdAt) a.setAttribute('data-created', String(t.createdAt));
     if (t.trackNumber) a.setAttribute('data-track', String(t.trackNumber));
     if (t.shortId) a.setAttribute('data-short', t.shortId);
     var title = document.createElement('span');
@@ -2521,6 +2757,7 @@
             window.__playerRegisterRows(tul);
             wireTrackList(tul);
             applyPaging(tul);
+            if (sortPref.field !== 'default') applySortToLists();
           }).catch(function () {
             tul.innerHTML = '<li><span class="sub">couldn\u2019t load these tracks.</span></li>';
           });
@@ -2622,6 +2859,8 @@
           window.__playerRegisterRows(listEl);
           wireTrackList(listEl);
           applyPaging(listEl);
+          injectLibrarySortBar();
+          if (sortPref.field !== 'default') applySortToLists();
         }
         queue = ids.slice();
         queuePos = 0;
@@ -4022,6 +4261,7 @@
       wireTrackList(ul);
       reorderRegistry();
       applyPaging(ul);
+      if (sortPref.field !== 'default') applySortToLists();
       markPlayingRow();
       // a query may be active (filter-driven expansion, or the user
       // expanding by hand mid-search): filter the rows that just
@@ -4209,6 +4449,27 @@
     ev.preventDefault();
     var idx = parseInt(a.getAttribute('data-qidx') || '-1', 10);
     if (idx < 0 || idx >= queue.length) return;
+    // shift/ctrl/cmd-click: multi-select queue tracks (oz dec
+    // 17). ctrl/cmd toggles one, shift selects the range from
+    // the anchor. Delete removes the selection.
+    if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {
+      if (ev.shiftKey && queueSelectAnchor >= 0) {
+        var lo = Math.min(queueSelectAnchor, idx);
+        var hi = Math.max(queueSelectAnchor, idx);
+        for (var qi = lo; qi <= hi; qi++) {
+          queueSelected[qi + ':' + queue[qi]] = true;
+        }
+      } else {
+        var key = idx + ':' + queue[idx];
+        if (queueSelected[key]) delete queueSelected[key];
+        else queueSelected[key] = true;
+        queueSelectAnchor = idx;
+      }
+      renderQueueSheet();
+      return;
+    }
+    queueSelected = {};
+    queueSelectAnchor = idx;
     // double-clicking the currently playing queue track resumes
     // it — no restart, no queue mutation (oz dec 17)
     if (idx === queuePos) { resumeCurrent(); return; }
@@ -4327,6 +4588,7 @@
       filterInput.addEventListener('input', applyFilter);
     }
     if (plSec) renderPlaylists();
+    injectLibrarySortBar();
   }
   refreshPageEls();
   applyHeaderForPage();
@@ -4465,6 +4727,16 @@
       ev.preventDefault();
       toggleFilter();
       return;
+    }
+    if ((ev.key === 'Delete' || ev.key === 'Backspace') &&
+        sheetOpen() && Object.keys(queueSelected).length) {
+      var dt = ev.target;
+      if (!(dt && (dt.tagName === 'INPUT' || dt.tagName === 'TEXTAREA' ||
+          dt.tagName === 'SELECT' || dt.isContentEditable))) {
+        ev.preventDefault();
+        deleteSelectedQueueTracks();
+        return;
+      }
     }
     if (ev.key === 'Escape') {
       closeMenus();

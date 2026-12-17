@@ -1108,6 +1108,7 @@ html.fs-open,html.fs-open body{overflow:hidden}
 /* queue rows: the same table as the track lists */
 ul.queue{list-style:none;margin:0;padding:0}
 ul.queue li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid var(--row);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+ul.queue li.selected{background:var(--pane2);outline:1px solid var(--pink)}
 ul.queue li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,3fr) var(--trk-artist) var(--trk-dur);align-items:baseline;color:var(--text)}
 ul.queue li a.t:hover{color:var(--green)}
 ul.queue li .t-title{grid-column:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1242,6 +1243,10 @@ ul.tracks li.dl-missing .dl-meta{color:var(--amber)}
 #local-input{max-width:100%;color:var(--text);font:inherit;margin-top:10px}
 #fs-download{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:44px}
 #fs-download:hover{border-color:var(--green);color:var(--green)}
+.sort-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.sort-bar label{color:var(--muted)}
+.sort-bar select,.sort-bar button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 12px;min-height:44px}
+.sort-bar button:hover{border-color:var(--green);color:var(--green)}
 .group-download{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
 .group-download:hover{border-color:var(--green);color:var(--green)}
 body.selecting #nowbar{bottom:64px}
@@ -1471,6 +1476,7 @@ def track_li(t, search_extra, show_artist=False):
     year_attr = f' data-year="{esc(str(t["year"]))}"' if t.get("year") else ""
     track_attr = f' data-track="{esc(str(t["track_number"]))}"' if t.get("track_number") else ""
     cover_attr = f' data-cover="{esc(t["cover_url"])}"' if t.get("cover_url") else ""
+    created_attr = f' data-created="{esc(str(t["created_at"]))}"' if t.get("created_at") else ""
     on_suno = '<span class="on-suno" title="also on suno">on suno</span>' if t.get("suno_clip_id") else ""
     artist = f'<span class="t-artist">{esc(t["artist"])}</span>' if show_artist else ""
     cls = "t has-artist" if show_artist else "t"
@@ -1479,7 +1485,7 @@ def track_li(t, search_extra, show_artist=False):
         f'<li data-title="{esc(t["title"].lower())} {esc(search_extra.lower())}{alias}">'
         f'<a class="{cls}" href="/track/{t["slug"]}/" data-id="{esc(t["id"])}" '
         f'data-url="{esc(t["audio_url"])}" data-dur="{t["duration_ms"]}" data-artist="{esc(t["artist"])}" '
-        f'data-source="{src}"{suno_attr}{added_attr}{short_attr}{album_attr}{year_attr}{track_attr}{cover_attr}>'
+        f'data-source="{src}"{suno_attr}{added_attr}{short_attr}{album_attr}{year_attr}{track_attr}{cover_attr}{created_attr}>'
         f'<span class="t-title">{esc(t["title"])}</span>{artist}'
         f'<span class="src">{src}</span>{on_suno}'
         f'<span class="dur">[{dur(t["duration_ms"])}]</span></a></li>'
@@ -1789,6 +1795,7 @@ def player_chrome():
 <script defer src="/assets/offline.js"></script>
 <script defer src="/assets/audio-engine.js"></script>
 <script defer src="/assets/station.js"></script>
+<script defer src="/assets/track-sort.js"></script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
 <script defer src="/assets/settings.js"></script>
@@ -2225,6 +2232,7 @@ SW_PRECACHE = [
     "/assets/living-background.css",
     "/assets/index-player.js",
     "/assets/station.js",
+    "/assets/track-sort.js",
     "/assets/appearance.js",
     "/assets/event-outbox.js",
     "/assets/offline.js",
