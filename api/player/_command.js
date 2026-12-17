@@ -93,6 +93,36 @@
 // allows 256KB bodies, so no body-cap change needed). the
 // queue entry lives 300s: the daemon may be slow to poll,
 // and a late answer to a read-only query is still useful.
+// deck proposal / phone / bus verbs (dec 17, 2026): casu-mcp
+// posts these server-side holding the command key, targeted
+// at desktop, args flattened into the body ({cmd, args,
+// target, ...args} — flat fields are what ingress reads, the
+// nested copy is dropped). all five are command-key only
+// (origin 'mcp'; the daemon refuses them from any other
+// origin, and oz's remote token gets 403 here):
+//   '__local_proposal' { id, proposal_kind?
+//     (grant|update|exec), title, scope_summary, approve_url
+//     (https), expires_at? (rfc3339), timeout_secs? } --
+//     local-agent proposal notification for the deck
+//     queue/toast; signing stays phone passkey on the
+//     approve origin, the deck never answers. entry lives
+//     clamp(timeout_secs or expires_at delta, 30, 900)s
+//     (300s when neither is sent, the daemon default).
+//   '__local_proposal_clear' { id, resolution
+//     (approved|denied|expired|answered|resolved) } --
+//     remove that proposal from the deck queue. 300s.
+//   '__phone_answer' { card_id, card_hash (hex64),
+//     decision? (yes|no|other), other_kind?, text?,
+//     answers? } -- phone approval answer bound to the
+//     rendered card by hash. 300s; daemon refuses replays.
+//   '__phone_pause' { card_id, paused, card_hash? } --
+//     phone interaction-pause (casu-mcp sends no hash; one
+//     is validated if present). 300s.
+//   '__bus_enroll' { bus_token } -- desktop card-bus device
+//     token enrollment. 300s; token stored daemon-side,
+//     never logged or echoed.
+// caps mirror the daemon (laplaya-remote proposal.go /
+// phone.go / bus.go); only contract keys survive.
 
 const crypto = require('crypto');
 const lib = require('./_lib');
@@ -440,6 +470,192 @@ function validDiagnostics(body) {
   return out;
 }
 
+// deck proposal / phone / bus verbs (dec 17, 2026). until
+// now these fell through to 'unknown command' here, so every
+// casu-mcp deck fan-out was refused at ingress even though
+// the daemon already accepted all five (origin mcp only).
+// validation mirrors the daemon caps; nulls on optional
+// fields are the poster's shape (deck_cards forwards
+// other_kind/text as null, relay expires_at as null) and
+// normalize to absent. only contract keys survive.
+const LOCAL_PROPOSAL_CMD = '__local_proposal';
+const LOCAL_PROPOSAL_CLEAR_CMD = '__local_proposal_clear';
+const PHONE_ANSWER_CMD = '__phone_answer';
+const PHONE_PAUSE_CMD = '__phone_pause';
+const BUS_ENROLL_CMD = '__bus_enroll';
+const DECK_VERB_MAX_AGE_MS = 300 * 1000;
+const PROPOSAL_KINDS = ['grant', 'update', 'exec'];
+const PROPOSAL_RESOLUTIONS = ['approved', 'denied', 'expired',
+  'answered', 'resolved'];
+const PROPOSAL_ID_MAX = 128;
+const PROPOSAL_SCOPE_MAX = 4000;
+const PROPOSAL_APPROVE_URL_MAX = 500;
+const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i;
+const CARD_HASH_RE = /^[0-9a-f]{64}$/i;
+const PHONE_DECISIONS = ['yes', 'no', 'other'];
+const PHONE_TEXT_MAX = 4000;
+const PHONE_ANSWERS_MAX = 12;
+const BUS_TOKEN_MIN = 16;
+const BUS_TOKEN_MAX = 256;
+
+function isPlainObject(v) {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function validIdString(v) {
+  return typeof v === 'string' && v.length >= 1
+    && v.length <= PROPOSAL_ID_MAX
+    && !/[\u0000-\u001f\u007f]/.test(v);
+}
+
+function validLocalProposal(body) {
+  if (!isPlainObject(body)) return null;
+  if (!validIdString(body.id)) return null;
+  if (typeof body.title !== 'string' || body.title.length < 1
+      || body.title.length > DIALOGUE_TITLE_MAX) return null;
+  if (typeof body.scope_summary !== 'string'
+      || body.scope_summary.length < 1
+      || body.scope_summary.length > PROPOSAL_SCOPE_MAX) return null;
+  if (typeof body.approve_url !== 'string'
+      || body.approve_url.length < 1
+      || body.approve_url.length > PROPOSAL_APPROVE_URL_MAX) return null;
+  let url;
+  try {
+    url = new URL(body.approve_url);
+  } catch (e) {
+    return null;
+  }
+  if (url.protocol !== 'https:' || !url.host) return null;
+  const out = {
+    id: body.id,
+    title: body.title,
+    scope_summary: body.scope_summary,
+    approve_url: body.approve_url,
+  };
+  if (body.proposal_kind !== undefined && body.proposal_kind !== null
+      && body.proposal_kind !== '') {
+    if (!PROPOSAL_KINDS.includes(body.proposal_kind)) return null;
+    out.proposal_kind = body.proposal_kind;
+  }
+  if (body.expires_at !== undefined && body.expires_at !== null
+      && body.expires_at !== '') {
+    if (typeof body.expires_at !== 'string'
+        || !RFC3339_RE.test(body.expires_at)
+        || !Number.isFinite(Date.parse(body.expires_at))) return null;
+    out.expires_at = body.expires_at;
+  }
+  if (body.timeout_secs !== undefined && body.timeout_secs !== null) {
+    if (!Number.isInteger(body.timeout_secs)) return null;
+    out.timeout_secs = clampDialogueTimeout(body.timeout_secs);
+  }
+  return out;
+}
+
+// delivery window for a proposal entry: the clamped timeout
+// when sent, else time until expires_at clamped to the same
+// 30..900s band, else the daemon's 300s default.
+function proposalMaxAgeMs(args, now) {
+  if (args.timeout_secs !== undefined) return args.timeout_secs * 1000;
+  if (args.expires_at) {
+    const deltaSecs = Math.round((Date.parse(args.expires_at) - now) / 1000);
+    return clampDialogueTimeout(deltaSecs) * 1000;
+  }
+  return DECK_VERB_MAX_AGE_MS;
+}
+
+function validLocalProposalClear(body) {
+  if (!isPlainObject(body)) return null;
+  if (!validIdString(body.id)) return null;
+  if (typeof body.resolution !== 'string'
+      || body.resolution.length > 32
+      || !PROPOSAL_RESOLUTIONS.includes(body.resolution)) return null;
+  return { id: body.id, resolution: body.resolution };
+}
+
+// one answers value, mirroring deck_cards _valid_answer_value:
+// scalar, or a yes-no-other object of capped scalars.
+function validAnswerValue(value) {
+  if (value === null || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'string') return value.length <= PHONE_TEXT_MAX;
+  if (!isPlainObject(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length > 8) return false;
+  for (const k of keys) {
+    const item = value[k];
+    if (item !== null && typeof item !== 'string'
+        && typeof item !== 'boolean'
+        && !(typeof item === 'number' && Number.isFinite(item))) {
+      return false;
+    }
+    if (typeof item === 'string' && item.length > PHONE_TEXT_MAX) {
+      return false;
+    }
+  }
+  if (value.decision !== undefined && value.decision !== null
+      && !PHONE_DECISIONS.includes(value.decision)) return false;
+  return true;
+}
+
+function validPhoneAnswer(body) {
+  if (!isPlainObject(body)) return null;
+  if (!validIdString(body.card_id)) return null;
+  if (typeof body.card_hash !== 'string'
+      || !CARD_HASH_RE.test(body.card_hash)) return null;
+  const out = {
+    card_id: body.card_id,
+    card_hash: body.card_hash.toLowerCase(),
+  };
+  if (body.decision !== undefined && body.decision !== null) {
+    if (!PHONE_DECISIONS.includes(body.decision)) return null;
+    out.decision = body.decision;
+  }
+  if (body.other_kind !== undefined && body.other_kind !== null) {
+    if (typeof body.other_kind !== 'string'
+        || body.other_kind.length > 32) return null;
+    if (body.other_kind) out.other_kind = body.other_kind;
+  }
+  if (body.text !== undefined && body.text !== null) {
+    if (typeof body.text !== 'string'
+        || body.text.length > PHONE_TEXT_MAX) return null;
+    out.text = body.text;
+  }
+  if (body.answers !== undefined && body.answers !== null) {
+    if (!isPlainObject(body.answers)) return null;
+    const keys = Object.keys(body.answers);
+    if (keys.length > PHONE_ANSWERS_MAX) return null;
+    for (const k of keys) {
+      if (k.length > 64 || !validAnswerValue(body.answers[k])) return null;
+    }
+    // deep copy: the stored entry must not alias the request body.
+    out.answers = JSON.parse(JSON.stringify(body.answers));
+  }
+  return out;
+}
+
+function validPhonePause(body) {
+  if (!isPlainObject(body)) return null;
+  if (!validIdString(body.card_id)) return null;
+  if (typeof body.paused !== 'boolean') return null;
+  const out = { card_id: body.card_id, paused: body.paused };
+  // casu-mcp sends no hash for pause (daemon phonePause takes
+  // card_id + paused only); validate one if a poster sends it.
+  if (body.card_hash !== undefined && body.card_hash !== null) {
+    if (typeof body.card_hash !== 'string'
+        || !CARD_HASH_RE.test(body.card_hash)) return null;
+    out.card_hash = body.card_hash.toLowerCase();
+  }
+  return out;
+}
+
+function validBusEnroll(body) {
+  if (!isPlainObject(body)) return null;
+  if (typeof body.bus_token !== 'string'
+      || body.bus_token.length < BUS_TOKEN_MIN
+      || body.bus_token.length > BUS_TOKEN_MAX) return null;
+  return { bus_token: body.bus_token };
+}
+
 function validArgs(cmd, args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
   const out = {};
@@ -569,21 +785,32 @@ async function handlePost(req, res) {
   const origin = viaKey ? 'mcp' : 'remote';
   const cmd = String(body.cmd || '');
   let args;
-  if (cmd === DIALOGUE_CMD || cmd === VIEW_CMD || cmd === HUB_CMD
-      || cmd === DIAGNOSTICS_CMD) {
-    // dialogues/views/hub-lifecycle/diagnostics are an agent
-    // surface; oz's remote page has no business asking oz
-    // questions, pinning panels, updating the shell, or
-    // pulling daemon logs through his own session.
-    const label = cmd === DIALOGUE_CMD ? 'dialogue'
-      : cmd === VIEW_CMD ? 'view'
-        : cmd === HUB_CMD ? 'hub' : 'diagnostics';
+  // command-key-only agent verbs: label for errors + the
+  // validator that normalizes the flat body into args.
+  const mcpOnly = {
+    [DIALOGUE_CMD]: ['dialogue', validDialogue],
+    [VIEW_CMD]: ['view', validView],
+    [HUB_CMD]: ['hub', validHub],
+    [DIAGNOSTICS_CMD]: ['diagnostics', validDiagnostics],
+    [LOCAL_PROPOSAL_CMD]: ['local proposal', validLocalProposal],
+    [LOCAL_PROPOSAL_CLEAR_CMD]: ['local proposal clear',
+      validLocalProposalClear],
+    [PHONE_ANSWER_CMD]: ['phone answer', validPhoneAnswer],
+    [PHONE_PAUSE_CMD]: ['phone pause', validPhonePause],
+    [BUS_ENROLL_CMD]: ['bus enroll', validBusEnroll],
+  };
+  if (Object.prototype.hasOwnProperty.call(mcpOnly, cmd)) {
+    // dialogues/views/hub-lifecycle/diagnostics and the deck
+    // proposal/phone/bus verbs are an agent surface; oz's
+    // remote page has no business asking oz questions,
+    // pinning panels, updating the shell, pulling daemon
+    // logs, answering as the phone, or enrolling a bus token
+    // through his own session.
+    const [label, validate] = mcpOnly[cmd];
     if (!viaKey) {
       return lib.sendError(res, 403, label + ' requires command key');
     }
-    args = cmd === DIALOGUE_CMD ? validDialogue(body)
-      : cmd === VIEW_CMD ? validView(body)
-        : cmd === HUB_CMD ? validHub(body) : validDiagnostics(body);
+    args = validate(body);
     if (args === null) {
       return lib.sendError(res, 400,
         cmd === HUB_CMD ? 'bad hub action' : 'bad ' + label);
@@ -610,6 +837,10 @@ async function handlePost(req, res) {
     // has it, max_age only bounds delivery of a stale update.
     // diagnostics gets a flat 300s (daemon may be slow to
     // poll; read-only, so a late delivery harms nothing).
+    // deck verbs: proposal lives for its clamped timeout /
+    // expires_at delta so a slow daemon poll still surfaces
+    // it before expiry; clear/phone/bus get a flat 300s
+    // (daemon refuses replays/stale cards itself).
     // normal commands keep the 60s staleness bound.
     max_age_ms: cmd === DIALOGUE_CMD
       ? args.timeout_secs * 1000
@@ -617,10 +848,17 @@ async function handlePost(req, res) {
         ? DIALOGUE_TIMEOUT_MAX * 1000
         : cmd === DIAGNOSTICS_CMD
           ? DIAGNOSTICS_MAX_AGE_MS
-          : cmd === VIEW_CMD
-            ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
-              DIALOGUE_TIMEOUT_MAX) * 1000
-            : lib.CMD_MAX_AGE_MS,
+          : cmd === LOCAL_PROPOSAL_CMD
+            ? proposalMaxAgeMs(args, Date.now())
+            : (cmd === LOCAL_PROPOSAL_CLEAR_CMD
+              || cmd === PHONE_ANSWER_CMD
+              || cmd === PHONE_PAUSE_CMD
+              || cmd === BUS_ENROLL_CMD)
+              ? DECK_VERB_MAX_AGE_MS
+              : cmd === VIEW_CMD
+                ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
+                  DIALOGUE_TIMEOUT_MAX) * 1000
+                : lib.CMD_MAX_AGE_MS,
     created_at: new Date().toISOString(),
     ...(resolved.broadcast ? { broadcast: true } : {}),
     ...(resolved.sid ? { target_sid: resolved.sid } : {}),
@@ -802,6 +1040,17 @@ handler.HUB_CMD = HUB_CMD;
 handler.validHub = validHub;
 handler.DIAGNOSTICS_CMD = DIAGNOSTICS_CMD;
 handler.validDiagnostics = validDiagnostics;
+handler.LOCAL_PROPOSAL_CMD = LOCAL_PROPOSAL_CMD;
+handler.validLocalProposal = validLocalProposal;
+handler.LOCAL_PROPOSAL_CLEAR_CMD = LOCAL_PROPOSAL_CLEAR_CMD;
+handler.validLocalProposalClear = validLocalProposalClear;
+handler.PHONE_ANSWER_CMD = PHONE_ANSWER_CMD;
+handler.validPhoneAnswer = validPhoneAnswer;
+handler.PHONE_PAUSE_CMD = PHONE_PAUSE_CMD;
+handler.validPhonePause = validPhonePause;
+handler.BUS_ENROLL_CMD = BUS_ENROLL_CMD;
+handler.validBusEnroll = validBusEnroll;
+handler.proposalMaxAgeMs = proposalMaxAgeMs;
 handler.RESULT_TTL_SECONDS = RESULT_TTL_SECONDS;
 
 module.exports = handler;

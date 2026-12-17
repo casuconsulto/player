@@ -711,3 +711,250 @@ test('play-playlist arg validation + queue delivery', async () => {
   assert.deepStrictEqual(entry2.args,
     { playlist_id: 'sys:all', title: 'all tracks', name: 'all tracks' });
 });
+
+// ---- deck proposal / phone / bus verbs (dec 17, 2026) ----
+// casu-mcp posts these with the command key, target desktop,
+// args both nested and flattened; ingress reads the flat
+// fields. before this, all five fell to 'unknown command'.
+
+const HASH64 = 'a'.repeat(64);
+
+function deckSeed() {
+  seed();
+  process.env.PLAYER_COMMAND_KEY = 'k';
+  return { authorization: 'Bearer k' };
+}
+
+test('local proposal: key only, origin mcp, args normalized',
+  async () => {
+    const h = deckSeed();
+    const proposal = {
+      id: 'req-1', proposal_kind: 'exec', title: 'run thing',
+      scope_summary: 'does the thing',
+      approve_url: 'https://approve.example.test/p/req-1',
+      expires_at: new Date(Date.now() + 600e3).toISOString(),
+    };
+    assert.strictEqual((await post(
+      { token: OZ_TOKEN, cmd: '__local_proposal', ...proposal }))
+      .statusCode, 403, 'oz token cannot post a proposal');
+    // exact casu-mcp poster shape: nested args + flattened
+    const res = await post({
+      cmd: '__local_proposal', args: proposal,
+      target: 'desktop', ...proposal, junk: true,
+    }, h);
+    assert.strictEqual(res.statusCode, 200);
+    const entry = (await get({ oztoken: OZ_TOKEN })).parsed().cmds[0];
+    assert.strictEqual(entry.cmd, '__local_proposal');
+    assert.strictEqual(entry.origin, 'mcp');
+    assert.deepStrictEqual(entry.args, proposal,
+      'only contract keys survive, nested copy dropped');
+    assert.strictEqual(entry.max_age_ms, 600 * 1000,
+      'expires delta clamped into 30..900s delivery window');
+  });
+
+test('local proposal: timeout clamp, null expires, defaults',
+  async () => {
+    const h = deckSeed();
+    const base = {
+      cmd: '__local_proposal', id: 'r', title: 't',
+      scope_summary: 's', approve_url: 'https://x.example.test/',
+    };
+    await post({ ...base, id: 'a', timeout_secs: 5,
+      expires_at: null }, h);
+    await post({ ...base, id: 'b', timeout_secs: 99999 }, h);
+    await post({ ...base, id: 'c' }, h);
+    await post({ ...base, id: 'd',
+      expires_at: new Date(Date.now() + 10e3).toISOString() }, h);
+    const cmds = (await get({ oztoken: OZ_TOKEN })).parsed().cmds;
+    assert.deepStrictEqual(cmds.map((c) => c.max_age_ms),
+      [30e3, 900e3, 300e3, 30e3]);
+    assert.strictEqual(cmds[0].args.timeout_secs, 30);
+    assert.strictEqual(cmds[0].args.expires_at, undefined,
+      'null expires_at normalizes to absent');
+    assert.strictEqual(cmds[2].args.proposal_kind, undefined,
+      'absent kind stays absent (daemon defaults grant)');
+  });
+
+test('local proposal bad args are 400', async () => {
+  const h = deckSeed();
+  const base = {
+    cmd: '__local_proposal', id: 'r', title: 't',
+    scope_summary: 's', approve_url: 'https://x.example.test/',
+  };
+  for (const bad of [
+    { ...base, id: undefined },
+    { ...base, id: '' },
+    { ...base, id: 'x'.repeat(129) },
+    { ...base, title: '' },
+    { ...base, title: 'x'.repeat(201) },
+    { ...base, scope_summary: '' },
+    { ...base, scope_summary: 'x'.repeat(4001) },
+    { ...base, approve_url: 'http://x.example.test/' },
+    { ...base, approve_url: 'not a url' },
+    { ...base, approve_url: 'https://' + 'x'.repeat(500) },
+    { ...base, proposal_kind: 'whatever' },
+    { ...base, expires_at: 'tomorrow' },
+    { ...base, expires_at: '2026-12-17 01:00:00' },
+    { ...base, timeout_secs: '300' },
+    { ...base, timeout_secs: 60.5 },
+    { ...base, timeout_secs: true },
+  ]) {
+    assert.strictEqual((await post(bad, h)).statusCode, 400,
+      JSON.stringify(bad).slice(0, 80));
+  }
+  assert.strictEqual(handler.validLocalProposal(null), null);
+});
+
+test('local proposal clear: key only, resolution enum', async () => {
+  const h = deckSeed();
+  assert.strictEqual((await post({
+    token: OZ_TOKEN, cmd: '__local_proposal_clear',
+    id: 'req-1', resolution: 'approved',
+  })).statusCode, 403);
+  const res = await post({
+    cmd: '__local_proposal_clear',
+    args: { id: 'req-1', resolution: 'approved' },
+    target: 'desktop', id: 'req-1', resolution: 'approved',
+    junk: 1,
+  }, h);
+  assert.strictEqual(res.statusCode, 200);
+  const entry = (await get({ oztoken: OZ_TOKEN })).parsed().cmds[0];
+  assert.strictEqual(entry.origin, 'mcp');
+  assert.deepStrictEqual(entry.args,
+    { id: 'req-1', resolution: 'approved' });
+  assert.strictEqual(entry.max_age_ms, 300 * 1000);
+  for (const resolution of ['denied', 'expired', 'answered',
+    'resolved']) {
+    assert.strictEqual((await post({
+      cmd: '__local_proposal_clear', id: 'r', resolution,
+    }, h)).statusCode, 200, resolution);
+  }
+  for (const bad of [
+    { cmd: '__local_proposal_clear', resolution: 'approved' },
+    { cmd: '__local_proposal_clear', id: 'r' },
+    { cmd: '__local_proposal_clear', id: 'r', resolution: 'meh' },
+    { cmd: '__local_proposal_clear', id: 'r',
+      resolution: 'x'.repeat(33) },
+  ]) {
+    assert.strictEqual((await post(bad, h)).statusCode, 400,
+      JSON.stringify(bad));
+  }
+});
+
+test('phone answer: key only, hash bound, nulls normalized',
+  async () => {
+    const h = deckSeed();
+    // exact deck_cards forward shape (other_kind/text null)
+    const args = {
+      card_id: 'cmd-1', card_hash: HASH64.toUpperCase(),
+      decision: 'yes', other_kind: null, text: null, answers: {},
+    };
+    assert.strictEqual((await post(
+      { token: OZ_TOKEN, cmd: '__phone_answer', ...args }))
+      .statusCode, 403, 'remote cannot answer as the phone');
+    const res = await post({
+      cmd: '__phone_answer', args, target: 'desktop', ...args,
+      junk: true,
+    }, h);
+    assert.strictEqual(res.statusCode, 200);
+    const entry = (await get({ oztoken: OZ_TOKEN })).parsed().cmds[0];
+    assert.strictEqual(entry.origin, 'mcp');
+    assert.deepStrictEqual(entry.args, {
+      card_id: 'cmd-1', card_hash: HASH64,
+      decision: 'yes', answers: {},
+    }, 'hash lowercased, nulls dropped, only contract keys');
+    assert.strictEqual(entry.max_age_ms, 300 * 1000);
+    // other + text + answers object
+    const res2 = await post({
+      cmd: '__phone_answer', card_id: 'cmd-2', card_hash: HASH64,
+      decision: 'other', other_kind: 'yes-and', text: 'and also',
+      answers: { q1: 'hi', q2: { decision: 'other', text: 'x' } },
+    }, h);
+    assert.strictEqual(res2.statusCode, 200);
+    const entry2 = (await get({ oztoken: OZ_TOKEN })).parsed().cmds[0];
+    assert.deepStrictEqual(entry2.args.answers,
+      { q1: 'hi', q2: { decision: 'other', text: 'x' } });
+  });
+
+test('phone answer bad args are 400', async () => {
+  const h = deckSeed();
+  const base = {
+    cmd: '__phone_answer', card_id: 'c', card_hash: HASH64,
+    decision: 'yes',
+  };
+  for (const bad of [
+    { ...base, card_id: undefined },
+    { ...base, card_id: '' },
+    { ...base, card_hash: undefined },
+    { ...base, card_hash: 'abc' },
+    { ...base, card_hash: 'g'.repeat(64) },
+    { ...base, decision: 'maybe' },
+    { ...base, other_kind: 'x'.repeat(33) },
+    { ...base, text: 'x'.repeat(4001) },
+    { ...base, text: 42 },
+    { ...base, answers: [] },
+    { ...base, answers: { q: { nested: { deep: 1 } } } },
+    { ...base, answers: Object.fromEntries(
+      Array.from({ length: 13 }, (_, i) => ['q' + i, 'v'])) },
+  ]) {
+    assert.strictEqual((await post(bad, h)).statusCode, 400,
+      JSON.stringify(bad).slice(0, 80));
+  }
+});
+
+test('phone pause: key only, card_id + paused, hash optional',
+  async () => {
+    const h = deckSeed();
+    assert.strictEqual((await post({
+      token: OZ_TOKEN, cmd: '__phone_pause',
+      card_id: 'cmd-1', paused: true,
+    })).statusCode, 403);
+    // exact deck_cards shape: no card_hash
+    const res = await post({
+      cmd: '__phone_pause',
+      args: { card_id: 'cmd-1', paused: true },
+      target: 'desktop', card_id: 'cmd-1', paused: true,
+    }, h);
+    assert.strictEqual(res.statusCode, 200);
+    const entry = (await get({ oztoken: OZ_TOKEN })).parsed().cmds[0];
+    assert.strictEqual(entry.origin, 'mcp');
+    assert.deepStrictEqual(entry.args,
+      { card_id: 'cmd-1', paused: true });
+    assert.strictEqual(entry.max_age_ms, 300 * 1000);
+    for (const bad of [
+      { cmd: '__phone_pause', paused: true },
+      { cmd: '__phone_pause', card_id: 'c' },
+      { cmd: '__phone_pause', card_id: 'c', paused: 'yes' },
+      { cmd: '__phone_pause', card_id: 'c', paused: true,
+        card_hash: 'nope' },
+    ]) {
+      assert.strictEqual((await post(bad, h)).statusCode, 400,
+        JSON.stringify(bad));
+    }
+  });
+
+test('bus enroll: key only, token length band', async () => {
+  const h = deckSeed();
+  const token = 't'.repeat(32);
+  assert.strictEqual((await post({
+    token: OZ_TOKEN, cmd: '__bus_enroll', bus_token: token,
+  })).statusCode, 403, 'remote cannot enroll a bus token');
+  const res = await post({
+    cmd: '__bus_enroll', args: { bus_token: token },
+    target: 'desktop', bus_token: token, junk: 1,
+  }, h);
+  assert.strictEqual(res.statusCode, 200);
+  const entry = (await get({ oztoken: OZ_TOKEN })).parsed().cmds[0];
+  assert.strictEqual(entry.origin, 'mcp');
+  assert.deepStrictEqual(entry.args, { bus_token: token });
+  assert.strictEqual(entry.max_age_ms, 300 * 1000);
+  for (const bad of [
+    { cmd: '__bus_enroll' },
+    { cmd: '__bus_enroll', bus_token: 'short' },
+    { cmd: '__bus_enroll', bus_token: 'x'.repeat(257) },
+    { cmd: '__bus_enroll', bus_token: 42 },
+  ]) {
+    assert.strictEqual((await post(bad, h)).statusCode, 400,
+      JSON.stringify(bad).slice(0, 60));
+  }
+});
