@@ -1346,6 +1346,10 @@ ul.artist-rows{columns:3}
 #radio-bar button:hover{color:var(--green);background:var(--tint)}
 #radio-bar .radio-modes button[aria-pressed="true"]{background:var(--tint2);color:var(--green)}
 #radio-bar #radio-play{border:1px solid var(--green);color:var(--green)}
+#radio-bar #radio-prev,#radio-bar #radio-next{color:var(--cyan)}
+#radio-bar button:disabled{opacity:.45;cursor:default}
+#radio-bar button:disabled:hover{color:inherit;background:none}
+#radio-bar[data-phase="announcing"] .radio-now,#radio-bar[data-phase="crossfading"] .radio-now{color:var(--green)}
 #radio-bar .radio-now{color:var(--muted);flex:1 1 160px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #radio-bar #radio-pls{color:var(--cyan)}
 """
@@ -1772,6 +1776,7 @@ def player_chrome():
 <script defer src="/assets/event-outbox.js"></script>
 <script defer src="/assets/offline.js"></script>
 <script defer src="/assets/audio-engine.js"></script>
+<script defer src="/assets/station.js"></script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
 <script defer src="/assets/settings.js"></script>
@@ -2207,6 +2212,7 @@ SW_PRECACHE = [
     "/assets/themes-language.css",
     "/assets/living-background.css",
     "/assets/index-player.js",
+    "/assets/station.js",
     "/assets/appearance.js",
     "/assets/event-outbox.js",
     "/assets/offline.js",

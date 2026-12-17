@@ -1,0 +1,137 @@
+// station announcer contract, controller half (oz dec 17 2026
+// 00:51 cst): stream-mode skip sends a queue intent, never a
+// realtime local skip; display shows announcing/crossfading from
+// radio.json and flips only on the advertised switch-complete.
+// pure logic in assets/station.js; bar wiring asserted against
+// index-player.js source (jsdom shell boot is delete-menu's job).
+// spec: docs/radio-stream.md. run:
+//   node --test tests/station.test.js
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const Station = require(path.join(__dirname, '..', 'assets/station.js'));
+
+const cur = { track_id: 'suno:a', title: 'A Song', artist: 'oz',
+  position: 42, duration: 180, is_playing: true };
+const nxt = { track_id: 'suno:b', title: 'B Song', artist: 'oz' };
+
+test('parseState: contract shape, phases preserved', () => {
+  const s = Station.parseState({
+    ok: true, phase: 'announcing', current: cur, next: nxt,
+    pending: { intent_id: 'i1', action: 'next' }, switch_id: 17,
+  });
+  assert.strictEqual(s.phase, 'announcing');
+  assert.strictEqual(s.current.track_id, 'suno:a');
+  assert.strictEqual(s.next.title, 'B Song');
+  assert.strictEqual(s.pending.action, 'next');
+  assert.strictEqual(s.switch_id, 17);
+  assert.ok(Station.isSwitching(s));
+  assert.ok(Station.isSwitching(Station.parseState(
+    { phase: 'crossfading', current: cur, next: nxt })));
+  assert.ok(!Station.isSwitching(Station.parseState(
+    { phase: 'playing', current: cur })));
+});
+
+test('parseState: defensive aliases + flat /now + garbage', () => {
+  const alias = Station.parseState({
+    state: 'cross_fading', current_track: { id: 'x', title: 'X' },
+    next_track: nxt,
+  });
+  assert.strictEqual(alias.phase, 'cross-fading'); // verbatim-ish
+  assert.strictEqual(alias.current.track_id, 'x');
+
+  const now = Station.parseState({
+    track: { track_id: 'suno:a', title: 'A Song', artist: 'oz' },
+    is_playing: true, position: 9, duration: 100, stale: false,
+  });
+  assert.strictEqual(now.phase, 'playing');
+  assert.strictEqual(now.current.position, 9);
+  assert.strictEqual(Station.label(now), 'live — A Song — oz');
+
+  const stale = Station.parseState({
+    track: { track_id: 'suno:a', title: 'A Song', artist: 'oz' },
+    is_playing: true, stale: true,
+  });
+  assert.strictEqual(stale.phase, 'off-air');
+  assert.strictEqual(Station.parseState(null), null);
+  assert.strictEqual(Station.parseState('nope'), null);
+  assert.strictEqual(Station.parseState({}).current, null);
+});
+
+test('label: current stays now-playing through announce/crossfade', () => {
+  const ann = Station.parseState(
+    { phase: 'announcing', current: cur, next: nxt });
+  assert.strictEqual(Station.label(ann),
+    'announcing — up next: B Song — oz · now: A Song — oz');
+  const xf = Station.parseState(
+    { phase: 'crossfading', current: cur, next: nxt });
+  assert.match(Station.label(xf), /^crossfading to B Song/);
+  assert.match(Station.label(xf), /now: A Song/);
+  assert.strictEqual(Station.label(Station.parseState(
+    { phase: 'paused', current: cur })), 'paused — A Song — oz');
+  assert.strictEqual(Station.label(null), 'off air — oz is not playing');
+  assert.strictEqual(Station.label(Station.parseState(
+    { phase: 'off-air', current: null })), 'off air — oz is not playing');
+});
+
+test('switchComplete: phase exit, switch_id, track change', () => {
+  const ann = Station.parseState(
+    { phase: 'announcing', current: cur, next: nxt, switch_id: 17 });
+  const done = Station.parseState(
+    { phase: 'playing', current: nxt, next: null, switch_id: 18 });
+  assert.ok(Station.switchComplete(ann, done));
+  // still announcing: no flip, display holds current
+  assert.ok(!Station.switchComplete(ann, Station.parseState(
+    { phase: 'crossfading', current: cur, next: nxt, switch_id: 17 })));
+  // steady state polls are not switches
+  const playing = Station.parseState(
+    { phase: 'playing', current: cur, switch_id: 17 });
+  assert.ok(!Station.switchComplete(playing, Station.parseState(
+    { phase: 'playing', current: { ...cur, position: 50 },
+      switch_id: 17 })));
+  // switch_id alone (same track replayed) still completes
+  assert.ok(Station.switchComplete(playing, Station.parseState(
+    { phase: 'playing', current: cur, switch_id: 18 })));
+  assert.ok(!Station.switchComplete(null, done));
+});
+
+test('intentBody + error messages: never a local skip', () => {
+  assert.deepStrictEqual(
+    Station.intentBody('next', { origin: 'web', token: 'tok' }),
+    { action: 'next', origin: 'web', token: 'tok' });
+  assert.deepStrictEqual(
+    Station.intentBody('play-track',
+      { track_id: 'suno:b', title: 'B Song', origin: 'desktop' }),
+    { action: 'play-track', origin: 'desktop',
+      track_id: 'suno:b', title: 'B Song' });
+  // no token: field omitted, server 401 is the honest answer
+  assert.ok(!('token' in Station.intentBody('prev', {})));
+  assert.match(Station.intentErrorMessage(401), /log in as oz/);
+  assert.match(Station.intentErrorMessage(404), /not live yet/);
+  assert.match(Station.intentErrorMessage(501), /nothing skipped locally/);
+  assert.match(Station.intentErrorMessage(0), /unreachable/);
+  assert.match(Station.intentErrorMessage(500), /http 500/);
+});
+
+test('bar wiring: intent buttons, radio.json poll, direct untouched', () => {
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'assets/index-player.js'), 'utf8');
+  assert.match(src, /id="radio-prev"/);
+  assert.match(src, /id="radio-next"/);
+  assert.match(src, /radioSendIntent\('prev'\)/);
+  assert.match(src, /radioSendIntent\('next'\)/);
+  assert.match(src, /\/radio\.json/);
+  assert.match(src, /\/radio\/queue/);
+  // intent only in stream mode; direct mode hides the buttons
+  assert.match(src, /if \(radioMode !== 'stream' \|\| stationSending\) return;/);
+  assert.match(src, /radioEls\.nextBtn\.hidden = !stream/);
+  // station.js loads before index-player in the shell
+  const build = fs.readFileSync(
+    path.join(__dirname, '..', 'build.py'), 'utf8');
+  assert.ok(build.indexOf('/assets/station.js') <
+    build.indexOf('/assets/index-player.js'));
+  assert.match(build, /"\/assets\/station\.js",/); // sw precache
+});

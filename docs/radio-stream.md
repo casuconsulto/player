@@ -175,25 +175,149 @@ pointed at the preview api streams the preview radio.
   the web client loads it as the queue and plays (shuffle shuffles
   the whole queue, base order kept for unshuffle); unknown/empty
   ids toast and no-op.
-  - **desktop daemon contract note**: the daemon receives the same
-    entry shape `{ cmd: 'play-playlist' | 'playlist', args:
-    { playlist_id, title?, name?, shuffle? }, origin }` on its normal command poll and
-    must implement it (resolve via `GET /player/playlist?id=`,
-    replace queue, play; `shuffle: true` = shuffled order) —
-    until it does, playlist start only lands on web sessions, and
-    the daemon should ignore-and-log rather than error. tcpbot
-    should target accordingly (`target` field) or accept web-only.
+  - **desktop daemon**: implemented dec 17 2026 — same entry
+    shape on its command poll, `sys:` ids resolved locally, else
+    `GET /player/playlist?id=`, replace queue, play
+    (`shuffle: true` = shuffled order). in stream mode the daemon
+    refuses with a message (the station's queue is the server's
+    to load); direct mode loads locally.
 - everything else `:music` needs already existed: `play-track`,
   `queue`, `play/pause/toggle/next/prev/seek/volume/shuffle/repeat`
   commands, `GET /player/now`, `GET /player/library`,
   `GET /player/playlists` + `/player/playlist?id=`.
 
-## dj announce layer — SPEC ONLY, not built
+## station announcer contract — controller side (oz dec 17 2026 00:51 cst)
+
+oz: "skipping in local player should send queue message to server,
+server crossfades+announces+switches, when switch complete server
+advertises back so local display updates; skip never realtime in
+stream mode."
+
+the station is a server-side player. in **stream mode** every local
+player (desktop daemon+wpf, web player) is a **controller + display**
+for it, never a second realtime source:
+
+- next / prev / play-track (desktop also queue-play) do **not** skip
+  locally. they POST a queue **intent** (below) and the display keeps
+  showing the station's current track.
+- the server crossfades + announces + switches in `radio.mp3`, then
+  advertises the completed switch in `radio.json`. only then does the
+  local now-playing display change. a skip is never realtime in
+  stream mode — including when the intent POST fails: no local
+  fallback skip, ever. failure is surfaced ("station queue not live
+  yet / refused"), the music keeps following the station.
+- **direct mode is unchanged**: instant local skip, own queue.
+- desktop stream mode additionally: local decks stop, the daemon
+  stops heartbeating `/now` and counting plays (the station owns
+  now-playing; a stale local heartbeat would fight it), auto-advance
+  is off, seek/play/pause are refused with a message (the station
+  controls playback; skip goes through intent). mode persists in
+  `laplaya-remote.ini` `[player] mode=stream|direct` (default
+  direct on desktop — it's oz's dj deck until he flips it; web
+  default stays stream). verb: `station-mode {mode}`.
+- web stream mode: the radio bar gains prev/next buttons that send
+  intent; tapping a track still flips to direct (existing rule).
+
+### `GET /player/radio.json` — station state (public, no auth)
+
+the advertisement channel. controllers poll it in stream mode
+(desktop ~1s, web ~2s while a switch is pending, else 5s).
+
+```json
+{
+  "ok": true,
+  "phase": "playing",
+  "current": { "track_id": "suno:…", "title": "…", "artist": "…",
+               "position": 42.0, "duration": 180.0,
+               "is_playing": true, "started_at": "…iso…" },
+  "next":    { "track_id": "suno:…", "title": "…", "artist": "…" },
+  "pending": { "intent_id": "…", "action": "next",
+               "track_id": null, "requested_at": "…iso…" },
+  "switch_id": 17,
+  "updated_at": "…iso…"
+}
+```
+
+- `phase`: `off-air` | `idle` | `playing` | `paused` |
+  `announcing` | `crossfading`. `announcing`/`crossfading` mean a
+  switch is in flight: display shows that phase + `next` ("announcing
+  — up next: …" / "crossfading to …") and keeps `current` as
+  now-playing. controllers render unknown phases verbatim-ish rather
+  than guessing (defensive parse, below).
+- `current` / `next` / `pending`: object or `null`. `position` is
+  the station's effective position at `updated_at`.
+- `switch_id`: monotonic (number or string); it changes exactly when
+  a switch completes. **switch-complete event** for a controller =
+  phase leaves `announcing`/`crossfading`, or `switch_id` /
+  `current.track_id` changes. that event — not the intent ack — is
+  what updates the local display.
+- defensive parse (controllers, until the server shape is proven
+  live): aliases `current_track`/`next_track`, flat `/now` shape
+  (`track` + `is_playing` + `stale`), `state` for `phase`, and
+  `id` for `track_id` are all accepted. a 404/501 from `radio.json`
+  (server side not landed yet) degrades the readout to `/now` and
+  phase `unknown` — display only, skip still intent-only.
+
+### `POST /player/radio/queue` — queue intent (oz auth)
+
+```json
+{ "action": "next" | "prev" | "play-track",
+  "track_id": "suno:…",        // play-track target
+  "next_track_id": "suno:…",   // explicit target, wins over
+  "next_title": "…",           //   server-side resolution
+  "next_artist": "…",
+  "current_track_id": "suno:…",// stale-intent guard, optional
+  "title": "…",                // display only, optional
+  "origin": "desktop" | "web",
+  "token": "<oz session token>" }
+```
+
+- auth is the command channel's: oz session `token` in the body
+  (desktop daemon token / web `player:ozToken`), or the scoped
+  command key (`Authorization: Bearer` / `command_key`) for machine
+  senders. no token → controllers still send (server answers 401)
+  and surface "log in as oz to skip the station" — never a local
+  skip instead.
+- bare `next` resolves from the heartbeat's `next_track_id`
+  (source sessions advertise it: web + desktop direct mode,
+  repeat-one/shuffle omit it), bare `prev` from station history;
+  an explicit `next_track_id` (desktop queue next/prev, web queue
+  when known) wins over both.
+- response `200`/`202 { "ok": true, "intent_id": "…", "phase":
+  "announcing", "next": {…} }` — the ack means *queued*, not
+  switched. display phase comes from `radio.json` polling either
+  way.
+- `400` unknown action / missing track_id; `401` bad/no auth;
+  `404`/`501` station queue not live yet; `409` transition already
+  running / next-or-previous unknown / stale intent; `503`
+  announcer unavailable. the server may offer `fallback: "local"`
+  on 503 — controllers **refuse it**: stream mode never skips
+  realtime, so the skip is not sent and the station keeps playing
+  (oz's rule outranks the garnish fallback).
+- the server must not echo an intent back as a `/player/command`
+  next/prev to the originating controller — that would re-enter as a
+  realtime skip. if the server ever commands a controller directly
+  it tags `origin: "station"`, which controllers execute locally
+  (that *is* the switch-complete instruction).
+
+### status
+
+controller side built dec 17 2026: desktop daemon
+(`go/internal/daemon/station.go`, status gains `mode` + `station{…}`,
+stream-mode status title/artist/position mirror the station) + wpf
+(stream chip, phase subtitle) in laplaya-remote; web radio bar
+prev/next + phase readout in this repo. server side (the station
+player itself: intent queue, announce+crossfade mix, `radio.json`)
+is the sibling build in this repo (`api/player/_station.js`). owed: oz device check (desktop
+chip + skip feel, web bar on phone).
+
+## dj announce layer — server mix spec
 
 oz addendum dec 16 2026 23:53 cst: station ducking + tts announce of
 the upcoming track over the crossfade, server-side mic injection.
-**nothing in this section is built.** it's specced so the splice
-chain above doesn't paint it into a corner. oz's call to build later.
+the controller contract above is built; the mix itself is the server
+sibling's build, specced here so the splice chain doesn't paint it
+into a corner.
 
 ### shape
 

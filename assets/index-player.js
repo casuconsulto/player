@@ -1584,7 +1584,16 @@
   var radioAudio = null;
   var radioPlaying = false;
   var radioPollTimer = null;
+  var radioFastTimer = null;
   var radioEls = null;
+  // station announcer contract (oz dec 17 2026 00:51 cst; spec
+  // docs/radio-stream.md): in stream mode prev/next are queue
+  // INTENTS to the station, never a realtime local skip. the
+  // server crossfades+announces+switches, then advertises the
+  // completed switch in radio.json; only that updates this
+  // readout. pure parse/label/intent logic: assets/station.js.
+  var stationState = null;   // last parsed radio.json (or /now)
+  var stationSending = false;
   function radioSetMode(mode, announce) {
     radioMode = mode;
     try { window.localStorage.setItem(MODE_KEY, mode); } catch (e) {}
@@ -1623,17 +1632,103 @@
     radioRender();
     radioPollNow();
   }
+  function radioApplyStation(state) {
+    if (!radioEls || !state) return;
+    var prev = stationState;
+    stationState = state;
+    radioEls.now.textContent = window.Station
+      ? Station.label(state)
+      : 'live — ' + ((state.current && state.current.title) || '…');
+    radioEls.bar.dataset.phase = state.phase || '';
+    var switching = !!(window.Station && Station.isSwitching(state));
+    if (radioEls.prevBtn) radioEls.prevBtn.disabled = switching || stationSending;
+    if (radioEls.nextBtn) radioEls.nextBtn.disabled = switching || stationSending;
+    if (prev && window.Station && Station.switchComplete(prev, state) &&
+        state.current) {
+      // the advertised switch landed: display flips now, not on ack
+      showToast('station switched — ' + state.current.title);
+    }
+    // poll faster while a switch is in flight so the phase readout
+    // and the switch-complete flip land promptly
+    if (switching && radioMode === 'stream') {
+      if (radioFastTimer) clearTimeout(radioFastTimer);
+      radioFastTimer = setTimeout(radioPollNow, 1500);
+    }
+  }
   function radioPollNow() {
     if (radioMode !== 'stream' || !radioEls) return;
-    fetch('/api/player/now').then(function (r) { return r.json(); })
+    fetch(radioApiBase() + '/radio.json')
+      .then(function (r) {
+        if (!r.ok) throw { status: r.status };
+        return r.json();
+      })
       .then(function (d) {
-        if (!radioEls) return;
-        var label;
-        if (!d || !d.track || d.stale) label = 'off air — oz is not playing';
-        else if (!d.is_playing) label = 'paused — ' + d.track.title + ' — ' + d.track.artist;
-        else label = 'live — ' + d.track.title + ' — ' + d.track.artist;
-        radioEls.now.textContent = label;
-      }).catch(function () { /* readout retries next poll */ });
+        if (window.Station) radioApplyStation(Station.parseState(d));
+      })
+      .catch(function (e) {
+        // radio.json not landed yet (404/501): degrade the readout
+        // to /now, phase unknown. display only — skip stays
+        // intent-only, never a local fallback.
+        if (e && (e.status === 404 || e.status === 501)) {
+          fetch('/api/player/now').then(function (r) { return r.json(); })
+            .then(function (d) {
+              if (window.Station) radioApplyStation(Station.parseState(d));
+            }).catch(function () { /* readout retries next poll */ });
+        }
+        /* other failures: readout retries next poll */
+      });
+  }
+  // send a queue intent; the ack means queued, not switched. the
+  // readout keeps showing the current track until radio.json
+  // advertises announcing/crossfading and then the completed
+  // switch. failure surfaces honestly — nothing skips locally.
+  function radioSendIntent(action) {
+    if (radioMode !== 'stream' || stationSending) return;
+    if (!window.Station) {
+      showToast('station controls unavailable — nothing skipped locally');
+      return;
+    }
+    stationSending = true;
+    radioApplyStation(stationState);
+    // explicit target from the local queue when known (wins
+    // server-side); bare action lets the station resolve
+    // next from heartbeat next_track_id / prev from history.
+    var intentOpts = { origin: 'web', token: ozToken() || '' };
+    var targetId = null;
+    if (action === 'next' && queuePos >= 0 &&
+        queuePos + 1 < queue.length) targetId = queue[queuePos + 1];
+    if (action === 'prev' && queuePos > 0) {
+      targetId = queue[queuePos - 1];
+    }
+    if (targetId && tracks[targetId]) {
+      intentOpts.next_track_id = targetId;
+      intentOpts.next_title = tracks[targetId].title;
+      intentOpts.next_artist = tracks[targetId].artist;
+    }
+    if (stationState && stationState.current) {
+      intentOpts.current_track_id = stationState.current.track_id;
+    }
+    fetch(radioApiBase() + '/radio/queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Station.intentBody(action, intentOpts)),
+    }).then(function (r) {
+      stationSending = false;
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; })
+          .then(function (d) {
+            throw { status: r.status, error: d && d.error };
+          });
+      }
+      showToast('skip queued — station will announce + crossfade');
+      radioApplyStation(stationState);
+      radioPollNow();
+    }).catch(function (e) {
+      stationSending = false;
+      showToast(Station.intentErrorMessage(e && e.status) +
+        (e && e.error ? ' (' + e.error + ')' : ''));
+      radioApplyStation(stationState);
+    });
   }
   function radioRender() {
     if (!radioEls) return;
@@ -1642,6 +1737,8 @@
     radioEls.streamBtn.setAttribute('aria-pressed', stream ? 'true' : 'false');
     radioEls.directBtn.setAttribute('aria-pressed', stream ? 'false' : 'true');
     radioEls.playBtn.hidden = !stream;
+    if (radioEls.prevBtn) radioEls.prevBtn.hidden = !stream;
+    if (radioEls.nextBtn) radioEls.nextBtn.hidden = !stream;
     radioEls.now.hidden = !stream;
     radioEls.plsBtn.hidden = !stream;
     radioEls.playBtn.textContent = radioPlaying ? 'pause stream' : 'play stream';
@@ -1656,7 +1753,9 @@
       + '<span class="radio-modes" role="group" aria-label="listening mode">'
       + '<button id="radio-mode-stream" type="button">stream</button>'
       + '<button id="radio-mode-direct" type="button">direct</button></span>'
+      + '<button id="radio-prev" type="button" title="previous — ask the station (announce + crossfade, never instant)">⏮</button>'
       + '<button id="radio-play" type="button">play stream</button>'
+      + '<button id="radio-next" type="button" title="next — ask the station (announce + crossfade, never instant)">⏭</button>'
       + '<span id="radio-now" class="radio-now">…</span>'
       + '<button id="radio-pls" type="button">copy pls link</button>';
     topbar.parentNode.insertBefore(bar, topbar.nextSibling);
@@ -1665,12 +1764,16 @@
       streamBtn: bar.querySelector('#radio-mode-stream'),
       directBtn: bar.querySelector('#radio-mode-direct'),
       playBtn: bar.querySelector('#radio-play'),
+      prevBtn: bar.querySelector('#radio-prev'),
+      nextBtn: bar.querySelector('#radio-next'),
       now: bar.querySelector('#radio-now'),
       plsBtn: bar.querySelector('#radio-pls'),
     };
     radioEls.streamBtn.addEventListener('click', function () { radioSetMode('stream', true); });
     radioEls.directBtn.addEventListener('click', function () { radioSetMode('direct', true); });
     radioEls.playBtn.addEventListener('click', radioToggle);
+    radioEls.prevBtn.addEventListener('click', function () { radioSendIntent('prev'); });
+    radioEls.nextBtn.addEventListener('click', function () { radioSendIntent('next'); });
     radioEls.plsBtn.addEventListener('click', function () {
       var url = radioApiBase() + '/radio.pls';
       if (navigator.clipboard && navigator.clipboard.writeText) {
