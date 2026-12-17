@@ -24,6 +24,7 @@ const HANDLERS = {
   'playlist': require('./_playlist'),
   'playlists': require('./_playlists'),
   'radio': require('./_radio'),
+  'station': require('./_station'),
   'remix': require('./_remix'),
   'stats': require('./_stats'),
   'ssr': require('./_ssr'),

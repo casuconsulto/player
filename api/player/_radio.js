@@ -36,6 +36,8 @@
 
 const lib = require('./_lib');
 const META = require('./_meta');
+const stationHandler = require('./_station');
+const station = stationHandler.station;
 
 const STATION = 'la.playa radio';
 const PROD_STREAM_URL = 'https://api.casuconsulto.click/player/radio.mp3';
@@ -209,6 +211,7 @@ class RadioStreamer {
     this.sinceMeta = 0;
     this.nextWriteAt = 0;
     this.abort = null;
+    this.playedTransitionId = null;
     res.on('close', () => this.close());
   }
 
@@ -260,8 +263,54 @@ class RadioStreamer {
     });
   }
 
+  // splice the shared announcer transition segment (dec 17 2026):
+  // ducked current + tts voice + crossfading next, built once by
+  // _station.js. join at the elapsed offset like joining radio
+  // mid-song; after it, the next track continues at crossfade
+  // position (it faded in over the crossfade window).
+  async playTransition(tr) {
+    this.playedTransitionId = tr.id;
+    const elapsedS = Math.max(0, (Date.now() - tr.segmentReadyAtMs) / 1000);
+    let off = Math.floor(elapsedS * stationHandler._internals.SEGMENT_BPS);
+    if (off >= tr.segment.length) return;
+    const aligned = findFrameSync(tr.segment, off);
+    if (aligned === -1) return;
+    off = aligned;
+    this.title = 'up next — ' + [tr.to.artist, tr.to.title]
+      .filter(Boolean).join(' — ');
+    this.current = {
+      trackId: tr.to.track_id,
+      startedAt: new Date(tr.crossfadeStartAtMs).toISOString(),
+      expectedPos: (tr.switchCompleteAtMs - tr.crossfadeStartAtMs) / 1000,
+      bps: stationHandler._internals.SEGMENT_BPS,
+    };
+    await this.writePaced(tr.segment.subarray(off),
+      stationHandler._internals.SEGMENT_BPS);
+    // no upstream is open for the next track yet: clear current so
+    // the decide loop starts it at the station-effective position
+    // (crossfade offset + elapsed), instead of 'continue' forever.
+    this.current = null;
+  }
+
+  stationTransition() {
+    try {
+      const getStation = this.deps.getStation
+        || (() => station.internal());
+      const internal = getStation();
+      const tr = internal && internal.transition;
+      if (tr && tr.segment && tr.id !== this.playedTransitionId
+          && Date.now() < tr.switchCompleteAtMs) return tr;
+    } catch (e) { /* passthrough fallback */ }
+    return null;
+  }
+
   async run() {
     while (!this.closed) {
+      const tr = this.stationTransition();
+      if (tr) {
+        await this.playTransition(tr);
+        continue;
+      }
       let state = null;
       try { state = await this.deps.getState(); } catch (e) { state = null; }
       this.title = icyTitle(state);
@@ -272,7 +321,11 @@ class RadioStreamer {
         continue;
       }
       if (d.action === 'start') {
+        const t0 = Date.now();
         const ok = await this.playTrack(state, d.position);
+        // EOF-instantly (position past duration, empty upstream)
+        // must not hot-spin the decide loop (dec 17 2026).
+        if (ok && Date.now() - t0 < 250 && !this.closed) await sleep(250);
         if (!ok && !this.closed) {
           // unresolvable/unfetchable audio (local file, dead url):
           // silence a beat and re-decide — never spin hot, never die.
@@ -335,6 +388,9 @@ class RadioStreamer {
     const pollCheck = async () => {
       if (Date.now() - lastPoll < (this.deps.pollMs || POLL_MS)) return 'continue';
       lastPoll = Date.now();
+      // announcer segment ready: leave the passthrough track so the
+      // outer loop splices duck+voice+crossfade (dec 17 2026).
+      if (this.stationTransition()) return 'leave';
       let s2 = null;
       try { s2 = await this.deps.getState(); } catch (e) { s2 = null; }
       this.title = icyTitle(s2);
@@ -436,7 +492,15 @@ async function getOzState() {
   if (!raw) return null;
   try {
     const state = JSON.parse(raw);
-    return (state && typeof state.track_id === 'string') ? state : null;
+    if (!state || typeof state.track_id !== 'string') return null;
+    // station folds the heartbeat in (next-track tts ahead-gen,
+    // boundary announce) and may override it while a switch is
+    // completing and the controller display has not caught up yet.
+    try {
+      station.observe(state);
+      station.snapshot(); // lazy-complete a finished switch
+      return station.effectiveState(state, Date.now());
+    } catch (e) { return state; }
   } catch (e) { return null; }
 }
 
@@ -520,6 +584,7 @@ const handler = async (req, res) => {
     getState: getOzState,
     resolveAudio,
     icy,
+    pollMs: station.enabled() ? 500 : POLL_MS,
   });
   try {
     await streamer.run();

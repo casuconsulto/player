@@ -135,6 +135,22 @@
     {
       "source": "/api/player/radio.mp3",
       "destination": "/api/player/router?route=radio&sub=mp3"
+    },
+    {
+      "source": "/api/player/radio.json",
+      "destination": "/api/player/router?route=station"
+    },
+    {
+      "source": "/api/player/station.json",
+      "destination": "/api/player/router?route=station"
+    },
+    {
+      "source": "/api/player/radio/queue-next",
+      "destination": "/api/player/router?route=station&sub=queue-next"
+    },
+    {
+      "source": "/api/player/radio/queue",
+      "destination": "/api/player/router?route=station&sub=queue"
     }
   ],
   "headers": [

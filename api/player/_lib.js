@@ -45,6 +45,8 @@
 // a visitor session. the token itself is never stored on an event —
 // only the boolean `oz: true` marker, for auditability.
 
+const crypto = require('crypto');
+
 const MAX_BODY_BYTES = 256 * 1024;
 const PLAYS_KEY = 'player:plays';
 const PLAYS_READ_CAP = 20000;
@@ -80,6 +82,28 @@ async function validateOzToken(token) {
   } catch (e) {
     return false;
   }
+}
+
+// scoped machine credential for the command channel (POST only in
+// _command; also the radio queue-next intent, dec 17 2026 — same
+// auth, one implementation). env unset/empty disables it entirely:
+// an absent key must never match an absent env.
+function validCommandKey(req, body) {
+  const expected = process.env.PLAYER_COMMAND_KEY || '';
+  if (!expected) return false;
+  let presented = '';
+  const auth = req && req.headers
+    && (req.headers.authorization || req.headers.Authorization);
+  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
+    presented = auth.slice('Bearer '.length);
+  } else if (body && typeof body.command_key === 'string') {
+    presented = body.command_key;
+  }
+  if (!presented) return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 function kvConfig() {
@@ -148,7 +172,7 @@ module.exports = {
   SESSIONS_PREFIX, HANDOFF_PREFIX, NOW_OZ_KEY, NOW_PREFIX,
   CMD_OZ_KEY, CMD_RESULT_PREFIX, CMD_MAX_AGE_MS, EVENT_ID_PREFIX,
   OZ_TOKEN_TTL_SECONDS, NOW_STALE_MS,
-  isSid, validateOzToken,
+  isSid, validateOzToken, validCommandKey,
   kv, kvPipeline, kvConfigured,
   sendJson, sendError, readJson,
 };

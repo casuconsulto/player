@@ -22,6 +22,7 @@ const HANDLERS = {
   playlist: require('../api/player/_playlist'),
   playlists: require('../api/player/_playlists'),
   radio: require('../api/player/_radio'),
+  station: require('../api/player/_station'),
   remix: require('../api/player/_remix'),
   stats: require('../api/player/_stats'),
 };
@@ -144,6 +145,13 @@ async function route(req, res) {
   // the handler sniffs the pathname; long-lived stream, see
   // api/player/_radio.js + docs/radio-stream.md.
   if (name === 'radio.pls' || name === 'radio.mp3') return HANDLERS.radio(req, res);
+  // station announcer (dec 17 2026): GET radio.json/station.json
+  // publishes phase/current/next/switch_complete_at; POST
+  // radio/queue-next is the controller skip intent.
+  if (name === 'radio.json' || name === 'station.json'
+      || (name === 'radio' && (seg[2] === 'queue-next' || seg[2] === 'queue'))) {
+    return HANDLERS.station(req, res);
+  }
   const handler = HANDLERS[name];
   if (!handler) return lib.sendError(res, 404, 'unknown player route');
   return handler(req, res);
