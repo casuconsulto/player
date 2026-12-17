@@ -73,6 +73,17 @@ def esc(s):
     return html.escape(str(s), quote=True)
 
 
+# display artist renames (oz dec 17, 2026): 888hgc shows as hgc
+# everywhere web — seed + added tracks alike. permalink/origin/
+# audio urls are untouched (they still name the real account);
+# the old name stays a search alias in track_li data-title.
+ARTIST_RENAMES = {"888hgc": "hgc"}
+
+
+def rename_artist(name):
+    return ARTIST_RENAMES.get(name, name)
+
+
 def dur(ms):
     s = int(round(ms / 1000.0))
     return f"{s // 60}:{s % 60:02d}"
@@ -194,7 +205,7 @@ def load_yung_innanet():
             "id": f"yin:{folder_slug}-{nn:02d}-{title_slug}",
             "slug": f"yin-{folder_slug}-{nn:02d}-{title_slug}",
             "title": t["title"],
-            "artist": t["artist"],
+            "artist": rename_artist(t["artist"]),
             "album": (t.get("album") or "").strip() or None,
             "cover_url": cover_url,
             "duration_ms": int(round(float(t["duration_seconds"]) * 1000)),
@@ -377,7 +388,7 @@ for t in music:
         "id": f"sc:{t['sc_id']}",
         "slug": f"sc-{t['sc_id']}",
         "title": t["title"],
-        "artist": t["account"],
+        "artist": rename_artist(t["account"]),
         "album": None,
         "cover_url": None,
         "duration_ms": int(t["duration_ms"]),
@@ -455,7 +466,7 @@ for e in added:
         "id": e["id"],
         "slug": slug_prefix + e["id"].split(":", 1)[1],
         "title": e["title"],
-        "artist": e["artist"],
+        "artist": rename_artist(e["artist"]),
         "album": (e.get("album") or "").strip() or None,
         "cover_url": e.get("cover_url") or None,
         "duration_ms": int(round(dur_s * 1000)),
@@ -1463,8 +1474,9 @@ def track_li(t, search_extra, show_artist=False):
     on_suno = '<span class="on-suno" title="also on suno">on suno</span>' if t.get("suno_clip_id") else ""
     artist = f'<span class="t-artist">{esc(t["artist"])}</span>' if show_artist else ""
     cls = "t has-artist" if show_artist else "t"
+    alias = " 888hgc" if t["artist"] == "hgc" else ""
     return (
-        f'<li data-title="{esc(t["title"].lower())} {esc(search_extra.lower())}">'
+        f'<li data-title="{esc(t["title"].lower())} {esc(search_extra.lower())}{alias}">'
         f'<a class="{cls}" href="/track/{t["slug"]}/" data-id="{esc(t["id"])}" '
         f'data-url="{esc(t["audio_url"])}" data-dur="{t["duration_ms"]}" data-artist="{esc(t["artist"])}" '
         f'data-source="{src}"{suno_attr}{added_attr}{short_attr}{album_attr}{year_attr}{track_attr}{cover_attr}>'

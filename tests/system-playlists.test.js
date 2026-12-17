@@ -117,12 +117,42 @@ test('individual soundcloud playlists plain-named, not buried', () => {
   // like i don't have a hgc playlist anymore. or a morbid one."
   // they listed as "soundcloud · 888hgc" sorted under s. plain
   // account name, one listing per exact duplicate pair.
+  // rename (oz dec 17): display artist is hgc, playlist named
+  // exactly 'hgc', id sys:sc:hgc — even when raw tracks (baked
+  // _meta / live pond) still say 888hgc. legacy ids alias.
   const lists = systemPlaylists();
   const byName = Object.fromEntries(lists.map((p) => [p.name, p]));
-  assert.ok(byName['888hgc'], 'hgc playlist by plain name');
+  assert.ok(byName['hgc'], 'hgc playlist by plain name');
+  assert.equal(byName['hgc'].id, 'sys:sc:hgc');
+  assert.equal(byName['888hgc'], undefined);
   assert.ok(byName['morbid'], 'morbid playlist by plain name');
   assert.ok(byName['eraser_pp4l']);
   assert.equal(byName['soundcloud · 888hgc'], undefined);
+  assert.equal(byName['soundcloud · hgc'], undefined);
   assert.ok(byName['soundcloud · mine']);
   assert.ok(byName['soundcloud · other folks']);
+  assert.ok(!lists.some((p) => p.name.includes('888hgc')
+    || p.id.includes('888hgc')), 'no 888hgc playlist listing');
+  const legacy = findSystemPlaylist('sys:sc:888hgc');
+  assert.equal(legacy.id, 'sys:sc:hgc');
+  assert.deepEqual(legacy.tracks, byName['hgc'].tracks);
+  assert.equal(findSystemPlaylist('sys:artist:888hgc').id,
+    'sys:artist:hgc');
+  // raw live tracks: 888hgc + hgc merge into the one hgc playlist
+  const raw = [
+    { id: 'sc:1', source: 'soundcloud', artist: '888hgc' },
+    { id: 'sc:2', source: 'soundcloud', artist: 'hgc' },
+    { id: 'yt:1', source: 'youtube', artist: '888hgc' },
+    { id: 'sc:9', source: 'soundcloud', artist: 'morbid' },
+  ];
+  const rawLists = systemPlaylists(raw);
+  const hgc = rawLists.find((p) => p.id === 'sys:sc:hgc');
+  assert.deepEqual(hgc.tracks, ['sc:1', 'sc:2']);
+  // divergent artist set (youtube track too): the plain 'hgc'
+  // name is the artist playlist, sc keeps its prefix — either
+  // way a playlist named exactly 'hgc' lists.
+  assert.ok(rawLists.some((p) => p.name === 'hgc'));
+  assert.deepEqual(
+    findSystemPlaylist('sys:artist:888hgc', raw).tracks,
+    ['sc:1', 'sc:2', 'yt:1']);
 });

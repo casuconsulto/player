@@ -141,7 +141,24 @@ function isV55Remaster(title, v45Titles) {
   return !!m && v45Titles.has(m[1].normalize('NFKC').trim().toLowerCase());
 }
 
+// display artist renames (oz dec 17, 2026): 888hgc shows as hgc
+// everywhere web. build.py renames at bake time; this covers the
+// live pond merge (raw added entries) and any baked snapshot
+// from before the rename. urls untouched; 888hgc stays a search
+// alias in trackLi / artist-row data-title.
+const ARTIST_RENAMES = { '888hgc': 'hgc' };
+function renameArtist(name) {
+  return ARTIST_RENAMES[name] || name;
+}
+function searchAlias(artist) {
+  return artist === 'hgc' ? ' 888hgc' : '';
+}
+
 function assemble(seed, added) {
+  seed = seed.map((t) => (ARTIST_RENAMES[t.artist]
+    ? { ...t, artist: ARTIST_RENAMES[t.artist] } : t));
+  added = added.map((t) => (ARTIST_RENAMES[t.artist]
+    ? { ...t, artist: ARTIST_RENAMES[t.artist] } : t));
   const seedIds = new Set(seed.map((t) => t.id));
   const v45Titles = new Set(seed
     .filter((t) => t.suno_group === 'v45-originals')
@@ -341,7 +358,7 @@ function trackLi(t, searchExtra, showArtist) {
   const artist = showArtist
     ? `<span class="t-artist">${esc(t.artist)}</span>` : '';
   const cls = showArtist ? 't has-artist' : 't';
-  return `<li data-title="${esc(t.title.toLowerCase())} ${esc(searchExtra.toLowerCase())}">`
+  return `<li data-title="${esc(t.title.toLowerCase())} ${esc(searchExtra.toLowerCase())}${searchAlias(t.artist)}">`
     + `<a class="${cls}" href="/track/${t.slug}/" data-id="${esc(t.id)}" `
     + `data-url="${esc(t.audio_url)}" data-dur="${t.duration_ms}" data-artist="${esc(t.artist)}" `
     + `data-source="${src}"${sunoAttr}${addedAttr}${shortAttr}${albumAttr}${yearAttr}${trackAttr}${coverAttr}>`
@@ -372,7 +389,7 @@ function renderIndex(lib) {
   const scRows = scArtists.map((a) => {
     const lst = lib.artistTracks.get(a)
       .filter((t) => t.source === 'soundcloud');
-    return `<li class="artist-row" data-artist="${esc(a)}" data-source="soundcloud" data-slug="${lib.artistSlug.get(a)}" data-title="${esc(a.toLowerCase())}" data-tracks="${esc(lst.map((t) => t.title.toLowerCase()).join(' '))}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)} <span class="count">(${plural(lst.length)})</span></a></li>`;
+    return `<li class="artist-row" data-artist="${esc(a)}" data-source="soundcloud" data-slug="${lib.artistSlug.get(a)}" data-title="${esc(a.toLowerCase())}${searchAlias(a)}" data-tracks="${esc(lst.map((t) => t.title.toLowerCase()).join(' '))}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)} <span class="count">(${plural(lst.length)})</span></a></li>`;
   }).join('\n');
   sections.push(`<details class="group" data-group="soundcloud" id="soundcloud">\n`
     + `<summary class="ghead">soundcloud <span class="count">(${plural(scN)})</span></summary>\n`
@@ -398,7 +415,7 @@ function renderIndex(lib) {
     const rows = ytArtists.map((a) => {
       const lst = lib.artistTracks.get(a)
         .filter((t) => t.source === 'youtube');
-      return `<li class="artist-row" data-artist="${esc(a)}" data-source="youtube" data-slug="${lib.artistSlug.get(a)}" data-title="${esc(a.toLowerCase())}" data-tracks="${esc(lst.map((t) => t.title.toLowerCase()).join(' '))}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)} <span class="count">(${plural(lst.length)})</span></a></li>`;
+      return `<li class="artist-row" data-artist="${esc(a)}" data-source="youtube" data-slug="${lib.artistSlug.get(a)}" data-title="${esc(a.toLowerCase())}${searchAlias(a)}" data-tracks="${esc(lst.map((t) => t.title.toLowerCase()).join(' '))}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)} <span class="count">(${plural(lst.length)})</span></a></li>`;
     }).join('\n');
     sections.push(`<details class="group" data-group="youtube" id="youtube">\n`
       + `<summary class="ghead">youtube <span class="count">(${plural(yt.length)})</span></summary>\n`
@@ -665,4 +682,4 @@ module.exports = async (req, res) => {
 module.exports.renderPage = renderPage;
 module.exports.getLibrary = getLibrary;
 module.exports._internals = { esc, dur, slugify, shortIdFor, uuidAliasFor,
-  transformAdded, assemble, buildIndexes, trackLi };
+  transformAdded, assemble, buildIndexes, trackLi, renameArtist };

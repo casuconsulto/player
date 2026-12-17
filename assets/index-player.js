@@ -2393,7 +2393,8 @@
   // treat it exactly like a build-time row.
   function playlistTrackRow(t) {
     var li = document.createElement('li');
-    li.setAttribute('data-title', ((t.title || '') + ' ' + (t.artist || '')).toLowerCase());
+    li.setAttribute('data-title', ((t.title || '') + ' ' + (t.artist || '') +
+      (t.artist === 'hgc' ? ' 888hgc' : '')).toLowerCase());
     var a = document.createElement('a');
     a.className = 't has-artist';
     a.href = t.href;

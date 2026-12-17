@@ -109,10 +109,12 @@ function cleanTrack(input) {
   const clean = (v, fb) => (typeof v === 'string' && v.trim()
     ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
     : (fb || ''));
+  const artist = clean(input.artist, meta.artist);
   return {
     track_id: id,
     title: clean(input.title, meta.title) || id,
-    artist: clean(input.artist, meta.artist),
+    // display rename (oz dec 17): 888hgc announces/shows as hgc
+    artist: artist === '888hgc' ? 'hgc' : artist,
     duration_s: clamp(input.duration_s || input.duration
       || (meta.duration_ms ? meta.duration_ms / 1000 : 0), 0, 86400, 0),
   };

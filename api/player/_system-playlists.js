@@ -23,7 +23,7 @@ const META = require('./_meta');
 // oz's own soundcloud accounts (oz dec 16, 2026): the nov 27
 // sweep's 27 plus err0r500 + its-yung-toast, the two seed
 // accounts the sweep missed -- seed soundcloud is all his,
-// pond-added soundcloud (morbid, eraser_pp4l, 0xdade, 888hgc,
+// pond-added soundcloud (morbid, eraser_pp4l, 0xdade, hgc (raw 888hgc),
 // freqyxin) is other folks. explicit list because the `added`
 // flag does not survive into every track shape (daemon/wpf).
 const SC_MINE = new Set((
@@ -33,6 +33,19 @@ const SC_MINE = new Set((
   'magick-johnson noko-sageru oof-x-uwu our-lady-of-beats ozmos-dg ' +
   'ozshaman oztex ozzmotik re-percent-sign syzygy-antithesis ' +
   'trxsmxgistus user-419089251 wachteck').split(' '));
+
+// display artist rename (oz dec 17, 2026): raw tracks may still
+// say 888hgc (baked _meta / live pond); the playlist is named
+// hgc, id sys:sc:hgc / sys:artist:hgc. legacy ids resolve as
+// aliases in findSystemPlaylist.
+const ARTIST_RENAMES = { '888hgc': 'hgc' };
+function renameArtist(name) {
+  return ARTIST_RENAMES[name] || name;
+}
+const LEGACY_PLAYLIST_IDS = {
+  'sys:sc:888hgc': 'sys:sc:hgc',
+  'sys:artist:888hgc': 'sys:artist:hgc',
+};
 
 function entriesOf(tracks) {
   if (Array.isArray(tracks)) {
@@ -55,14 +68,15 @@ function allSystemPlaylists(tracks) {
     if (seen.has(id)) continue;
     seen.add(id);
     all.push(id);
-    if (t.artist) push(byArtist, t.artist, id);
+    const artist = renameArtist(t.artist);
+    if (artist) push(byArtist, artist, id);
     if (t.source === 'suno') {
       suno.push(id);
       if (t.suno_group === 'v45-originals') legacy.push(id);
       else if (t.suno_group === 'published') published.push(id);
     } else if (t.source === 'soundcloud') {
-      if (t.artist) push(bySc, t.artist, id);
-      (SC_MINE.has(t.artist) ? scMine : scOthers).push(id);
+      if (artist) push(bySc, artist, id);
+      (SC_MINE.has(artist) ? scMine : scOthers).push(id);
     } else if (t.source === 'yung-innanet') yin.push(id);
     else if (t.source === 'stems') stems.push(id);
   }
@@ -125,8 +139,10 @@ async function systemPlaylistsLive() {
 }
 
 function findSystemPlaylist(id, tracks) {
-  // aliases included: a deduped-away id still resolves.
-  return allSystemPlaylists(tracks).find((p) => p.id === id) || null;
+  // aliases included: a deduped-away id still resolves, and
+  // legacy pre-rename ids (sys:sc:888hgc) resolve to hgc.
+  const wanted = LEGACY_PLAYLIST_IDS[id] || id;
+  return allSystemPlaylists(tracks).find((p) => p.id === wanted) || null;
 }
 
 async function findSystemPlaylistLive(id) {

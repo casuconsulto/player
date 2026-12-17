@@ -401,3 +401,11 @@ test('queue adoption: next/prev/jump/playlist carry local queue', async () => {
   await waitCurrent(st, 'suno:b');
   assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id), before);
 });
+
+test('cleanTrack renames 888hgc -> hgc (oz dec 17)', () => {
+  const { cleanTrack } = stationHandler._internals;
+  assert.strictEqual(cleanTrack(
+    { track_id: 'sc:h1', title: 'H1', artist: '888hgc' }).artist, 'hgc');
+  assert.strictEqual(cleanTrack(
+    { track_id: 'sc:m1', title: 'M1', artist: 'morbid' }).artist, 'morbid');
+});

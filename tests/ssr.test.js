@@ -14,7 +14,7 @@ const ROOT = path.join(__dirname, '..');
 const ssr = require(path.join(ROOT, 'api/player/_ssr'));
 const tracks = require(path.join(ROOT, 'api/player/_tracks'));
 const { esc, dur, slugify, shortIdFor, uuidAliasFor, transformAdded,
-  assemble } = ssr._internals;
+  assemble, trackLi, renameArtist } = ssr._internals;
 
 const sample = tracks.find((t) => t.lyrics) || tracks[0];
 
@@ -45,7 +45,7 @@ test('files lists every track once', async () => {
 });
 
 test('artists and albums indexes link every page', async () => {
-  const artists = [...new Set(tracks.map((t) => t.artist))];
+  const artists = [...new Set(tracks.map((t) => renameArtist(t.artist)))];
   const r = await ssr.renderPage('/artists/');
   for (const a of artists)
     assert.ok(r.body.includes(`href="/artist/${slugify(a)}/"`), a);
@@ -55,11 +55,11 @@ test('artists and albums indexes link every page', async () => {
 });
 
 test('artist and album pages carry their rows', async () => {
-  const a = sample.artist;
+  const a = renameArtist(sample.artist);
   const r = await ssr.renderPage('/artist/' + slugify(a) + '/');
   assert.strictEqual(r.status, 200);
   assert.ok(r.body.includes(`<title>${esc(a)} | la.playa</title>`));
-  const mine = tracks.filter((t) => t.artist === a).length;
+  const mine = tracks.filter((t) => renameArtist(t.artist) === a).length;
   assert.strictEqual((r.body.match(/data-id="/g) || []).length, mine);
   const alb = (sample.album || 'Unknown Album');
   const albumSlug = slugify(a + ' - ' + alb);
@@ -72,7 +72,7 @@ test('track page: title, og, lyrics, prev/next, no spa shell', async () => {
   const r = await ssr.renderPage('/track/' + sample.slug + '/');
   assert.strictEqual(r.status, 200);
   assert.ok(r.body.includes(
-    `<title>${esc(sample.title)} — ${esc(sample.artist)} | la.playa</title>`));
+    `<title>${esc(sample.title)} — ${esc(renameArtist(sample.artist))} | la.playa</title>`));
   assert.ok(r.body.includes(
     `og:url" content="https://tunes.casuconsulto.click/track/${sample.slug}/"`));
   assert.ok(r.body.includes(`data-track-id="${esc(sample.id)}"`));
@@ -217,4 +217,42 @@ test('[v5.5] remasters with v4.5 originals are excluded, unique kept', () => {
      mk('suno:uniq2', 'another new [v5.5]', null, true)]);
   assert.deepStrictEqual(out.map((t) => t.id).sort(),
     ['suno:orig', 'suno:uniq', 'suno:uniq2']);
+});
+
+test('artist rename 888hgc -> hgc: assemble, search alias (oz dec 17)', async () => {
+  assert.strictEqual(renameArtist('888hgc'), 'hgc');
+  assert.strictEqual(renameArtist('morbid'), 'morbid');
+  const mk = (id, artist, added) => ({
+    id, slug: id.replace(':', '-'), title: id, artist,
+    source: 'soundcloud', suno_group: null, added: !!added,
+    created_at: '2026-01-01T00:00:00Z', duration_ms: 1000,
+    audio_url: 'https://soundcloud.com/888hgc/' + id,
+    permalink_url: 'https://soundcloud.com/888hgc/' + id,
+  });
+  const out = assemble([mk('sc:seed1', '888hgc')],
+    [mk('sc:add1', '888hgc', true), mk('sc:add2', 'morbid', true)]);
+  assert.deepStrictEqual(out.map((t) => t.artist).sort(),
+    ['hgc', 'hgc', 'morbid']);
+  // urls untouched
+  assert.ok(out[0].permalink_url.includes('/888hgc/'));
+  // search: hgc in data-title, 888hgc kept as alias term
+  const li = trackLi(out.find((t) => t.artist === 'hgc'), 'hgc', true);
+  assert.match(li, /data-title="[^"]*hgc 888hgc"/);
+  assert.match(li, /data-artist="hgc"/);
+  assert.ok(!li.includes('>888hgc<'));
+  // baked library renders hgc artist page, no 888hgc artist row
+  const idx = await ssr.renderPage('/');
+  if (tracks.some((t) => renameArtist(t.artist) === 'hgc')) {
+    assert.ok(idx.body.includes('data-artist="hgc"'));
+    assert.ok(!idx.body.includes('data-artist="888hgc"'));
+    assert.ok(idx.body.includes('href="/artist/hgc/"'));
+    const page = await ssr.renderPage('/artist/hgc/');
+    assert.strictEqual(page.status, 200);
+    assert.ok(page.body.includes('<title>hgc | la.playa</title>'));
+  }
+  // build.py carries the same rename map
+  const build = fs.readFileSync(path.join(ROOT, 'build.py'), 'utf8');
+  assert.match(build, /ARTIST_RENAMES = \{"888hgc": "hgc"\}/);
+  assert.match(build, /rename_artist\(e\["artist"\]\)/);
+  assert.match(build, /rename_artist\(t\["account"\]\)/);
 });
