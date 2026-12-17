@@ -409,6 +409,55 @@ function createStation(deps) {
     if (!deps.resolveAudio) prefetchNextSlice(next, cfg().crossfadeMs);
   }
 
+  // queue adoption (oz dec 17): intents may carry the controller's
+  // full local queue as flat fields queue_tracks (track objects)
+  // + queue_index (position of the track that is/will be current
+  // after the intent; -1 = before the first / empty). the station
+  // adopts it wholesale — history = tracks before index, queue =
+  // tracks after, next = queue head — so jumps/edits/clear/add in
+  // stream mode match the local queue instead of the station only
+  // knowing current+next. absent fields = no adoption; an explicit
+  // empty/short queue_tracks IS a clear and adopts as such.
+  function parseQueueState(intent) {
+    if (!intent || !Array.isArray(intent.queue_tracks)) return null;
+    const tracks = intent.queue_tracks.slice(0, 500)
+      .map((t) => cleanTrack(typeof t === 'string' ? { track_id: t } : t))
+      .filter(Boolean);
+    let index = Number.isInteger(intent.queue_index)
+      ? intent.queue_index : -1;
+    if (!Number.isInteger(intent.queue_index) && tracks.length) {
+      const curAt = S.current
+        ? tracks.findIndex((t) => t.track_id === S.current.track_id) : -1;
+      index = curAt >= 0 ? curAt : 0;
+    }
+    index = Math.max(-1, Math.min(index, tracks.length - 1));
+    return { tracks, index };
+  }
+
+  // adopt relative to targetId when given (switch intents):
+  // queue_index should point at the target; if it doesn't, find
+  // the target in the tracks; if it isn't there, ignore the
+  // queue state entirely (never adopt a queue that doesn't
+  // contain where we're switching to).
+  function adoptQueueState(qs, targetId) {
+    if (!qs) return false;
+    let index = qs.index;
+    if (targetId) {
+      if (!qs.tracks[index] || qs.tracks[index].track_id !== targetId) {
+        index = qs.tracks.findIndex((t) => t.track_id === targetId);
+        if (index < 0) return false;
+      }
+    }
+    index = Math.max(-1, Math.min(index, qs.tracks.length - 1));
+    S.history = qs.tracks.slice(0, Math.max(index, 0));
+    S.queue = qs.tracks.slice(index + 1);
+    S.next = S.queue[0] || null;
+    if (S.next) generateAhead(S.next);
+    S.seq += 1;
+    persist();
+    return true;
+  }
+
   function phaseAt(nowMs) {
     const tr = S.transition;
     if (!tr || tr.status !== 'active') return 'playing';
@@ -424,7 +473,10 @@ function createStation(deps) {
     if (!tr || tr.status !== 'active') return;
     tr.status = 'completed';
     S.switchCount += 1;
-    if (tr.from && tr.from.track_id !== tr.to.track_id) {
+    if (!tr.adoptedQueue && tr.from
+        && tr.from.track_id !== tr.to.track_id) {
+      // adopted queue: history already is the local queue's
+      // before-target slice — pushing `from` again would double it.
       S.history.push(tr.from);
       if (S.history.length > 20) S.history.shift();
     }
@@ -439,7 +491,8 @@ function createStation(deps) {
     if (S.queue.length && S.queue[0].track_id === tr.to.track_id) {
       S.queue.shift();
     }
-    S.next = S.queue[0] || S.next;
+    S.next = S.queue[0]
+      || (S.next && S.next.track_id !== tr.to.track_id ? S.next : null);
     if (S.next) generateAhead(S.next);
     S.lastSwitch = {
       id: tr.id, status: 'completed', reason: tr.reason,
@@ -491,36 +544,65 @@ function createStation(deps) {
     // inserts at front, playlist replaces queue and switches to
     // its first track. tracks: [{track_id,title,artist,
     // duration_s}] or bare ids.
+    // queue adoption (oz dec 17): flat queue_tracks + queue_index
+    // on any intent (see parseQueueState). queue-sync adopts
+    // without switching (entering stream mode, queue edits/clear).
+    // queue-add/queue-next with queue_tracks: adoption replaces
+    // append/unshift (the local queue already includes the added
+    // tracks; queue_index = current index) so nothing doubles.
+    // switch intents: adoption is relative to the target and is
+    // deferred until the switch is known acceptable (enabled, no
+    // transition running, audio resolvable) — a refused switch
+    // must not move the station queue past a track that never
+    // became current.
+    const queueState = parseQueueState(intent);
+    let pendingAdopt = null; // {qs, targetId} for switch intents
+    if (intent && intent.action === 'queue-sync') {
+      if (!queueState) {
+        return { status: 400, body: { ok: false,
+          error: 'queue_tracks required for queue-sync' } };
+      }
+      adoptQueueState(queueState, null);
+      return { status: 202, body: { ok: true, accepted: true,
+        synced: true, queue_total: S.queue.length,
+        station: snapshot() } };
+    }
     if (intent && ['queue-add', 'queue-next', 'playlist']
       .includes(intent.action)) {
       const raw = Array.isArray(intent.tracks) ? intent.tracks
-        : [intent.track || intent];
+        : (intent.track ? [intent.track] : []);
       const tracks = raw.map((t) => cleanTrack(
         typeof t === 'string' ? { track_id: t } : t)).filter(Boolean)
         .slice(0, 500);
-      if (!tracks.length) {
+      if (!tracks.length && !(queueState && intent.action !== 'playlist')) {
         return { status: 400, body: { ok: false,
           error: 'no valid tracks for ' + intent.action } };
       }
-      if (intent.action === 'queue-add') {
-        S.queue.push(...tracks);
-        S.next = S.queue[0] || S.next;
-        if (S.next) generateAhead(S.next);
-        S.seq += 1; persist();
+      if (intent.action === 'queue-add' || intent.action === 'queue-next') {
+        if (queueState) {
+          adoptQueueState(queueState, null);
+        } else if (intent.action === 'queue-add') {
+          S.queue.push(...tracks);
+          S.next = S.queue[0] || S.next;
+          if (S.next) generateAhead(S.next);
+          S.seq += 1; persist();
+        } else {
+          S.queue.unshift(...tracks);
+          S.next = S.queue[0];
+          generateAhead(S.next);
+          S.seq += 1; persist();
+        }
         return { status: 202, body: { ok: true, accepted: true,
           queued: tracks.length, queue_total: S.queue.length,
           station: snapshot() } };
       }
-      if (intent.action === 'queue-next') {
-        S.queue.unshift(...tracks);
-        S.next = S.queue[0];
-        generateAhead(S.next);
-        S.seq += 1; persist();
-        return { status: 202, body: { ok: true, accepted: true,
-          queued: tracks.length, queue_total: S.queue.length,
-          station: snapshot() } };
+      // playlist: switch to first track; queue is the adopted
+      // local queue when carried, else the rest of the playlist.
+      if (queueState) {
+        pendingAdopt = { qs: queueState, targetId: tracks[0].track_id };
+      } else {
+        S.queue = tracks.slice(1);
       }
-      S.queue = tracks.slice(1);
       intent = { ...intent, action: 'play-track',
         next_track_id: tracks[0].track_id,
         next_title: tracks[0].title,
@@ -528,39 +610,60 @@ function createStation(deps) {
         next_duration_s: tracks[0].duration_s, reason: 'queue-next' };
     }
     if (intent && intent.action && !intent.next_track_id) {
+      // queue_tracks target: queue_index points at the track
+      // that will be current (next/prev/jump target).
+      const qsTarget = queueState
+        ? queueState.tracks[queueState.index] : null;
       if (intent.action === 'play-track') {
         if (!intent.track_id) {
           return { status: 400, body: { ok: false, error: 'track_id required for play-track' } };
         }
+        if (queueState) {
+          pendingAdopt = { qs: queueState, targetId: intent.track_id };
+        }
         intent = { ...intent, next_track_id: intent.track_id,
-          next_title: intent.title, reason: 'queue-next' };
-      } else if (intent.action === 'next') {
-        if (S.queue.length) S.next = S.queue[0];
-        if (!S.next) {
-          return { status: 409, body: {
-            ok: false,
-            error: 'next track unknown: heartbeat carries no next_track_id',
-            station: snapshot(),
-          } };
+          next_title: intent.title, next_artist: intent.artist,
+          next_duration_s: intent.duration_s, reason: 'queue-next' };
+      } else if (intent.action === 'next' || intent.action === 'prev') {
+        let target = qsTarget;
+        if (!target && intent.action === 'next') {
+          if (S.queue.length) S.next = S.queue[0];
+          target = S.next;
+          if (!target) {
+            return { status: 409, body: {
+              ok: false,
+              error: 'next track unknown: heartbeat carries no next_track_id',
+              station: snapshot(),
+            } };
+          }
         }
-        intent = { ...intent, next_track_id: S.next.track_id,
-          next_title: S.next.title, next_artist: S.next.artist,
-          reason: 'skip' };
-      } else if (intent.action === 'prev') {
-        const prev = [...S.history].reverse().find((t) => t
-          && (!S.current || t.track_id !== S.current.track_id));
-        if (!prev) {
-          return { status: 409, body: {
-            ok: false, error: 'no previous track in station history',
-            station: snapshot(),
-          } };
+        if (!target && intent.action === 'prev') {
+          target = [...S.history].reverse().find((t) => t
+            && (!S.current || t.track_id !== S.current.track_id));
+          if (!target) {
+            return { status: 409, body: {
+              ok: false, error: 'no previous track in station history',
+              station: snapshot(),
+            } };
+          }
         }
-        intent = { ...intent, next_track_id: prev.track_id,
-          next_title: prev.title, next_artist: prev.artist,
-          reason: 'queue-next' };
+        if (queueState) {
+          pendingAdopt = { qs: queueState, targetId: target.track_id };
+        }
+        intent = { ...intent, next_track_id: target.track_id,
+          next_title: target.title, next_artist: target.artist,
+          next_duration_s: target.duration_s,
+          reason: intent.action === 'next' ? 'skip' : 'queue-next' };
       } else {
         return { status: 400, body: { ok: false, error: 'unknown action' } };
       }
+    }
+    if (queueState && !pendingAdopt && intent
+        && (intent.next_track_id || intent.track_id)) {
+      // explicit-target intent (dj client / desktop jump) with a
+      // local queue attached: adopt relative to that target.
+      pendingAdopt = { qs: queueState,
+        targetId: intent.next_track_id || intent.track_id };
     }
     const to = cleanTrack({
       track_id: intent && (intent.next_track_id || intent.track_id),
@@ -588,11 +691,19 @@ function createStation(deps) {
       };
     }
     const hb = S.heartbeat;
+    // owned (stream) mode: the station clock's current is truth;
+    // the heartbeat is stale/suppressed and must not name `from`
+    // (it still says the pre-switch track, which made snapshot
+    // current lie during the next transition).
+    const fromId = (intent && intent.current_track_id)
+      || (S.owned && S.current ? S.current.track_id
+        : ((hb && hb.track_id) || (S.current && S.current.track_id)));
+    const fromSrc = S.current && S.current.track_id === fromId
+      ? S.current : (hb && hb.track_id === fromId ? hb : null);
     const from = cleanTrack({
-      track_id: (intent && intent.current_track_id)
-        || (hb && hb.track_id) || (S.current && S.current.track_id),
-      title: hb && hb.title, artist: hb && hb.artist,
-      duration_s: hb && hb.duration,
+      track_id: fromId,
+      title: fromSrc && fromSrc.title, artist: fromSrc && fromSrc.artist,
+      duration_s: fromSrc && (fromSrc.duration_s || fromSrc.duration),
     });
     if (intent && intent.current_track_id && hb && hb.track_id
         && intent.current_track_id !== hb.track_id
@@ -616,8 +727,15 @@ function createStation(deps) {
     const fromAudio = from ? await resolve(from).catch(() => null) : null;
     let fromPosS = clamp(intent && intent.position_s, 0, 86400, NaN);
     if (!Number.isFinite(fromPosS)) {
-      fromPosS = hb ? effectivePos(hb, nowMs) : 0;
+      fromPosS = S.owned && S.current
+        && (!from || from.track_id === S.current.track_id)
+        ? ownedPos(nowMs)
+        : (hb ? effectivePos(hb, nowMs) : 0);
     }
+    // switch is acceptable: adopt the controller's queue
+    // relative to the target before the transition starts.
+    const adoptedQueue = pendingAdopt
+      ? adoptQueueState(pendingAdopt.qs, pendingAdopt.targetId) : false;
     const c = cfg();
     const text = announceText(to, c.template);
     const cached = ttsCache.has(ttsKey(to, text, c.voice));
@@ -634,7 +752,7 @@ function createStation(deps) {
         ? intent.origin.slice(0, 32) : null,
       reason: ['skip', 'boundary', 'queue-next'].includes(intent && intent.reason)
         ? intent.reason : 'skip',
-      from, to, fromPosS,
+      from, to, fromPosS, adoptedQueue,
       announceText: text,
       voice: c.voice,
       requestedAtMs: nowMs,
@@ -785,13 +903,16 @@ function createStation(deps) {
           position_at_ms: nowMs,
         };
       }
-      S.next = S.queue[0] || (state.next_track_id
+      // owned (stream) mode: next is the adopted queue's head
+      // only — a stale heartbeat next must not resurrect a
+      // cleared/edited queue tail.
+      S.next = S.queue[0] || (S.owned ? null : (state.next_track_id
         && state.next_track_id !== state.track_id
         ? cleanTrack({
           track_id: state.next_track_id,
           title: state.next_title, artist: state.next_artist,
         })
-        : null);
+        : null));
       if (S.next) generateAhead(S.next);
     }
     maybeOwnedBoundary();
@@ -1053,6 +1174,11 @@ const handler = async (req, res) => {
         ok: true,
         intent_id: snap.transition ? snap.transition.id : null,
         phase: snap.phase, next: snap.next, station: snap,
+        ...(r.body.synced ? { synced: true } : {}),
+        ...(typeof r.body.queued === 'number'
+          ? { queued: r.body.queued } : {}),
+        ...(typeof r.body.queue_total === 'number'
+          ? { queue_total: r.body.queue_total } : {}),
       });
     }
     return lib.sendJson(res, r.status, r.body);

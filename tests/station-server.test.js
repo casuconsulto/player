@@ -278,3 +278,126 @@ test('station queue + owned clock (oz dec 17 stream no-sound)', async () => {
   assert.strictEqual(st.snapshot().current.track_id, 'sc:h2');
   assert.strictEqual(st.snapshot().queue_total, 0);
 });
+
+test('queue adoption: queue-sync, clear, add/next no doubles (oz dec 17)', async () => {
+  const { st } = fakeStation();
+  st.observe(heartbeat());
+  const tr = (id) => ({ track_id: id, title: id, artist: 'oz', duration_s: 180 });
+  // standalone sync: history before index, queue after, next head
+  let r = await st.requestNext({ action: 'queue-sync',
+    queue_tracks: [tr('suno:x'), tr('suno:a'), tr('suno:b'), tr('suno:c')],
+    queue_index: 1 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  assert.strictEqual(r.body.synced, true);
+  assert.deepStrictEqual(st._state.history.map((t) => t.track_id), ['suno:x']);
+  assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id),
+    ['suno:b', 'suno:c']);
+  assert.strictEqual(st.snapshot().next.track_id, 'suno:b');
+  assert.strictEqual(st.snapshot().current.track_id, 'suno:a',
+    'sync does not switch');
+  // queue-add carrying the full local queue: adoption replaces
+  // append — added track appears once, not twice
+  r = await st.requestNext({ action: 'queue-add',
+    tracks: [tr('suno:d')],
+    queue_tracks: [tr('suno:x'), tr('suno:a'), tr('suno:b'),
+      tr('suno:c'), tr('suno:d')],
+    queue_index: 1 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id),
+    ['suno:b', 'suno:c', 'suno:d']);
+  // queue-next likewise: inserted track once, at the head
+  r = await st.requestNext({ action: 'queue-next',
+    tracks: [tr('suno:z')],
+    queue_tracks: [tr('suno:x'), tr('suno:a'), tr('suno:z'),
+      tr('suno:b'), tr('suno:c'), tr('suno:d')],
+    queue_index: 1 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id),
+    ['suno:z', 'suno:b', 'suno:c', 'suno:d']);
+  assert.strictEqual(st.snapshot().next.track_id, 'suno:z');
+  // edit/clear: explicit short queue_tracks adopts (tail gone,
+  // next null) — distinct from absent fields
+  r = await st.requestNext({ action: 'queue-sync',
+    queue_tracks: [tr('suno:x'), tr('suno:a')], queue_index: 1 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  assert.strictEqual(st.snapshot().queue_total, 0);
+  assert.strictEqual(st.snapshot().next, null);
+  // explicit empty clear
+  r = await st.requestNext({ action: 'queue-sync',
+    queue_tracks: [], queue_index: -1 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  assert.deepStrictEqual(st._state.history, []);
+  assert.strictEqual(st.snapshot().queue_total, 0);
+  // absent queue_tracks on queue-sync is a 400, not a clear
+  r = await st.requestNext({ action: 'queue-sync' });
+  assert.strictEqual(r.status, 400);
+});
+
+test('queue adoption: next/prev/jump/playlist carry local queue', async () => {
+  const tr = (id) => ({ track_id: id, title: id, artist: 'oz', duration_s: 180 });
+  const waitCurrent = async (st, id) => {
+    for (let i = 0; i < 80
+        && !(st.snapshot().current.track_id === id
+          && st.snapshot().phase === 'playing'); i++) {
+      await sleep(50);
+    }
+    assert.strictEqual(st.snapshot().current.track_id, id);
+  };
+  const { st } = fakeStation();
+  st.observe(heartbeat());
+  // next with queue_index at the target: tail + history adopted
+  let r = await st.requestNext({ action: 'next',
+    queue_tracks: [tr('suno:a'), tr('suno:b'), tr('suno:c'), tr('suno:d')],
+    queue_index: 1 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  await waitCurrent(st, 'suno:b');
+  assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id),
+    ['suno:c', 'suno:d']);
+  assert.strictEqual(st.snapshot().next.track_id, 'suno:c');
+  assert.deepStrictEqual(st._state.history.map((t) => t.track_id),
+    ['suno:a'], 'from not doubled into adopted history');
+  // prev back with the same local queue, index at target
+  r = await st.requestNext({ action: 'prev',
+    queue_tracks: [tr('suno:a'), tr('suno:b'), tr('suno:c'), tr('suno:d')],
+    queue_index: 0 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  await waitCurrent(st, 'suno:a');
+  assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id),
+    ['suno:b', 'suno:c', 'suno:d']);
+  // jump (play-track) whose queue_index points elsewhere: target
+  // found in queue_tracks, adoption relative to it
+  r = await st.requestNext({ action: 'play-track', track_id: 'suno:d',
+    title: 'suno:d', artist: 'oz',
+    queue_tracks: [tr('suno:a'), tr('suno:b'), tr('suno:c'), tr('suno:d')],
+    queue_index: 0 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  await waitCurrent(st, 'suno:d');
+  assert.strictEqual(st.snapshot().queue_total, 0);
+  assert.strictEqual(st.snapshot().next, null, 'next is not self');
+  assert.deepStrictEqual(st._state.history.map((t) => t.track_id),
+    ['suno:a', 'suno:b', 'suno:c']);
+  // playlist with queue_tracks (history before playlist head kept)
+  r = await st.requestNext({ action: 'playlist',
+    tracks: [tr('sc:p1'), tr('sc:p2')],
+    queue_tracks: [tr('suno:d'), tr('sc:p1'), tr('sc:p2'), tr('sc:p3')],
+    queue_index: 1 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  await waitCurrent(st, 'sc:p1');
+  assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id),
+    ['sc:p2', 'sc:p3']);
+  // refused switch (unresolvable) does not adopt
+  const before = st.snapshot().queue.map((t) => t.track_id);
+  r = await st.requestNext({ action: 'play-track',
+    track_id: 'local:deadbeef', title: 'x',
+    queue_tracks: [tr('local:deadbeef'), tr('suno:q')], queue_index: 0 });
+  assert.strictEqual(r.status, 503);
+  assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id), before);
+  // target absent from queue_tracks: queue_state ignored, switch
+  // still happens with the station queue as it was
+  r = await st.requestNext({ action: 'play-track', track_id: 'suno:b',
+    title: 'suno:b', artist: 'oz',
+    queue_tracks: [tr('suno:q'), tr('suno:r')], queue_index: 0 });
+  assert.strictEqual(r.status, 202, JSON.stringify(r.body));
+  await waitCurrent(st, 'suno:b');
+  assert.deepStrictEqual(st.snapshot().queue.map((t) => t.track_id), before);
+});
