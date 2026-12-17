@@ -131,9 +131,12 @@ function transformAdded(e) {
 // [v5.5] remasters of v4.5 originals are not needed (oz, dec 16
 // 2026; build.py applies the same rule to the baked seed): drop a
 // suno "<title> [v5.5]" when a v45-originals track shares the
-// title. unique [v5.5] tracks stay. this guards the live pond
-// merge, which bypasses build.py.
+// title. unique [v5.5] tracks stay, except titles oz named
+// explicitly (dec 16 2026: "Terra Firma (1213 v5.5)"). this
+// guards the live pond merge, which bypasses build.py.
+const EXCLUDED_TITLES = new Set(['terra firma (1213 v5.5)']);
 function isV55Remaster(title, v45Titles) {
+  if (EXCLUDED_TITLES.has((title || '').normalize('NFKC').trim().toLowerCase())) return true;
   const m = /^(.*?)\s*\[v5\.5\]\s*$/i.exec(title || '');
   return !!m && v45Titles.has(m[1].normalize('NFKC').trim().toLowerCase());
 }

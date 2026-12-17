@@ -322,15 +322,21 @@ assert len(suno_files) == len(suno_pub), len(suno_files)
 # [v5.5] remasters of v4.5 originals are not needed (oz, dec 16
 # 2026): a suno track titled "<title> [v5.5]" is excluded when a
 # v45-originals track with the same title exists. unique [v5.5]
-# tracks (no v4.5 original) stay. title match is exact after
-# NFKC + casefold + whitespace trim — no fuzzy guessing.
+# tracks (no v4.5 original) stay, except titles oz named
+# explicitly (dec 16 2026: "Terra Firma (1213 v5.5)" — no bracket
+# suffix, no v4.5 twin, excluded anyway). title match is exact
+# after NFKC + casefold + whitespace trim — no fuzzy guessing.
 def _norm_title(s):
     return unicodedata.normalize("NFKC", s or "").strip().casefold()
 
 V45_TITLES = {_norm_title(s["title"]) for s in suno_pub
               if suno_files[s["id"]][0] == "v45-originals"}
 
+EXCLUDED_TITLES = {_norm_title("Terra Firma (1213 v5.5)")}
+
 def is_v55_remaster(title):
+    if _norm_title(title) in EXCLUDED_TITLES:
+        return True
     m = re.match(r"^(.*?)\s*\[v5\.5\]\s*$", title or "", re.IGNORECASE)
     return bool(m) and _norm_title(m.group(1)) in V45_TITLES
 

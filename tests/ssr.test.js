@@ -194,8 +194,14 @@ test('[v5.5] remasters with v4.5 originals are excluded, unique kept', () => {
     if (m) assert.ok(!v45.has(m[1].normalize('NFKC').trim().toLowerCase()),
       'remaster still in library: ' + t.title);
   }
+  // oz-named exclusion (dec 16 2026): Terra Firma (1213 v5.5) is
+  // out of the baked library despite having no v4.5 twin
+  assert.ok(!tracks.some((t) =>
+    t.title.normalize('NFKC').trim().toLowerCase()
+      === 'terra firma (1213 v5.5)'),
+    'Terra Firma (1213 v5.5) still in library');
   // assemble (live pond merge path): matched remaster dropped from
-  // both seed and added, unique [v5.5] and non-bracket titles kept
+  // both seed and added, unique [v5.5] kept, oz-named title dropped
   const mk = (id, title, group, added) => ({
     id, slug: id.replace(':', '-'), title, artist: 'ozmos',
     source: 'suno', suno_group: group || null, added: !!added,
@@ -210,5 +216,5 @@ test('[v5.5] remasters with v4.5 originals are excluded, unique kept', () => {
     [mk('suno:rem2', 'experience [V5.5]', null, true),
      mk('suno:uniq2', 'another new [v5.5]', null, true)]);
   assert.deepStrictEqual(out.map((t) => t.id).sort(),
-    ['suno:orig', 'suno:terra', 'suno:uniq', 'suno:uniq2']);
+    ['suno:orig', 'suno:uniq', 'suno:uniq2']);
 });
