@@ -43,10 +43,12 @@ test('live tracks override baked snapshot (post-build ingests count)', () => {
     systemPlaylists(live).map((p) => [p.id, p.tracks]));
   assert.equal(byId['sys:stems'].length, 6);
   // sc-others == sc:newslug here (only other-folks account):
-  // listed once as the aggregate, account id resolves as alias.
-  assert.deepEqual(byId['sys:sc-others'], ['sc:new']);
+  // the individual account lists (oz dec 17: dedupe never kills
+  // hgc/morbid), aggregate id resolves as alias.
+  assert.deepEqual(byId['sys:sc:newslug'], ['sc:new']);
+  assert.equal(byId['sys:sc-others'], undefined);
   assert.deepEqual(
-    findSystemPlaylist('sys:sc:newslug', live).tracks, ['sc:new']);
+    findSystemPlaylist('sys:sc-others', live).tracks, ['sc:new']);
   // suno == suno-legacy == artist:ozmos here (one track): listed
   // once as sys:suno, the rest resolve as aliases.
   assert.deepEqual(byId['sys:suno'], ['suno:old']);
@@ -108,4 +110,19 @@ test('soundcloud aggregates: mine vs other folks, accounts kept', () => {
   }
   // individual accounts still listed.
   assert.ok(byId['sys:sc:morbid'] && byId['sys:sc:oztex']);
+});
+
+test('individual soundcloud playlists plain-named, not buried', () => {
+  // oz dec 17, 2026: "your thing killed off a lot of playlists.
+  // like i don't have a hgc playlist anymore. or a morbid one."
+  // they listed as "soundcloud · 888hgc" sorted under s. plain
+  // account name, one listing per exact duplicate pair.
+  const lists = systemPlaylists();
+  const byName = Object.fromEntries(lists.map((p) => [p.name, p]));
+  assert.ok(byName['888hgc'], 'hgc playlist by plain name');
+  assert.ok(byName['morbid'], 'morbid playlist by plain name');
+  assert.ok(byName['eraser_pp4l']);
+  assert.equal(byName['soundcloud · 888hgc'], undefined);
+  assert.ok(byName['soundcloud · mine']);
+  assert.ok(byName['soundcloud · other folks']);
 });

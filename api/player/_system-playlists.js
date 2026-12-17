@@ -76,14 +76,24 @@ function allSystemPlaylists(tracks) {
   add('sys:suno-published', 'suno published', published);
   add('sys:yung-innanet', 'yung innanet', yin);
   add('sys:stems', 'yung innanet instrumental stems', stems);
-  add('sys:sc-mine', 'soundcloud · mine', scMine);
-  add('sys:sc-others', 'soundcloud · other folks', scOthers);
+  // individual accounts before aggregates (oz dec 17, 2026:
+  // dedupe must never kill hgc/morbid -- one listing per exact
+  // duplicate pair, plain account name so it sorts where oz
+  // looks for it; prefix only when a divergent artist playlist
+  // of the same name also lists).
   for (const name of [...bySc.keys()].sort()) {
-    add('sys:sc:' + name, 'soundcloud · ' + name, bySc.get(name));
+    const artistSet = byArtist.get(name);
+    const divergent = artistSet &&
+      [...artistSet].sort().join('\0') !==
+        [...bySc.get(name)].sort().join('\0');
+    add('sys:sc:' + name,
+      divergent ? 'soundcloud · ' + name : name, bySc.get(name));
   }
   for (const name of [...byArtist.keys()].sort()) {
     add('sys:artist:' + name, name, byArtist.get(name));
   }
+  add('sys:sc-mine', 'soundcloud · mine', scMine);
+  add('sys:sc-others', 'soundcloud · other folks', scOthers);
   return out;
 }
 

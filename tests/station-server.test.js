@@ -238,3 +238,43 @@ test('real ffmpeg+flite tts (capability-gated)', async (t) => {
   const again = await st.ensureTts({ track_id: 'suno:real', title: 'Real Test', artist: 'oz' });
   assert.strictEqual(again.cached, true);
 });
+
+test('station queue + owned clock (oz dec 17 stream no-sound)', async () => {
+  const { st } = fakeStation();
+  st.observe(heartbeat({ is_playing: false, next_track_id: null }));
+  // queue-add appends without switching
+  let r = await st.requestNext({ action: 'queue-add',
+    tracks: [{ track_id: 'sc:q1', title: 'Q1', artist: 'morbid' }] });
+  assert.strictEqual(r.status, 202);
+  assert.strictEqual(st.snapshot().queue_total, 1);
+  assert.strictEqual(st.snapshot().current.track_id, 'suno:a');
+  // playlist replaces queue, switches to first (play artist)
+  r = await st.requestNext({ action: 'playlist', tracks: [
+    { track_id: 'sc:h1', title: 'H1', artist: '888hgc', duration_s: 180 },
+    { track_id: 'sc:h2', title: 'H2', artist: '888hgc', duration_s: 180 },
+  ] });
+  assert.strictEqual(r.status, 202);
+  for (let i = 0; i < 80 && st.snapshot().current.track_id !== 'sc:h1'; i++) {
+    await sleep(50);
+  }
+  const snap = st.snapshot();
+  assert.strictEqual(snap.current.track_id, 'sc:h1');
+  assert.strictEqual(snap.queue_total, 1, 'rest of playlist queued');
+  assert.strictEqual(snap.next.track_id, 'sc:h2');
+  assert.strictEqual(snap.owned, true);
+  assert.strictEqual(snap.phase, 'playing',
+    'owned clock plays despite paused heartbeat');
+  assert.strictEqual(snap.is_playing, true);
+  // streamer state is the station track, not stale heartbeat
+  const eff = st.effectiveState(heartbeat({ is_playing: false }));
+  assert.strictEqual(eff.track_id, 'sc:h1');
+  assert.strictEqual(eff.is_playing, true);
+  // next resolves from station queue
+  r = await st.requestNext({ action: 'next' });
+  assert.strictEqual(r.status, 202);
+  for (let i = 0; i < 80 && st.snapshot().current.track_id !== 'sc:h2'; i++) {
+    await sleep(50);
+  }
+  assert.strictEqual(st.snapshot().current.track_id, 'sc:h2');
+  assert.strictEqual(st.snapshot().queue_total, 0);
+});

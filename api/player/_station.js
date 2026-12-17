@@ -340,6 +340,10 @@ function createStation(deps) {
     lastBuildMs: null,
     boundaryKey: null, // started_at+track a boundary announce fired for
     history: [], // previous currents, for action:'prev' intents
+    queue: [], // station queue (oz dec 17): queue-add/playlist
+    owned: false, // station clock owns playback (stream mode:
+    // heartbeat suppressed, so position/boundary run off
+    // S.current, not a stale/paused heartbeat -- dec 17 no-sound)
     switchCount: 0, // completed switches; radio.json switch_id
     lastError: null,
     timers: [],
@@ -424,6 +428,7 @@ function createStation(deps) {
       S.history.push(tr.from);
       if (S.history.length > 20) S.history.shift();
     }
+    S.owned = true;
     S.current = {
       ...tr.to,
       started_at: new Date(tr.crossfadeStartAtMs).toISOString(),
@@ -431,6 +436,11 @@ function createStation(deps) {
       position_at_ms: tr.switchCompleteAtMs,
     };
     if (S.next && S.next.track_id === tr.to.track_id) S.next = null;
+    if (S.queue.length && S.queue[0].track_id === tr.to.track_id) {
+      S.queue.shift();
+    }
+    S.next = S.queue[0] || S.next;
+    if (S.next) generateAhead(S.next);
     S.lastSwitch = {
       id: tr.id, status: 'completed', reason: tr.reason,
       from_track_id: tr.from ? tr.from.track_id : null,
@@ -476,6 +486,47 @@ function createStation(deps) {
     // next = heartbeat next_track_id, prev = station history,
     // play-track = track_id. explicit next_track_id (queue-next
     // command / dj client) wins over action resolution.
+    // station queue (oz dec 17, 2026): stream-mode queue add /
+    // play artist. queue-add appends (no switch), queue-next
+    // inserts at front, playlist replaces queue and switches to
+    // its first track. tracks: [{track_id,title,artist,
+    // duration_s}] or bare ids.
+    if (intent && ['queue-add', 'queue-next', 'playlist']
+      .includes(intent.action)) {
+      const raw = Array.isArray(intent.tracks) ? intent.tracks
+        : [intent.track || intent];
+      const tracks = raw.map((t) => cleanTrack(
+        typeof t === 'string' ? { track_id: t } : t)).filter(Boolean)
+        .slice(0, 500);
+      if (!tracks.length) {
+        return { status: 400, body: { ok: false,
+          error: 'no valid tracks for ' + intent.action } };
+      }
+      if (intent.action === 'queue-add') {
+        S.queue.push(...tracks);
+        S.next = S.queue[0] || S.next;
+        if (S.next) generateAhead(S.next);
+        S.seq += 1; persist();
+        return { status: 202, body: { ok: true, accepted: true,
+          queued: tracks.length, queue_total: S.queue.length,
+          station: snapshot() } };
+      }
+      if (intent.action === 'queue-next') {
+        S.queue.unshift(...tracks);
+        S.next = S.queue[0];
+        generateAhead(S.next);
+        S.seq += 1; persist();
+        return { status: 202, body: { ok: true, accepted: true,
+          queued: tracks.length, queue_total: S.queue.length,
+          station: snapshot() } };
+      }
+      S.queue = tracks.slice(1);
+      intent = { ...intent, action: 'play-track',
+        next_track_id: tracks[0].track_id,
+        next_title: tracks[0].title,
+        next_artist: tracks[0].artist,
+        next_duration_s: tracks[0].duration_s, reason: 'queue-next' };
+    }
     if (intent && intent.action && !intent.next_track_id) {
       if (intent.action === 'play-track') {
         if (!intent.track_id) {
@@ -484,6 +535,7 @@ function createStation(deps) {
         intent = { ...intent, next_track_id: intent.track_id,
           next_title: intent.title, reason: 'queue-next' };
       } else if (intent.action === 'next') {
+        if (S.queue.length) S.next = S.queue[0];
         if (!S.next) {
           return { status: 409, body: {
             ok: false,
@@ -652,6 +704,45 @@ function createStation(deps) {
   // tts ahead-generation, and the natural-boundary announce when the
   // remaining time fits the lead. called from heartbeat ingest, the
   // streamer poll, and radio.json reads — whichever sees it first.
+  function ownedPos(nowMs) {
+    if (!S.current) return 0;
+    let pos = (S.current.position_base_s || 0)
+      + Math.max(0, (nowMs - (S.current.position_at_ms || nowMs)) / 1000);
+    const dur = S.current.duration_s || 0;
+    if (dur > 0) pos = Math.min(pos, dur);
+    return Math.max(0, pos);
+  }
+
+  // station-owned boundary: no heartbeat in stream mode, so the
+  // station clock fires the announce/crossfade itself.
+  function maybeOwnedBoundary() {
+    if (!S.owned || !S.current || !enabled()) return;
+    if (S.transition && S.transition.status === 'active') return;
+    const next = S.queue[0] || S.next;
+    if (!next || next.track_id === S.current.track_id) return;
+    const dur = S.current.duration_s || 0;
+    if (!dur) return;
+    const pos = ownedPos(now());
+    const remaining = dur - pos;
+    const c = cfg();
+    const text = announceText(next, c.template);
+    const cached = ttsCache.get(ttsKey(next, text, c.voice));
+    const leadS = c.leadInMs / 1000 + (cached ? cached.durationS : 3.5)
+      + c.crossfadeMs / 1000 + 1.5;
+    const key = (S.current.started_at || '') + ':' + S.current.track_id
+      + '->' + next.track_id;
+    if (remaining <= leadS && S.boundaryKey !== key) {
+      S.boundaryKey = key;
+      requestNext({
+        next_track_id: next.track_id, next_title: next.title,
+        next_artist: next.artist, next_duration_s: next.duration_s,
+        current_track_id: S.current.track_id,
+        position_s: Math.max(0, Math.min(pos, dur - 0.5)),
+        reason: 'boundary',
+      }).catch((e) => { S.lastError = String(e && e.message || e); });
+    }
+  }
+
   function observe(state) {
     if (!state || typeof state.track_id !== 'string') return;
     const nowMs = now();
@@ -661,6 +752,14 @@ function createStation(deps) {
       completeTransition();
     }
     S.heartbeat = state;
+    // direct-mode takeover: a fresh playing heartbeat on another
+    // track after our switch means oz flipped back to direct.
+    if (S.owned && S.current && state.track_id !== S.current.track_id
+        && state.is_playing
+        && (Date.parse(state.last_seen || '') || 0) > nowMs - 15000
+        && !(S.transition && S.transition.status === 'active')) {
+      S.owned = false;
+    }
     const transitioning = S.transition && S.transition.status === 'active';
     if (!transitioning) {
       const cur = cleanTrack({
@@ -674,7 +773,7 @@ function createStation(deps) {
         && (nowMs - Date.parse(S.lastSwitch.completed_at)) < 60000
         && !(Date.parse(state.last_seen || '') >
           Date.parse(S.lastSwitch.completed_at) + 2000);
-      if (cur && !switchGrace) {
+      if (cur && !switchGrace && !S.owned) {
         if (S.current && S.current.track_id !== cur.track_id) {
           S.history.push(cleanTrack(S.current));
           if (S.history.length > 20) S.history.shift();
@@ -686,14 +785,16 @@ function createStation(deps) {
           position_at_ms: nowMs,
         };
       }
-      S.next = state.next_track_id && state.next_track_id !== state.track_id
+      S.next = S.queue[0] || (state.next_track_id
+        && state.next_track_id !== state.track_id
         ? cleanTrack({
           track_id: state.next_track_id,
           title: state.next_title, artist: state.next_artist,
         })
-        : null;
+        : null);
       if (S.next) generateAhead(S.next);
     }
+    maybeOwnedBoundary();
     // natural boundary: announce over the outro seam.
     if (!transitioning && enabled() && state.is_playing && S.next
         && state.repeat !== 'one') {
@@ -754,6 +855,18 @@ function createStation(deps) {
         };
       }
     }
+    if (S.owned && S.current) {
+      maybeOwnedBoundary();
+      return {
+        track_id: S.current.track_id, title: S.current.title,
+        artist: S.current.artist, is_playing: true,
+        position: ownedPos(nowMs),
+        duration: S.current.duration_s || 0,
+        started_at: S.current.started_at,
+        last_seen: new Date(nowMs).toISOString(),
+        station_owned: true,
+      };
+    }
     return heartbeat;
   }
 
@@ -776,8 +889,9 @@ function createStation(deps) {
       const switchFresh = S.lastSwitch
         && S.lastSwitch.status === 'completed'
         && (nowMs - Date.parse(S.lastSwitch.completed_at)) < 60000;
-      if (!S.current || (hbStale && !switchFresh)) phase = 'off-air';
-      else if (S.heartbeat && !S.heartbeat.is_playing && !switchFresh) {
+      if (!S.current || (hbStale && !switchFresh && !S.owned)) phase = 'off-air';
+      else if (S.heartbeat && !S.heartbeat.is_playing && !switchFresh
+        && !S.owned) {
         phase = 'paused';
       }
     }
@@ -789,9 +903,11 @@ function createStation(deps) {
     } : null);
     let positionS = null;
     if (S.current && !tr) {
-      positionS = Math.round((S.current.position_base_s
-        + (S.heartbeat && S.heartbeat.is_playing
-          ? Math.max(0, (nowMs - S.current.position_at_ms) / 1000) : 0)) * 10) / 10;
+      positionS = Math.round((S.owned ? ownedPos(nowMs)
+        : (S.current.position_base_s
+          + (S.heartbeat && S.heartbeat.is_playing
+            ? Math.max(0, (nowMs - S.current.position_at_ms) / 1000)
+            : 0))) * 10) / 10;
     }
     const out = {
       ok: true,
@@ -815,7 +931,8 @@ function createStation(deps) {
       next: pub(tr ? tr.to : S.next),
       next_track_id: (tr ? tr.to : S.next)
         ? (tr ? tr.to : S.next).track_id : null,
-      is_playing: Boolean(S.heartbeat && S.heartbeat.is_playing) || Boolean(tr),
+      is_playing: S.owned || Boolean(S.heartbeat && S.heartbeat.is_playing) || Boolean(tr),
+      queue: S.queue.map(pub), queue_total: S.queue.length, owned: S.owned,
       position_s: positionS,
       transition: tr ? {
         id: tr.id, reason: tr.reason,
