@@ -42,8 +42,70 @@ test('live tracks override baked snapshot (post-build ingests count)', () => {
   const byId = Object.fromEntries(
     systemPlaylists(live).map((p) => [p.id, p.tracks]));
   assert.equal(byId['sys:stems'].length, 6);
-  assert.deepEqual(byId['sys:sc:newslug'], ['sc:new']);
-  assert.deepEqual(byId['sys:suno-legacy'], ['suno:old']);
+  // sc-others == sc:newslug here (only other-folks account):
+  // listed once as the aggregate, account id resolves as alias.
+  assert.deepEqual(byId['sys:sc-others'], ['sc:new']);
+  assert.deepEqual(
+    findSystemPlaylist('sys:sc:newslug', live).tracks, ['sc:new']);
+  // suno == suno-legacy == artist:ozmos here (one track): listed
+  // once as sys:suno, the rest resolve as aliases.
+  assert.deepEqual(byId['sys:suno'], ['suno:old']);
+  assert.equal(byId['sys:suno-legacy'], undefined);
+  assert.deepEqual(
+    findSystemPlaylist('sys:suno-legacy', live).tracks, ['suno:old']);
   assert.equal(byId['sys:all'].length, 8, 'duplicates counted once');
   assert.equal(findSystemPlaylist('sys:stems', live).tracks.length, 6);
+});
+
+test('identical track sets list once, suppressed id still resolves', () => {
+  // regression dec 16, 2026: "eraser_pp4l" and "soundcloud ·
+  // eraser_pp4l" both listed -- byArtist takes every source and a
+  // soundcloud artist is its account slug, so the sets matched.
+  const lists = systemPlaylists();
+  const seen = new Set();
+  for (const p of lists) {
+    const key = [...p.tracks].sort().join('\0');
+    assert.ok(!seen.has(key), `duplicate track set listed: ${p.id}`);
+    seen.add(key);
+  }
+  const ids = lists.map((p) => p.id);
+  assert.ok(ids.includes('sys:sc:eraser_pp4l'));
+  assert.ok(!ids.includes('sys:artist:eraser_pp4l'));
+  const alias = findSystemPlaylist('sys:artist:eraser_pp4l');
+  const kept = findSystemPlaylist('sys:sc:eraser_pp4l');
+  assert.deepEqual([...alias.tracks].sort(), [...kept.tracks].sort());
+  assert.ok(alias.tracks.length > 0, 'no tracks lost in the merge');
+
+  // sets diverge -> both list again (artist gains a youtube track).
+  const mixed = [
+    { id: 'sc:1', source: 'soundcloud', artist: 'eraser_pp4l' },
+    { id: 'yt:1', source: 'youtube', artist: 'eraser_pp4l' },
+    { id: 'yt:2', source: 'youtube', artist: 'someone else' },
+    { id: 'sc:2', source: 'soundcloud', artist: 'morbid' },
+  ];
+  const mixedIds = systemPlaylists(mixed).map((p) => p.id);
+  assert.ok(mixedIds.includes('sys:sc:eraser_pp4l'));
+  assert.ok(mixedIds.includes('sys:artist:eraser_pp4l'));
+});
+
+test('soundcloud aggregates: mine vs other folks, accounts kept', () => {
+  // oz dec 16, 2026: individual account playlists stay; add two
+  // aggregates. mine = his 29 accounts (nov 27 sweep 27 +
+  // err0r500 + its-yung-toast), others = pond-added folks.
+  const lists = systemPlaylists();
+  const byId = Object.fromEntries(lists.map((p) => [p.id, p]));
+  const mine = byId['sys:sc-mine'].tracks;
+  const others = byId['sys:sc-others'].tracks;
+  assert.equal(mine.length + others.length, 907, 'all soundcloud');
+  assert.equal(mine.filter((id) => others.includes(id)).length, 0);
+  assert.ok(mine.length > 600 && others.length > 200);
+  // eraser_pp4l is other folks; oztex is his.
+  for (const id of byId['sys:sc:eraser_pp4l'].tracks) {
+    assert.ok(others.includes(id));
+  }
+  for (const id of byId['sys:sc:oztex'].tracks) {
+    assert.ok(mine.includes(id));
+  }
+  // individual accounts still listed.
+  assert.ok(byId['sys:sc:morbid'] && byId['sys:sc:oztex']);
 });
