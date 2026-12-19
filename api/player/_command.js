@@ -11,7 +11,7 @@
 // is required to GET; visitor sessions never see commands, and the
 // command key can never receive.
 //
-// POST — body { cmd, ...args } plus ONE of two credentials:
+// POST — body { cmd, ...args } plus ONE of three credentials:
 //   - { token } — oz session token, validated against KV
 //     player:sessions:<token> (the /remote/ page path), or
 //   - the scoped machine credential: `Authorization: Bearer <key>`
@@ -20,6 +20,16 @@
 //     server can send commands without holding oz's session token.
 //     if the env var is unset/empty, key auth is disabled entirely
 //     (no empty-string match). POST only — never accepted on GET.
+//   - the tcpbot relay credential (oz dec 17 2026 14:28 cst:
+//     "music requests no approval relay api same daemon"):
+//     bearer header or { tcpbot_key }, matched against env
+//     PLAYER_TCPBOT_KEY. tcpbot's own acl-50 gate is the
+//     authorization; the api tags entries origin='remote'
+//     (the daemon's no-gate contract) plus via='tcpbot' and
+//     requested_by=<sanitized irc nick> as the audit record.
+//     music COMMANDS only — every __* agent surface is 403 for
+//     this key, and it can neither receive (GET) nor read/post
+//     results, same as the command key.
 //   auth is checked before command validation: bad auth is 401
 //   even for an unknown command. unknown commands / bad args: 400.
 //   commands append to a small ordered queue under KV
@@ -32,7 +42,14 @@
 //     shuffle ({on} or toggle), repeat ({mode} or cycle),
 //     play-track ({track_id, title?} — play that track now),
 //     queue ({track_id, title?, next?} — append to queue, or
-//       play-next when next is true).
+//       play-next when next is true),
+//     play-playlist ({playlist_id, title?, shuffle?} — load that
+//       playlist as the queue and play from the top; dec 16 2026
+//       for tcpbot :music playlist start, docs/radio-stream.md).
+//       playlist_id is a user playlist id (pl_...) or a system
+//       playlist id (sys:...); the client resolves it against
+//       /player/playlist?id= and ignores unknown ids with a toast,
+//       same trust shape as play-track.
 //   track_id: non-empty string, ≤128 chars. the server doesn't
 //   know the library; the client validates existence and ignores
 //   unknown ids with a toast. title is display-only (toast text).
@@ -48,10 +65,12 @@
 //
 // mcp dialogues + approval cards (dec 14, 2026; contract:
 // laplaya-remote/docs/mcp-dialogues.md): every entry is tagged
-// origin by credential — command key = 'mcp', oz token = 'remote'
-// — and GET returns the tag, so the desktop daemon can gate
-// mcp-origin commands behind an approval card (yes/no/other)
-// while oz's own /remote/ commands never gate. cmd '__dialogue'
+// origin by credential — command key = 'mcp', oz token = 'remote',
+// tcpbot key = 'remote' + via/requested_by (dec 17 2026, no
+// approval for :music) — and GET returns the tags, so the
+// desktop daemon can gate mcp-origin commands behind an approval
+// card (yes/no/other) while oz's own /remote/ commands and
+// tcpbot music requests never gate. cmd '__dialogue'
 // (command key only) carries an arbitrary dialogue schema
 // { title, body, fields, timeout_secs } validated here against
 // the contract caps; its queue entry lives clamp(timeout,30,900)s
@@ -105,6 +124,18 @@ const COMMANDS = {
   repeat: ['mode'],
   'play-track': ['track_id', 'title'],
   queue: ['track_id', 'title', 'next'],
+  'play-playlist': ['playlist_id', 'title', 'name', 'shuffle'],
+  // tcpbot :music sends cmd 'playlist' {playlist_id, name} (dec 16
+  // 2026); same command, name normalized to title in validArgs.
+  playlist: ['playlist_id', 'title', 'name', 'shuffle'],
+  // queue-next (oz dec 17 2026): a skip intent for the radio
+  // station, not a realtime local skip. intercepted in handlePost:
+  // the station ducks + announces + crossfades server-side and
+  // advertises completion on /player/radio.json; only when the
+  // station cannot announce does this queue as a plain local
+  // command (the client then skips immediately, today's behavior).
+  'queue-next': ['next_track_id', 'next_title', 'next_artist',
+    'current_track_id', 'position_s', 'reason'],
 };
 
 const QUEUE_CAP = 20;
@@ -377,7 +408,7 @@ function validView(body) {
 // reason shown on the approval card. only contract keys
 // survive.
 const HUB_CMD = '__hub';
-const HUB_ACTIONS = ['update', 'reload'];
+const HUB_ACTIONS = ['update', 'reload', 'config-set'];
 const HUB_REASON_MAX = 500;
 
 function validHub(body) {
@@ -389,6 +420,22 @@ function validHub(body) {
         || body.reason.length > HUB_REASON_MAX) return null;
     if (body.reason) out.reason = body.reason;
   }
+  if (body.action === 'config-set') {
+    if (!Array.isArray(body.settings) || !body.settings.length
+        || body.settings.length > 16) return null;
+    out.settings = [];
+    for (const e of body.settings) {
+      if (!e || typeof e !== 'object') return null;
+      const {section, key, value} = e;
+      if (!/^[a-z0-9_.-]{1,64}$/.test(section||'')
+          || !/^[a-z0-9_.-]{1,64}$/.test(key||'')
+          || typeof value !== 'string' || value.length > 500
+          || /[\r\n\0]/.test(value)) return null;
+      if (/token|secret|password|passcode|credential|^auth\./
+          .test(section + '.' + key)) return null;
+      out.settings.push({section, key, value});
+    }
+  }
   return out;
 }
 
@@ -399,6 +446,60 @@ function validHub(body) {
 // refused. defaults always stored, only contract keys
 // survive.
 const DIAGNOSTICS_CMD = '__diagnostics';
+// deck fan-out (oz dec 16 23:22): local-agent proposal toast +
+// phone answer verbs, command-key only, origin mcp.
+const LOCAL_PROPOSAL_CMD = '__local_proposal';
+const LOCAL_PROPOSAL_CLEAR_CMD = '__local_proposal_clear';
+const PHONE_ANSWER_CMD = '__phone_answer';
+const PHONE_PAUSE_CMD = '__phone_pause';
+function validLocalProposal(body) {
+  const out = {};
+  for (const k of ['id','title','scope_summary','approve_url']) {
+    if (typeof body[k] !== 'string' || !body[k]) return null;
+    out[k] = body[k].slice(0, k==='scope_summary'?4000:1000);
+  }
+  if (!/^https:\/\//.test(out.approve_url)) return null;
+  const kind = body.proposal_kind === undefined ? 'grant' : body.proposal_kind;
+  if (!['grant','update','exec','ssh'].includes(kind)) return null;
+  out.proposal_kind = kind;
+  if (body.expires_at !== undefined && body.expires_at !== null) {
+    if (typeof body.expires_at !== 'string' || isNaN(Date.parse(body.expires_at))) return null;
+    out.expires_at = body.expires_at;
+  }
+  if (body.timeout_secs !== undefined) {
+    if (typeof body.timeout_secs !== 'number' || !(body.timeout_secs>0)) return null;
+    out.timeout_secs = Math.min(900, Math.round(body.timeout_secs));
+  }
+  return out;
+}
+function validLocalProposalClear(body) {
+  if (typeof body.id !== 'string' || !body.id) return null;
+  const out = { id: body.id.slice(0,200) };
+  if (body.resolution !== undefined) {
+    if (typeof body.resolution !== 'string') return null;
+    out.resolution = body.resolution.slice(0,100);
+  }
+  return out;
+}
+function validPhoneVerb(cmd, body) {
+  if (typeof body.card_id !== 'string' || !body.card_id) return null;
+  const out = { card_id: body.card_id.slice(0,200) };
+  for (const k of ['card_hash','decision','other_kind','text']) {
+    if (body[k] !== undefined) {
+      if (typeof body[k] !== 'string') return null;
+      out[k] = body[k].slice(0,4000);
+    }
+  }
+  if (body.answers !== undefined) {
+    if (!body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers)) return null;
+    out.answers = body.answers;
+  }
+  if (body.paused !== undefined) {
+    if (typeof body.paused !== 'boolean') return null;
+    out.paused = body.paused;
+  }
+  return out;
+}
 const DIAGNOSTICS_LOG_LINES_MAX = 200;
 const DIAGNOSTICS_LOG_LINES_DEFAULT = 60;
 const DIAGNOSTICS_AUDIT_LIMIT_MAX = 100;
@@ -467,27 +568,60 @@ function validArgs(cmd, args) {
       if (typeof args.next !== 'boolean') return null;
       out.next = args.next;
     }
+  } else if (cmd === 'queue-next') {
+    if (typeof args.next_track_id !== 'string'
+        || args.next_track_id.length < 1
+        || args.next_track_id.length > TRACK_ID_MAX) return null;
+    out.next_track_id = args.next_track_id;
+    for (const k of ['next_title', 'next_artist', 'current_track_id']) {
+      if (args[k] !== undefined) {
+        if (typeof args[k] !== 'string') return null;
+        out[k] = args[k].slice(0, TITLE_MAX);
+      }
+    }
+    if (args.position_s !== undefined) {
+      if (typeof args.position_s !== 'number'
+          || !Number.isFinite(args.position_s) || args.position_s < 0) return null;
+      out.position_s = args.position_s;
+    }
+    if (args.reason !== undefined) {
+      if (!['skip', 'boundary', 'queue-next'].includes(args.reason)) return null;
+      out.reason = args.reason;
+    }
+  } else if (cmd === 'play-playlist' || cmd === 'playlist') {
+    if (typeof args.playlist_id !== 'string'
+        || args.playlist_id.length < 1
+        || args.playlist_id.length > TRACK_ID_MAX
+        || /[\u0000-\u001f\u007f]/.test(args.playlist_id)) return null;
+    out.playlist_id = args.playlist_id;
+    const label = args.title !== undefined ? args.title : args.name;
+    if (label !== undefined) {
+      if (typeof label !== 'string') return null;
+      out.title = label.slice(0, TITLE_MAX);
+      out.name = out.title;
+    }
+    if (args.shuffle !== undefined) {
+      if (typeof args.shuffle !== 'boolean') return null;
+      out.shuffle = args.shuffle;
+    }
   }
   return out;
 }
 
-// scoped machine credential (POST only). env unset/empty disables
-// it entirely — an absent key must never match an absent env.
-function validCommandKey(req, body) {
-  const expected = process.env.PLAYER_COMMAND_KEY || '';
-  if (!expected) return false;
-  let presented = '';
-  const auth = req.headers && (req.headers.authorization || req.headers.Authorization);
-  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
-    presented = auth.slice('Bearer '.length);
-  } else if (body && typeof body.command_key === 'string') {
-    presented = body.command_key;
-  }
-  if (!presented) return false;
-  const a = Buffer.from(presented);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+// scoped machine credentials: lib.validCommandKey (shared with
+// the radio queue-next intent, dec 17 2026) and
+// lib.validTcpbotKey (tcpbot :music relay, same day).
+const validCommandKey = lib.validCommandKey;
+const validTcpbotKey = lib.validTcpbotKey;
+
+// tcpbot requested_by: an irc nick, audit/display only. keep the
+// irc nick charset, strip everything else (control chars, spaces,
+// markup), cap 64; empty after sanitize = omit the field.
+const REQUESTED_BY_MAX = 64;
+function sanitizeRequestedBy(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[^A-Za-z0-9_\-\[\]{}^`|\\]/g, '')
+    .slice(0, REQUESTED_BY_MAX);
 }
 
 // stored queue: JSON array of entries. tolerate the pre-queue
@@ -531,19 +665,29 @@ async function handlePost(req, res) {
   }
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
   // auth before validation: a bad credential learns nothing about
-  // the command set. key first (no KV round trip), token second.
+  // the command set. keys first (no KV round trip), token last.
   // the credential that authenticated IS the origin tag: command
   // key = mcp (gated by the desktop daemon), oz token = remote
-  // (oz's own page, never gated). key wins if both are presented.
+  // (oz's own page, never gated), tcpbot key = remote +
+  // via=tcpbot (oz dec 17 2026: music requests, no approval —
+  // tcpbot acl 50 already authorized the nick). command key
+  // wins if presented keys somehow match both envs (misconfig
+  // fails toward the card, never away from it).
   const viaKey = validCommandKey(req, body);
-  if (!viaKey && !await lib.validateOzToken(body.token)) {
-    return lib.sendError(res, 401, 'oz login or command key required');
+  const viaTcpbot = !viaKey && validTcpbotKey(req, body);
+  if (!viaKey && !viaTcpbot && !await lib.validateOzToken(body.token)) {
+    return lib.sendError(res, 401,
+      'oz login, command key or tcpbot key required');
   }
   const origin = viaKey ? 'mcp' : 'remote';
+  const requestedBy = viaTcpbot
+    ? sanitizeRequestedBy(body.requested_by) : '';
   const cmd = String(body.cmd || '');
   let args;
   if (cmd === DIALOGUE_CMD || cmd === VIEW_CMD || cmd === HUB_CMD
-      || cmd === DIAGNOSTICS_CMD) {
+      || cmd === DIAGNOSTICS_CMD || cmd === LOCAL_PROPOSAL_CMD
+      || cmd === LOCAL_PROPOSAL_CLEAR_CMD || cmd === PHONE_ANSWER_CMD
+      || cmd === PHONE_PAUSE_CMD) {
     // dialogues/views/hub-lifecycle/diagnostics are an agent
     // surface; oz's remote page has no business asking oz
     // questions, pinning panels, updating the shell, or
@@ -552,11 +696,20 @@ async function handlePost(req, res) {
       : cmd === VIEW_CMD ? 'view'
         : cmd === HUB_CMD ? 'hub' : 'diagnostics';
     if (!viaKey) {
-      return lib.sendError(res, 403, label + ' requires command key');
+      // tcpbot key included: music COMMANDS only, no agent
+      // surface (dialogue/view/hub/diagnostics/deck fan-out).
+      return lib.sendError(res, 403, viaTcpbot
+        ? label + ' not allowed for tcpbot key'
+        : label + ' requires command key');
     }
     args = cmd === DIALOGUE_CMD ? validDialogue(body)
       : cmd === VIEW_CMD ? validView(body)
-        : cmd === HUB_CMD ? validHub(body) : validDiagnostics(body);
+        : cmd === HUB_CMD ? validHub(body)
+        : cmd === LOCAL_PROPOSAL_CMD ? validLocalProposal(body)
+        : cmd === LOCAL_PROPOSAL_CLEAR_CMD ? validLocalProposalClear(body)
+        : (cmd === PHONE_ANSWER_CMD || cmd === PHONE_PAUSE_CMD)
+          ? validPhoneVerb(cmd, body)
+          : validDiagnostics(body);
     if (args === null) {
       return lib.sendError(res, 400,
         cmd === HUB_CMD ? 'bad hub action' : 'bad ' + label);
@@ -568,6 +721,26 @@ async function handlePost(req, res) {
     args = validArgs(cmd, body);
     if (args === null) return lib.sendError(res, 400, 'bad args');
   }
+  if (cmd === 'queue-next') {
+    // station first: accepted intent is NOT queued for the client —
+    // the controller polls radio.json and switches on completion.
+    // station refusal (no ffmpeg/tts, unresolvable audio, vercel)
+    // falls through to the normal queue as a local-skip command.
+    try {
+      const station = require('./_station').station;
+      const r = await station.requestNext(args);
+      if (r.status === 202) {
+        return lib.sendJson(res, 202, {
+          ok: true, accepted: true, station: r.body.station,
+        });
+      }
+      if (r.status === 409) {
+        return lib.sendJson(res, 409, {
+          ok: false, error: r.body.error, station: r.body.station,
+        });
+      }
+    } catch (e) { /* fall through to local queue */ }
+  }
   // session targeting (dec 13): resolve target against the device
   // registry now; absent = most recently active oz session.
   const resolved = sessions.resolveTarget(await sessions.readRegistry(), body.target);
@@ -576,6 +749,10 @@ async function handlePost(req, res) {
     cmd,
     args,
     origin,
+    // tcpbot audit record: who relayed it and for which nick.
+    // these fields ARE the audit trail for the no-card path.
+    ...(viaTcpbot ? { via: 'tcpbot' } : {}),
+    ...(requestedBy ? { requested_by: requestedBy } : {}),
     // dialogue entries live for their (clamped) timeout so a card
     // answered minutes later still counts as delivered; view
     // entries get the same treatment off ttl, capped at the
@@ -593,6 +770,7 @@ async function handlePost(req, res) {
           : cmd === VIEW_CMD
             ? Math.min(args.ttl_secs || VIEW_TTL_DEFAULT,
               DIALOGUE_TIMEOUT_MAX) * 1000
+            : cmd === LOCAL_PROPOSAL_CMD ? DIALOGUE_TIMEOUT_MAX * 1000
             : lib.CMD_MAX_AGE_MS,
     created_at: new Date().toISOString(),
     ...(resolved.broadcast ? { broadcast: true } : {}),
@@ -657,6 +835,12 @@ async function handleGet(req, res) {
     // legacy entries predate the tag; they expire in 60s either
     // way, and non-mcp is the ungated default.
     origin: entry.origin === 'mcp' ? 'mcp' : 'remote',
+    // tcpbot relay audit fields, when present (dec 17 2026).
+    ...(typeof entry.via === 'string' && entry.via
+      ? { via: entry.via.slice(0, 32) } : {}),
+    ...(typeof entry.requested_by === 'string' && entry.requested_by
+      ? { requested_by: sanitizeRequestedBy(entry.requested_by) }
+      : {}),
     max_age_ms: entry.max_age_ms || lib.CMD_MAX_AGE_MS,
     created_at: entry.created_at,
   }));
@@ -764,6 +948,8 @@ handler.COMMANDS = COMMANDS;
 handler.QUEUE_CAP = QUEUE_CAP;
 handler.validArgs = validArgs;
 handler.validCommandKey = validCommandKey;
+handler.validTcpbotKey = validTcpbotKey;
+handler.sanitizeRequestedBy = sanitizeRequestedBy;
 handler.parseQueue = parseQueue;
 handler.freshEntries = freshEntries;
 handler.DIALOGUE_CMD = DIALOGUE_CMD;
@@ -774,6 +960,9 @@ handler.clampDialogueTimeout = clampDialogueTimeout;
 handler.HUB_CMD = HUB_CMD;
 handler.validHub = validHub;
 handler.DIAGNOSTICS_CMD = DIAGNOSTICS_CMD;
+handler.validLocalProposal = validLocalProposal;
+handler.validLocalProposalClear = validLocalProposalClear;
+handler.validPhoneVerb = validPhoneVerb;
 handler.validDiagnostics = validDiagnostics;
 handler.RESULT_TTL_SECONDS = RESULT_TTL_SECONDS;
 

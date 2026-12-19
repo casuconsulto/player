@@ -4,7 +4,7 @@
 // the picker itself is the shared component from
 // themes.casuconsulto.click (selector.js, loaded deferred just
 // before this file; contract: CONTRACT.md in ozmos343/themes). it
-// owns theme/palette/font state, preview/apply/cancel, and the
+// owns theme/palette/font state, select-persists-immediately, and the
 // casu-theme cookie that remembers the pick across the whole site.
 // this file owns: mounting it on /settings/ (and re-mounting after
 // spa swaps), transcribing the pre-adoption player:* keys into the
@@ -51,7 +51,7 @@
   // pre-adoption picks live in player:theme / player:font /
   // player:palettes (+ legacy player:scheme, terminal only). on
   // first load with no casu-theme cookie, transcribe them into the
-  // cookie — the contract's one sanctioned write besides Apply,
+  // cookie — the contract's one sanctioned write besides a pick,
   // carrying the user's existing pick, not inventing one. after
   // that the cookie is the only theme state; the old keys are never
   // written again. bbs navy transcribes as ansi, its central name.
@@ -158,9 +158,9 @@
     }
     if (window.__lbSetUserOff) window.__lbSetUserOff(!on);
   }
-  // the component previews/applies by setting data-theme on <html>;
+  // the component applies picks by setting data-theme on <html>;
   // watch it rather than hooking every path, so preview, apply,
-  // cancel and boot all gate the living background the same way.
+  // boot gates the living background the same way.
   function syncHub() {
     var hub = document.documentElement.dataset.theme === 'hub';
     var lbRow = document.getElementById('livingBgRow');
@@ -179,8 +179,8 @@
 
   // ---- selector mount ------------------------------------------------
   // one mount at a time, on /settings/. spa swaps discard the mount
-  // node; destroying the orphaned mount reverts any dirty preview
-  // draft, so leaving settings mid-preview never strands a theme.
+  // node; picks persist on select (oz dec 18 2026), destroying
+  // the orphaned mount reverts nothing.
   var mountHandle = null;
   var mountEl = null;
   function mountSelector() {

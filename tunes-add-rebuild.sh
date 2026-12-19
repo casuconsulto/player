@@ -1,26 +1,28 @@
 #!/bin/bash
-# tunes-add-rebuild.sh — poll the tunes-add service's completed-downloads
-# list; when it changed since the last successful deploy, rebuild the
-# player and redeploy it. run by the tunes-add-rebuild cron every 15 min.
-# quiet unless something deploys. state: .add-last-hash in this dir,
-# updated ONLY after a successful deploy, so a failed build/deploy
-# retries on the next run instead of being forgotten.
+# tunes-add-rebuild.sh — daily baked-snapshot refresh for la.playa.
+# run by the tunes-add-rebuild cron daily (not every 15 min: added
+# downloads already merge live into ssr pages + /data.json within
+# ~60s via _ssr.js pond fetch, dec 12 2026; this watcher only
+# refreshes the baked snapshot — _tracks/_meta/_ids fallback +
+# static data.json — so daily is the right cadence and a stuck
+# watcher degrades fallback freshness, never library freshness).
+# quiet unless something deploys. state: .add-last-hash in this
+# dir, updated ONLY after both deploys succeed, so a failed
+# build/deploy retries on the next run instead of being forgotten.
 #
-# deploy path (oz, dec 11-12 2026): through the deployment driver
-# (~/workspace/deploy-budget/driver/deploy.py player), never the vercel
-# cli directly. the driver stages the registry manifest deploy_set,
-# records the request in the budget ledger (shadow mode: over-allotment
-# library deploys are charged visibly, not blocked), and exits 0 only
-# when its minted token is observed live at
-# https://tunes.casuconsulto.click/.deploy-token (exit 7 = unverified).
-# content-ingest note: player data.json still ships inside the vercel
-# artifact (ingest canonical cutover not done), so this rides the
-# driver's prod channel, not driver/ingest.py.
+# deploy path (dec 18 2026 vercel exit): through the deployment
+# driver, BOTH surfaces, never vercel, never switch-dependent:
+#   player --channel preview        (preview origin :8012)
+#   player-prod --channel service   (prod origin :8094 cloudzy)
+# canonical routing is tunes-shell; the switch (preview) is not
+# this script's business and no deploy here flips it. each driver
+# deploy exits 0 only when its minted token is observed live
+# (preview vhost / tunes-prod origin).
 #
-# failure visibility: consecutive failures are counted in
-# .add-rebuild-failures; the cron body reports to the main chat once the
-# count reaches 4 (~1h), so a stuck deploy is never silent forever
-# (dec 11-12 2026 it failed silently for hours at the vercel step).
+# failure visibility: consecutive failures counted in
+# .add-rebuild-failures; the cron body reports to the main chat
+# at 2+ (~2 days stuck), and keeps reporting until a success
+# clears the counter.
 set -uo pipefail
 HOME=/home/hatch
 SRC="$HOME/workspace/vercel-apps/player"
@@ -62,14 +64,18 @@ if ! python3 build.py >> "$LOG" 2>&1; then
   note_failure "build.py failed"
   exit 1
 fi
-if ! python3 "$DRIVER" player \
-      --what "la.playa library rebuild: pond downloads changed library.json (hash ${HASH:0:12})" \
-      --why-prod "scheduled content ingest; library freshness depends on this cron" \
-      --verified "build.py succeeded in tunes-add-rebuild.sh; driver token verification decides success" \
-      --requester "tunes-add-rebuild-cron" >> "$LOG" 2>&1; then
-  note_failure "driver deploy failed (see log tail)"
-  exit 1
-fi
-log "driver deploy ok, token verified live"
+for target in "player preview" "player-prod service"; do
+  set -- $target
+  log "deploying $1 via $2 channel"
+  if ! python3 "$DRIVER" "$1" --channel "$2" \
+        --what "la.playa baked snapshot refresh: pond downloads changed library.json (hash ${HASH:0:12})" \
+        --why-prod "daily snapshot refresh; live ssr merge already serves new downloads, this keeps _tracks/_meta/_ids fallback current on both origins" \
+        --verified "build.py succeeded in tunes-add-rebuild.sh; driver token verification decides success" \
+        --requester "tunes-add-rebuild-cron" >> "$LOG" 2>&1; then
+    note_failure "driver deploy $1 ($2) failed (see log tail)"
+    exit 1
+  fi
+done
+log "driver deploys ok, tokens verified live (preview + prod origin)"
 echo "$HASH" > "$STATE"
 rm -f "$FAILURES"

@@ -34,3 +34,4 @@ added.json
 /local/
 /api/player/_tracks.js
 /api/player/_ssr-templates.js
+.add-rebuild-failures

@@ -177,7 +177,7 @@ test('identity: oz token + oz_present marks oz; oz_present false stays visitor',
   assert.equal(byId['oz-ev'].oz, true);
   assert.equal(byId['visitor-ev'].oz, undefined);
   assert.equal(byId['share-ev'].via, 'share');
-  assert.equal(byId['share-ev'].oz, true); // stats: via share wins over oz
+  assert.equal(byId['share-ev'].oz, true); // stats: oz identity wins over via share (dec 19)
   assert.equal(byId['forged-via'].via, undefined);
   // token never stored
   assert.ok(!JSON.stringify([...lists.get(lib.PLAYS_KEY)]).includes(OZ_TOKEN));

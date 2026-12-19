@@ -65,12 +65,41 @@ SUNO_DB = os.path.join(HOME, "workspace/suno/ozmos.db")
 # and a new public track just keeps its placeholder until the fetch
 # script runs again.
 SUNO_COVERS = os.path.join(SRC, "suno-covers.json")
+# soundcloud display names + art: committed cache manifest built by
+# fetch-soundcloud-meta.py (oEmbed author_name + thumbnail, avatar
+# fallback). art files live on the audio host at
+# soundcloud/covers/<sc_id>.jpg. build reads the manifest only.
+SC_META = os.path.join(SRC, "soundcloud-meta.json")
 
 UUID_RE = re.compile(r"\[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]\.mp3$")
 
 
 def esc(s):
     return html.escape(str(s), quote=True)
+
+
+# display artist renames: 888hgc shows as hgc (oz dec 17, 2026);
+# ozmos shows as ożmøs (oz dec 18, 2026 — the new suno clip
+# arrived as ożmøs and split the artist 576/1; ożmøs is canonical,
+# ozmos the search alias). everywhere web — seed + added tracks
+# alike. permalink/origin/audio urls are untouched (they still
+# name the real account); the old name stays a search alias in
+# track_li data-title.
+ARTIST_RENAMES = {"888hgc": "hgc", "ozmos": "ożmøs"}
+# canonical display name -> pre-rename name, kept searchable.
+SEARCH_ALIASES = {"hgc": "888hgc", "ożmøs": "ozmos"}
+
+
+def rename_artist(name):
+    return ARTIST_RENAMES.get(name, name)
+
+
+def search_alias(artist, account=None):
+    alias = SEARCH_ALIASES.get(artist, "")
+    alias = f" {alias}" if alias else ""
+    if account and account not in alias:
+        alias += " " + account
+    return alias
 
 
 def dur(ms):
@@ -154,6 +183,36 @@ def load_suno_covers():
     return out
 
 
+def load_sc_meta():
+    """soundcloud-meta.json -> (accounts, tracks).
+
+    accounts: slug -> display name. tracks: sc_id -> manifest entry
+    (account, name, art_kind, file, sha256, bytes). a missing
+    manifest fails loudly — display names/art are seed data now,
+    like suno covers. a track absent from the manifest (new /add
+    download, oEmbed failure) falls back to slug artist + whatever
+    cover the pond entry carries; the build prints the count.
+    """
+    if not os.path.exists(SC_META):
+        raise SystemExit(
+            f"soundcloud meta manifest missing: {SC_META} not found "
+            "(run fetch-soundcloud-meta.py)")
+    with open(SC_META) as f:
+        data = json.load(f)
+    accounts = {slug: e["name"] for slug, e in data["accounts"].items()}
+    for sc_id, e in data["tracks"].items():
+        assert e.get("file") == f"soundcloud/covers/{sc_id}.jpg", \
+            f"bad file in soundcloud-meta.json for {sc_id}: {e.get('file')}"
+        assert e.get("sha256"), f"no sha256 in soundcloud-meta.json for {sc_id}"
+        assert e.get("name"), f"no display name in soundcloud-meta.json for {sc_id}"
+    return accounts, data["tracks"]
+
+
+def sc_account_slug(url):
+    parts = [p for p in urllib.parse.urlparse(url or "").path.split("/") if p]
+    return parts[0] if parts else ""
+
+
 def load_yung_innanet():
     """yung innanet seed tracks, from the committed yung-innanet.json.
 
@@ -194,7 +253,7 @@ def load_yung_innanet():
             "id": f"yin:{folder_slug}-{nn:02d}-{title_slug}",
             "slug": f"yin-{folder_slug}-{nn:02d}-{title_slug}",
             "title": t["title"],
-            "artist": t["artist"],
+            "artist": rename_artist(t["artist"]),
             "album": (t.get("album") or "").strip() or None,
             "cover_url": cover_url,
             "duration_ms": int(round(float(t["duration_seconds"]) * 1000)),
@@ -314,11 +373,51 @@ assert SC_SEED_N > 0, "no soundcloud seed tracks"
 
 suno_raw = json.load(open(SUNO_DATA))["songs"]
 suno_pub = [s for s in suno_raw if s.get("visibility") == "public"]
-SUNO_PUB_N = len(suno_pub)
-assert SUNO_PUB_N > 0, "no public suno tracks"
+assert suno_pub, "no public suno tracks"
 
 suno_files = load_suno_files()
-assert len(suno_files) == SUNO_PUB_N, len(suno_files)
+# a newly-public suno song whose mp3 has not been uploaded to the
+# seed lists yet must not crash every player build (dec 19 2026:
+# "cat industrial" went public, explorer data refreshed, assert
+# blocked all deploys). skip it by name — it enters the library
+# through the pond-added path or the next seed upload.
+_no_file = [s for s in suno_pub if s["id"] not in suno_files]
+if _no_file:
+    print("suno public without uploaded seed file, skipped: "
+          + ", ".join(f'{s["title"]} [{s["id"]}]' for s in _no_file))
+    suno_pub = [s for s in suno_pub if s["id"] in suno_files]
+assert len(suno_files) == len(suno_pub), len(suno_files)
+
+# [v5.5] remasters of v4.5 originals are not needed (oz, dec 16
+# 2026): a suno track titled "<title> [v5.5]" is excluded when a
+# v45-originals track with the same title exists. unique [v5.5]
+# tracks (no v4.5 original) stay, except titles oz named
+# explicitly (dec 16 2026: "Terra Firma (1213 v5.5)" — no bracket
+# suffix, no v4.5 twin, excluded anyway). title match is exact
+# after NFKC + casefold + whitespace trim — no fuzzy guessing.
+def _norm_title(s):
+    return unicodedata.normalize("NFKC", s or "").strip().casefold()
+
+V45_TITLES = {_norm_title(s["title"]) for s in suno_pub
+              if suno_files[s["id"]][0] == "v45-originals"}
+
+EXCLUDED_TITLES = {_norm_title("Terra Firma (1213 v5.5)")}
+
+def is_v55_remaster(title):
+    if _norm_title(title) in EXCLUDED_TITLES:
+        return True
+    m = re.match(r"^(.*?)\s*\[v5\.5\]\s*$", title or "", re.IGNORECASE)
+    return bool(m) and _norm_title(m.group(1)) in V45_TITLES
+
+_v55_excluded = [s for s in suno_pub if is_v55_remaster(s["title"])]
+if _v55_excluded:
+    print(f"suno: excluding {len(_v55_excluded)} [v5.5] remaster(s) "
+          f"with v4.5 originals: "
+          f"{', '.join(s['title'] for s in _v55_excluded)}")
+    _excluded_ids = {s["id"] for s in _v55_excluded}
+    suno_pub = [s for s in suno_pub if s["id"] not in _excluded_ids]
+SUNO_PUB_N = len(suno_pub)
+assert SUNO_PUB_N > 0, "no public suno tracks after [v5.5] dedupe"
 
 added = load_added()
 print(f"added: {len(added)} tracks from {ADD_SERVICE_URL} "
@@ -329,16 +428,41 @@ added = load_added()
 print(f"added: {len(added)} tracks from {ADD_SERVICE_URL} "
       f"({sum(1 for e in added if e['source'] == 'youtube')} youtube, "
       f"{sum(1 for e in added if e['source'] == 'soundcloud')} soundcloud)")
+
+# same [v5.5]-remaster rule for pond-added suno tracks, so a future
+# /add of one can't reintroduce what the seed filter excluded.
+_added_v55 = [e for e in added
+              if e["source"] == "suno" and is_v55_remaster(e["title"])]
+if _added_v55:
+    print(f"added: excluding {len(_added_v55)} [v5.5] remaster(s) "
+          f"with v4.5 originals: "
+          f"{', '.join(e['title'] for e in _added_v55)}")
+    _added_excluded = {e["id"] for e in _added_v55}
+    added = [e for e in added if e["id"] not in _added_excluded]
+
+sc_accounts, sc_meta = load_sc_meta()
+_sc_missing = [str(t["sc_id"]) for t in music if str(t["sc_id"]) not in sc_meta]
+print(f"soundcloud meta: {len(music) - len(_sc_missing)} of {len(music)} seed tracks "
+      f"have display name + art ({len(sc_accounts)} accounts)")
+if _sc_missing:
+    print(f"warn: {len(_sc_missing)} seed soundcloud track(s) without meta "
+          f"(slug artist, no art): {', '.join(_sc_missing[:10])}"
+          f"{'...' if len(_sc_missing) > 10 else ''}", file=sys.stderr)
 
 tracks = []
 for t in music:
+    _m = sc_meta.get(str(t["sc_id"]))
     tracks.append({
         "id": f"sc:{t['sc_id']}",
         "slug": f"sc-{t['sc_id']}",
         "title": t["title"],
-        "artist": t["account"],
+        # actual account display name, not the slug (oz dec 18,
+        # 2026); the slug rides along as `account` for playlist
+        # ids / mine-vs-others / search alias.
+        "artist": _m["name"] if _m else rename_artist(t["account"]),
+        "account": t["account"],
         "album": None,
-        "cover_url": None,
+        "cover_url": (f"{AUDIO_HOST}/{_m['file']}" if _m else None),
         "duration_ms": int(t["duration_ms"]),
         "audio_url": t["audio_url"],
         "source": "soundcloud",
@@ -369,7 +493,7 @@ for s in suno_pub:
         "id": f"suno:{clip}",
         "slug": f"suno-{clip}",
         "title": s["title"],
-        "artist": "ozmos",
+        "artist": rename_artist("ozmos"),
         "album": None,
         "cover_url": (f"{AUDIO_HOST}/{suno_covers[clip]}" if clip in suno_covers else None),
         "duration_ms": int(round(float(s["duration"]) * 1000)),
@@ -410,17 +534,22 @@ for e in added:
     if dur_s > 10000:  # milliseconds, not seconds
         dur_s = dur_s / 1000.0
     slug_prefix = {"youtube": "yt-", "soundcloud": "sc-", "suno": "suno-", "stems": "stems-"}[e["source"]]
+    _sc = sc_meta.get(e["id"].split(":", 1)[1]) if e["source"] == "soundcloud" else None
+    _account = sc_account_slug(e.get("origin_url")) if e["source"] == "soundcloud" else None
     tracks.append({
         "id": e["id"],
         "slug": slug_prefix + e["id"].split(":", 1)[1],
         "title": e["title"],
-        "artist": e["artist"],
+        "artist": _sc["name"] if _sc else rename_artist(e["artist"]),
+        **({"account": _account} if _account else {}),
         "album": (e.get("album") or "").strip() or None,
-        "cover_url": e.get("cover_url") or None,
+        "cover_url": (f"{AUDIO_HOST}/{_sc['file']}" if _sc
+                      else e.get("cover_url") or None),
         "duration_ms": int(round(dur_s * 1000)),
         "audio_url": e["audio_url"],
         "source": e["source"],
-        "suno_group": None,
+        # pond-added suno is a published song, not a v4.5 original
+        "suno_group": "published" if e["source"] == "suno" else None,
         "permalink_url": e.get("origin_url") or e["audio_url"],
         "created_at": e.get("added_at"),
         "added": True,
@@ -450,7 +579,7 @@ sc = sorted([t for t in tracks if t["source"] == "soundcloud"],
 su_v45 = sorted(sorted([t for t in tracks if t.get("suno_group") == "v45-originals"],
                        key=lambda t: t["title"].lower()),
                 key=lambda t: t.get("created_at") or "", reverse=True)
-su_pub = sorted(sorted([t for t in tracks if t.get("suno_group") == "published"],
+su_pub = sorted(sorted([t for t in tracks if t.get("suno_group") == "published" and not t.get("added")],
                        key=lambda t: t["title"].lower()),
                 key=lambda t: t.get("created_at") or "", reverse=True)
 assert V45_N == len(su_v45), (V45_N, len(su_v45))
@@ -602,10 +731,24 @@ with open(os.path.join(SRC, "api/player/_ids.js"), "w") as f:
 # duration_ms/permalink_url/suno_clip_id ride along for the remix
 # route (dec 11, 2026): the bidipoqo job payload carries the song
 # context server-side, resolved from here, never from the client.
-meta = {t["id"]: {"title": t["title"], "artist": t["artist"], "source": t["source"], "cover_url": t.get("cover_url"), "short_id": t["short_id"], "album": t.get("album"), "audio_url": t.get("audio_url"), "duration_ms": t.get("duration_ms"), "permalink_url": t.get("permalink_url"), "suno_clip_id": t.get("suno_clip_id"), "suno_group": t.get("suno_group")} for t in tracks}
+meta = {t["id"]: {"title": t["title"], "artist": t["artist"], "source": t["source"], "cover_url": t.get("cover_url"), "short_id": t["short_id"], "album": t.get("album"), "audio_url": t.get("audio_url"), "duration_ms": t.get("duration_ms"), "permalink_url": t.get("permalink_url"), "suno_clip_id": t.get("suno_clip_id"), "suno_group": t.get("suno_group"), "account": t.get("account")} for t in tracks}
 with open(os.path.join(SRC, "api/player/_meta.js"), "w") as f:
     f.write("// track metadata for the play api (generated from the combined index).\n")
     f.write("module.exports = " + json.dumps(meta) + ";\n")
+
+# _sc-meta.js — soundcloud account slug -> display name + per-track
+# art file, for the ssr live pond merge (api/player/_ssr.js): a
+# pond-added soundcloud track that is not baked yet still renders
+# with the account's real name and backfilled art instead of the
+# slug the pond entry carries.
+with open(os.path.join(SRC, "api/player/_sc-meta.js"), "w") as f:
+    f.write("// soundcloud display names + art (generated from soundcloud-meta.json).\n")
+    f.write("module.exports = " + json.dumps({
+        "accounts": sc_accounts,
+        "tracks": {sc_id: {"account": e["account"], "name": e["name"],
+                           "file": e["file"]}
+                   for sc_id, e in sc_meta.items()},
+    }) + ";\n")
 
 # _tracks.js — the full baked library for the ssr handler
 # (api/player/_ssr.js): seed tracks are truth until the next deploy,
@@ -1050,12 +1193,13 @@ html.fs-open,html.fs-open body{overflow:hidden}
 #qs-close .ic{width:22px;height:22px;display:block;margin:0 auto}
 #qsheet .qs-head{max-width:640px;width:100%;margin:0 auto;padding:0 16px}
 #qsheet .qs-head h2{border:0;margin:0 0 4px;font-size:clamp(20px,5vw,28px)}
-#qs-open-player{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
-#qs-open-player:hover{border-color:var(--green);color:var(--green)}
+#qs-open-player,#qs-clear{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px}
+#qs-open-player:hover,#qs-clear:hover{border-color:var(--green);color:var(--green)}
 #qs-list{flex:1;overflow-y:auto;max-width:640px;width:100%;margin:0 auto;padding:0 16px 16px}
 /* queue rows: the same table as the track lists */
 ul.queue{list-style:none;margin:0;padding:0}
 ul.queue li{display:flex;align-items:center;gap:8px;padding:12px 4px;border-bottom:1px solid var(--row);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+ul.queue li.selected{background:var(--pane2);outline:1px solid var(--pink)}
 ul.queue li a.t{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,3fr) var(--trk-artist) var(--trk-dur);align-items:baseline;color:var(--text)}
 ul.queue li a.t:hover{color:var(--green)}
 ul.queue li .t-title{grid-column:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1190,6 +1334,10 @@ ul.tracks li.dl-missing .dl-meta{color:var(--amber)}
 #local-input{max-width:100%;color:var(--text);font:inherit;margin-top:10px}
 #fs-download{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:44px}
 #fs-download:hover{border-color:var(--green);color:var(--green)}
+.sort-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.sort-bar label{color:var(--muted)}
+.sort-bar select,.sort-bar button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 12px;min-height:44px}
+.sort-bar button:hover{border-color:var(--green);color:var(--green)}
 .group-download{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:8px 14px;min-height:44px;margin:12px 0}
 .group-download:hover{border-color:var(--green);color:var(--green)}
 body.selecting #nowbar{bottom:64px}
@@ -1295,6 +1443,22 @@ ul.artist-rows{columns:3}
    everything, since it is opaque and fills the viewport. */
 #fs.viz-fs .fs-mid .fs-art{position:fixed;inset:0;z-index:10;margin:0;padding:0;min-height:0;max-width:none;aspect-ratio:auto;background:#000}
 #fs.viz-fs .fs-mid{z-index:20}
+/* radio bar (dec 16 2026): stream (default) / direct mode surface,
+   injected after .topbar by initRadioBar. theme vars only, wraps on
+   narrow screens, in-flow so it can never cover the library. */
+#radio-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);background:var(--pane);font-size:14px}
+#radio-bar .radio-label{color:var(--pink)}
+#radio-bar .radio-modes{display:inline-flex;border:1px solid var(--line-strong)}
+#radio-bar button{background:none;border:0;color:var(--text);font:inherit;cursor:pointer;padding:4px 10px}
+#radio-bar button:hover{color:var(--green);background:var(--tint)}
+#radio-bar .radio-modes button[aria-pressed="true"]{background:var(--tint2);color:var(--green)}
+#radio-bar #radio-play{border:1px solid var(--green);color:var(--green)}
+#radio-bar #radio-prev,#radio-bar #radio-next{color:var(--cyan)}
+#radio-bar button:disabled{opacity:.45;cursor:default}
+#radio-bar button:disabled:hover{color:inherit;background:none}
+#radio-bar[data-phase="announcing"] .radio-now,#radio-bar[data-phase="crossfading"] .radio-now{color:var(--green)}
+#radio-bar .radio-now{color:var(--muted);flex:1 1 160px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#radio-bar #radio-pls{color:var(--cyan)}
 """
 os.makedirs(os.path.join(SRC, "assets"), exist_ok=True)
 with open(os.path.join(SRC, "assets/style.css"), "w") as f:
@@ -1403,14 +1567,16 @@ def track_li(t, search_extra, show_artist=False):
     year_attr = f' data-year="{esc(str(t["year"]))}"' if t.get("year") else ""
     track_attr = f' data-track="{esc(str(t["track_number"]))}"' if t.get("track_number") else ""
     cover_attr = f' data-cover="{esc(t["cover_url"])}"' if t.get("cover_url") else ""
+    created_attr = f' data-created="{esc(str(t["created_at"]))}"' if t.get("created_at") else ""
     on_suno = '<span class="on-suno" title="also on suno">on suno</span>' if t.get("suno_clip_id") else ""
     artist = f'<span class="t-artist">{esc(t["artist"])}</span>' if show_artist else ""
     cls = "t has-artist" if show_artist else "t"
+    alias = search_alias(t["artist"], t.get("account"))
     return (
-        f'<li data-title="{esc(t["title"].lower())} {esc(search_extra.lower())}">'
+        f'<li data-title="{esc(t["title"].lower())} {esc(search_extra.lower())}{alias}">'
         f'<a class="{cls}" href="/track/{t["slug"]}/" data-id="{esc(t["id"])}" '
         f'data-url="{esc(t["audio_url"])}" data-dur="{t["duration_ms"]}" data-artist="{esc(t["artist"])}" '
-        f'data-source="{src}"{suno_attr}{added_attr}{short_attr}{album_attr}{year_attr}{track_attr}{cover_attr}>'
+        f'data-source="{src}"{suno_attr}{added_attr}{short_attr}{album_attr}{year_attr}{track_attr}{cover_attr}{created_attr}>'
         f'<span class="t-title">{esc(t["title"])}</span>{artist}'
         f'<span class="src">{src}</span>{on_suno}'
         f'<span class="dur">[{dur(t["duration_ms"])}]</span></a></li>'
@@ -1418,8 +1584,8 @@ def track_li(t, search_extra, show_artist=False):
 
 
 # artists: one page per artist — soundcloud accounts, soundcloud /
-# youtube / suno uploaders from /add, plus ozmos as one artist for the
-# seed suno tracks (artist "ozmos"). keyed by artist name across ALL
+# youtube / suno uploaders from /add, plus ożmøs as one artist for the
+# seed suno tracks. keyed by artist name across ALL
 # tracks: the old filter (source != "suno") dropped added suno tracks
 # entirely, so a real artist who only arrives via a suno download got
 # no page at all. slugs must be unique.
@@ -1427,7 +1593,20 @@ artist_names = sorted({t["artist"] for t in tracks})
 artist_slug = {}
 _taken_slugs = set()
 for _a in artist_names:
-    _s = slugify(_a) or "artist"
+    # soundcloud display names keep their account slug as the page
+    # url (/artist/an-kal-x-bad/, not /artist/a-n-k-a-l-b-a-d/) —
+    # urls oz already has keep working. hgc is the exception: its
+    # page moved to /artist/hgc/ with the dec 17 rename. ożmøs
+    # keeps /artist/ozmos/ (slugify would drop the ø -> "ozms").
+    _accounts = {t["account"] for t in tracks
+                 if t["artist"] == _a and t.get("account")}
+    if _a == "ożmøs":
+        _s = "ozmos"
+    elif len(_accounts) == 1:
+        _acct = next(iter(_accounts))
+        _s = "hgc" if _acct == "888hgc" else _acct
+    else:
+        _s = slugify(_a) or "artist"
     _base, _n = _s, 2
     while _s in _taken_slugs:
         _s = f"{_base}-{_n}"
@@ -1435,7 +1614,7 @@ for _a in artist_names:
     _taken_slugs.add(_s)
     artist_slug[_a] = _s
 
-# every artist's tracks, in data.json order — for ozmos that is the
+# every artist's tracks, in data.json order — for ożmøs that is the
 # seed groups in order (v45 originals, then published), since the
 # combined list is ordered that way.
 artist_tracks = {}
@@ -1459,7 +1638,8 @@ for t in tracks:
 album_keys = sorted(albums.keys(), key=lambda k: (k[0].lower(), k[1].lower()))
 album_slug = {}
 for a, alb in album_keys:
-    base = slugify(a + " - " + alb)
+    # ożmøs albums keep their ozmos-… slugs (see artist slug above)
+    base = slugify(("ozmos" if a == "ożmøs" else a) + " - " + alb)
     slug = base
     n = 2
     while slug in album_slug.values():
@@ -1513,8 +1693,9 @@ def settings_markup():
 <h2>this device is oz</h2>
 <p class="sub" id="oz-status">not logged in as oz — plays from this browser count as a visitor, not as yours.</p>
 <form id="oz-login-form" class="login-form" method="post" action="/api/player/auth"><input type="text" name="username" autocomplete="username" value="oz" class="visually-hidden" aria-hidden="true" tabindex="-1" /><label for="oz-passcode">passcode</label><input id="oz-passcode" name="password" type="password" placeholder="passcode" autocomplete="current-password" aria-label="oz passcode" /> <button id="oz-login-btn" type="submit">log in as oz</button> <span class="sub" id="oz-msg"></span></form>
+<p><button id="oz-passkey-login" type="button">log in with passkey</button> <button id="oz-passkey-enroll" type="button">enroll a passkey</button> <span class="sub" id="oz-passkey-msg"></span></p>
 <p><button id="oz-logout" type="button" hidden>log out</button></p>
-<p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there.</p>
+<p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there, or a passkey enrolled here logs it in. enrolling a passkey needs the passcode above, or an already logged-in device.</p>
 </section>
 <section id="device-session">
 <h2>this device + sessions</h2>
@@ -1692,7 +1873,7 @@ def player_chrome():
 <div id="qs-backdrop" hidden></div>
 <div id="qsheet" hidden role="dialog" aria-label="queue">
 <div class="qs-handle"><button id="qs-close" type="button" aria-label="close queue"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button></div>
-<div class="qs-head"><h2>queue</h2><p class="sub" id="qs-now">nothing playing — tap a track to start.</p><button id="qs-open-player" type="button">open player</button></div>
+<div class="qs-head"><h2>queue</h2><p class="sub" id="qs-now">nothing playing — tap a track to start.</p><button id="qs-open-player" type="button">open player</button> <button id="qs-clear" type="button">clear upcoming</button><div id="qs-sort"></div></div>
 <ul class="queue" id="qs-list"></ul>
 </div>
 <div id="ctx" hidden role="menu"></div>
@@ -1719,8 +1900,11 @@ def player_chrome():
 <script defer src="/assets/event-outbox.js"></script>
 <script defer src="/assets/offline.js"></script>
 <script defer src="/assets/audio-engine.js"></script>
+<script defer src="/assets/station.js"></script>
+<script defer src="/assets/track-sort.js"></script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
+<script defer src="/assets/passkey.js"></script>
 <script defer src="/assets/settings.js"></script>
 <script defer src="/assets/recaps.js"></script>
 <script defer src="/assets/now.js"></script>
@@ -1764,6 +1948,7 @@ settings_html = head("settings — la.playa", "tap behaviour and full-screen pla
 {site_header(with_more=True)}
 {filter_input()}
 <div id="spa-content">
+<p><a href="/">&larr; back to main</a></p>
 <h1>settings<span class="accent">_</span></h1>
 <p class="sub">saved on this device — they apply on the library and artist pages.</p>
 {settings_markup()}
@@ -1852,6 +2037,7 @@ remote_html = head("remote — la.playa", "control what's playing from your phon
 <div id="remote-auth">
 <p class="sub">log in as oz to send commands.</p>
 <form id="remote-auth-form" class="remote-row login-form" method="post" action="/api/player/auth"><input type="text" name="username" autocomplete="username" value="oz" class="visually-hidden" aria-hidden="true" tabindex="-1" /><label for="remote-passcode">passcode</label><input id="remote-passcode" name="password" type="password" placeholder="passcode" autocomplete="current-password" /><button id="remote-login-btn" type="submit">log in</button></form>
+<p><button id="remote-passkey-login" type="button">log in with passkey</button></p>
 <p class="sub" id="remote-auth-msg"></p>
 </div>
 <div id="remote-main" hidden>
@@ -1874,6 +2060,8 @@ remote_html = head("remote — la.playa", "control what's playing from your phon
 </div>
 <noscript><p class="sub">the remote needs javascript — the controls post commands to the playing session.</p></noscript>
 </main>
+<script src="/assets/api-base.js"></script>
+<script defer src="/assets/passkey.js"></script>
 <script defer src="/assets/remote.js"></script>
 </body>
 </html>
@@ -2100,13 +2288,15 @@ if os.path.exists(_index):
 # 1. BUILD_ID hashes the shell CODE (css/js/manifest/offline page/sw
 #    template), not data.json. a data-only rebuild must not churn the
 #    SW or re-precache the shell; library freshness rides the
-#    network-first pages cache + stale-while-revalidate data cache.
+#    network-first pages cache + network-first data cache.
 # 2. navigations are network-first with cache fallback, not
 #    cache-first: online always gets the fresh shell (never a stale
 #    shell against a new api), offline gets the last visited copy.
-# data.json (3.3 MB) is seeded into its stable cache at install
-# (best-effort) and revalidated SWR — it is not in the versioned shell
-# cache, so a code deploy never re-downloads it. fonts total 37 MB:
+# data.json (4+ MB) is seeded into its stable cache at install
+# (best-effort) and served network-first with a stale escape
+# (dec 18 2026; SWR left the registry one load behind ingests) —
+# it is not in the versioned shell cache, so a code deploy never
+# re-downloads it. fonts total 37 MB:
 # only gohufont (the default) is seeded; other families runtime-cache
 # on first use, capped. stage 3 adds laplaya-audio-v1 (explicit
 # downloads) — the activate cleanup already preserves that name.
@@ -2154,6 +2344,8 @@ SW_PRECACHE = [
     "/assets/themes-language.css",
     "/assets/living-background.css",
     "/assets/index-player.js",
+    "/assets/station.js",
+    "/assets/track-sort.js",
     "/assets/appearance.js",
     "/assets/event-outbox.js",
     "/assets/offline.js",
@@ -2162,6 +2354,7 @@ SW_PRECACHE = [
     "/assets/glyph-field.js",
     "/assets/living-background.js",
     "/assets/add.js",
+    "/assets/passkey.js",
     "/assets/settings.js",
     "/assets/recaps.js",
     "/assets/now.js",
@@ -2202,13 +2395,16 @@ SW_TEMPLATE = r"""// la.playa service worker — offline app shell (stage 2, Dec
 // - shell code (precached css/js/icons): cache-first from the
 //   versioned shell cache. BUILD_ID is a hash of the shell code, so
 //   library-only rebuilds (the 15-min cron) don't churn the worker.
-// - /data.json: stale-while-revalidate from a stable cache.
-//   /data.json?fresh=1 is the skew escape hatch: network-first,
-//   stored back under the canonical key, cached copy only if the
-//   network fails. navigations are network-first, so after a cron
-//   rebuild the html can name a just-added artist while the SWR
-//   registry still predates it (expand -> "no tracks here", dec 11
-//   2026); the client retries once through ?fresh=1 on a miss.
+// - /data.json: network-first with a stale escape (oz dec 18
+//   2026): the network copy wins when it answers within
+//   DATA_TIMEOUT_MS, a slow network serves the cached copy and
+//   still refreshes it in the background, offline serves cache.
+//   plain SWR left the registry one load behind every ingest —
+//   html is network-first, so a just-added track showed in rows
+//   but not in search/playlists/expansion until the next load
+//   (the ?fresh=1 retry only fires on an expand/track miss).
+//   /data.json?fresh=1 stays network-first with no timeout,
+//   stored back under the canonical key.
 // - cover art (audio origin, images only): cache-first, capped.
 // - fonts: cache-first, capped; only gohufont is seeded (37 MB total
 //   across families — the rest cache on first use).
@@ -2390,9 +2586,51 @@ function staleWhileRevalidate(request, cacheName, event) {
   });
 }
 
-// /data.json?fresh=1 — see header. network-first; the fresh copy is
-// stored under the canonical /data.json key so later SWR reads are
-// current too. offline, the cached copy answers (no worse than SWR).
+// /data.json — see header. network-first, stale escape after
+// DATA_TIMEOUT_MS; the network copy is stored under the canonical
+// key either way, so a slow load still leaves the cache current
+// for the next one. no cache + network failure rejects, exactly
+// like a plain fetch would.
+var DATA_TIMEOUT_MS = 2000;
+function dataNetworkFirst(request, event) {
+  var network = fetch('/data.json', { cache: 'no-store' })
+    .then(function (response) {
+      if (response && response.ok) {
+        var copy = response.clone();
+        caches.open(DATA_CACHE).then(function (cache) {
+          return cache.put('/data.json', copy);
+        }).catch(function () { return null; });
+      }
+      return response;
+    });
+  event.waitUntil(network.catch(function () { return null; }));
+  return caches.open(DATA_CACHE).then(function (cache) {
+    return cache.match('/data.json');
+  }).then(function (cached) {
+    if (!cached) return network;
+    return new Promise(function (resolve) {
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (!settled) { settled = true; resolve(cached); }
+      }, DATA_TIMEOUT_MS);
+      network.then(function (response) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(response && response.ok ? response : cached);
+      }, function () {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(cached);
+      });
+    });
+  });
+}
+
+// /data.json?fresh=1 — see header. network-first, no timeout; the
+// fresh copy is stored under the canonical /data.json key so later
+// reads are current too. offline, the cached copy answers.
 function freshData(request) {
   return fetch('/data.json', { cache: 'no-store' }).then(function (response) {
     if (response && response.ok) {
@@ -2514,7 +2752,7 @@ self.addEventListener('fetch', function (event) {
     if (url.searchParams.get('fresh') === '1') {
       event.respondWith(freshData(request));
     } else {
-      event.respondWith(staleWhileRevalidate(request, DATA_CACHE, event));
+      event.respondWith(dataNetworkFirst(request, event));
     }
     return;
   }

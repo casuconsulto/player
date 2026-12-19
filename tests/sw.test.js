@@ -24,6 +24,7 @@ function loadSW() {
     claimed: false,
     caches: new Map(), // name -> Map(key -> {status, body, type, redirected})
     redirects: new Set(), // urls whose fetch answers redirected (safari poison)
+    fetchDelayMs: 0, // slow-network simulation (data.json stale escape)
   };
 
   function keyOf(request) {
@@ -79,6 +80,10 @@ function loadSW() {
       Object.defineProperty(r, 'redirected', { value: true });
       Object.defineProperty(r, 'url', { value: url + '?landed=1' });
     }
+    if (state.fetchDelayMs) {
+      return new Promise((resolve) =>
+        setTimeout(() => resolve(r), state.fetchDelayMs));
+    }
     return Promise.resolve(r);
   }
   class FakeRequest {
@@ -95,9 +100,11 @@ function loadSW() {
     skipWaiting: () => { state.skipWaiting = true; return Promise.resolve(); },
     clients: { claim: () => { state.claimed = true; return Promise.resolve(); } },
   };
-  vm.runInNewContext(code, {
-    self, caches, fetch: mockFetch, Request: FakeRequest, Response, Headers, URL, console,
-  });
+  const context = {
+    self, caches, fetch: mockFetch, Request: FakeRequest, Response,
+    Headers, URL, console, setTimeout, clearTimeout,
+  };
+  vm.runInNewContext(code, context);
 
   async function dispatch(type, request) {
     const event = {
@@ -120,7 +127,7 @@ function loadSW() {
       { url: new URL(url, ORIGIN).href, method: 'GET', mode: 'cors', destination: '' },
       opts || {});
   }
-  return { state, dispatch, req, code };
+  return { state, dispatch, req, code, context };
 }
 
 test('build products carry the stage-2 wiring', async () => {
@@ -231,21 +238,42 @@ test('unvisited route offline: navigate gets offline.html, spa fetch 504', async
   assert.strictEqual(r.response.status, 504);
 });
 
-test('shell assets cache-first; data.json stale-while-revalidate', async () => {
-  const { state, dispatch, req } = loadSW();
+test('shell assets cache-first; data.json network-first (oz dec 18)', async () => {
+  const { state, dispatch, req, context } = loadSW();
   await dispatch('install');
   state.fetchLog.length = 0;
   let r = await dispatch('fetch', req('/assets/index-player.js', { destination: 'script' }));
   assert.ok(r.intercepted);
   assert.strictEqual(state.fetchLog.length, 0, 'shell asset from cache, no network');
-  // data.json: cached copy returned, background fetch refreshes
+  // data.json: network copy wins over the stale cache on the FIRST
+  // load after an ingest (SWR left the registry one load behind),
+  // and the cache is refreshed under the canonical key.
   state.caches.get('laplaya-data-v1').set(ORIGIN + '/data.json',
     { status: 200, body: 'stale-data' });
   r = await dispatch('fetch', req('/data.json'));
-  assert.strictEqual(await r.response.text(), 'stale-data');
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/data.json',
+    'fresh copy from network, not the stale cache');
   assert.strictEqual(
     state.caches.get('laplaya-data-v1').get(ORIGIN + '/data.json').body,
-    'net:' + ORIGIN + '/data.json', 'revalidated in background');
+    'net:' + ORIGIN + '/data.json', 'cache refreshed');
+  // slow network: stale escape after DATA_TIMEOUT_MS, cache still
+  // refreshes in the background for the next load.
+  context.DATA_TIMEOUT_MS = 20;
+  state.fetchDelayMs = 120;
+  state.caches.get('laplaya-data-v1').set(ORIGIN + '/data.json',
+    { status: 200, body: 'stale-data' });
+  r = await dispatch('fetch', req('/data.json'));
+  assert.strictEqual(await r.response.text(), 'stale-data',
+    'slow network serves the cached copy');
+  assert.strictEqual(
+    state.caches.get('laplaya-data-v1').get(ORIGIN + '/data.json').body,
+    'net:' + ORIGIN + '/data.json', 'background refresh still lands');
+  // offline: cached copy answers instead of failing.
+  state.fetchDelayMs = 0;
+  state.online = false;
+  r = await dispatch('fetch', req('/data.json'));
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + '/data.json',
+    'offline falls back to cache');
 });
 
 test('data.json?fresh=1 bypasses stale cache, re-seeds canonical key', async () => {

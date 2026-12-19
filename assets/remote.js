@@ -6,7 +6,8 @@
 // from GET /api/player/now, the same endpoint the /now/ badge reads.
 //
 // oz-only: a passcode (POST /api/player/auth, same flow as
-// /settings/) mints a token into localstorage player:ozToken; every
+// /settings/) or a passkey (assets/passkey.js) mints a token into
+// localstorage player:ozToken; every
 // command POST carries it, and a 401 (expired/revoked token) drops
 // back to the passcode entry. the state poll is public and works
 // without a token — only commands need one. no audio element here:
@@ -202,6 +203,21 @@
           .catch(function () {
             if (msg) msg.textContent = 'login failed — try again.';
           });
+      });
+    }
+    // passkey login (dec 17, 2026): same token as the passcode,
+    // which stays right above as the fallback.
+    var pkBtn = $('remote-passkey-login');
+    if (pkBtn) {
+      if (!(window.__playerPasskey && window.__playerPasskey.supported())) pkBtn.hidden = true;
+      else pkBtn.addEventListener('click', function () {
+        if (msg) msg.textContent = 'waiting for your passkey\u2026';
+        window.__playerPasskey.login().then(function () {
+          if (msg) msg.textContent = '';
+          showMain();
+        }).catch(function (e) {
+          if (msg) msg.textContent = (e && e.message) || 'passkey login failed — the passcode still works.';
+        });
       });
     }
     var logoutBtn = $('remote-logout');

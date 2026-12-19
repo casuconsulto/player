@@ -28,13 +28,13 @@
   if (!audio) return;
   var trackId = document.body.getAttribute('data-track-id');
   var durationMs = parseInt(document.body.getAttribute('data-duration-ms') || '0', 10);
-  // track pages are direct-link entries by definition — a listen that
-  // starts here is a visitor listen, so its events carry via:'share'
-  // and stay out of oz's personal stats (same rule as the shell in
-  // assets/index-player.js). the check is the same shape as the
-  // shell's, so this file still does the right thing if it ever loads
-  // elsewhere; no sessionStorage here — a track page is one load, one
-  // track, no spa navigation.
+  // track pages are direct-link entries by definition — a visitor
+  // listen that starts here carries via:'share' and stays out of
+  // oz's personal stats, but login identity wins over the entry
+  // url (oz dec 19 2026, same rule as the shell in
+  // assets/index-player.js): with an oz token held, no via is
+  // stamped and the listen counts personal. no sessionStorage
+  // here — a track page is one load, one track, no spa navigation.
   var playingParam = '';
   try { playingParam = new URLSearchParams(window.location.search).get('playing') || ''; } catch (e) { playingParam = ''; }
   var viaShare = /^\/(listen|playlist|track)\//.test(window.location.pathname || '') || !!playingParam;
@@ -73,6 +73,11 @@
     } catch (e) { /* private mode */ }
     return f;
   }
+  function eventVia() {
+    var tok = '';
+    try { tok = window.localStorage.getItem(OZ_TOKEN_KEY) || ''; } catch (e) {}
+    return viaShare && !tok ? 'share' : undefined;
+  }
   var logged = false;
   var listened = 0; // raw seconds actually played this page load
   var reported = 0; // seconds already sent to the server
@@ -102,7 +107,7 @@
     if (window.PlayerEvents) {
       window.PlayerEvents.record({
         type: 'listen', track_id: trackId, listened_seconds: delta,
-        via: viaShare ? 'share' : undefined,
+        via: eventVia(),
       });
     }
   }
@@ -125,7 +130,7 @@
     if (window.PlayerEvents) {
       window.PlayerEvents.record({
         type: 'play', track_id: trackId, listened_seconds: delta,
-        via: viaShare ? 'share' : undefined,
+        via: eventVia(),
       });
     }
   }

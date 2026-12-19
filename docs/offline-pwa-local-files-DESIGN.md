@@ -24,7 +24,9 @@ data-only rebuild must not churn the worker or re-precache ~420 KB
 of shell; (b) navigations are network-first with last-visited
 fallback, not cache-first — online never sees a stale shell against
 a new api. data.json (3.3 MB) is seeded best-effort into a stable
-cache at install and revalidated stale-while-revalidate, not
+cache at install and served network-first with a 2s stale escape
+(dec 18 2026 — SWR left the registry one load behind ingests;
+slow/offline still serves the cached copy), not
 precached into the versioned shell. fonts total 37 MB: only
 gohufont seeded, other families runtime-cache capped at 40. cover
 art cache-first capped at 300, visited pages capped at 200, theme
@@ -157,9 +159,11 @@ browse offline is the library you already visited.
   if both fail, the SW serves a minimal offline fallback page (static,
   built by `build.py`, explaining the player is offline and linking
   `/offline/`).
-- `/data.json`: stale-while-revalidate while online (fresh data on the
-  next visit, last-known data offline). a stale library offline is
-  acceptable — it is the last-known library, and the page says so.
+- `/data.json`: network-first while online, stale escape after 2s
+  (dec 18 2026; stale-while-revalidate left the registry one load
+  behind every ingest), last-known data offline. a stale library
+  offline is acceptable — it is the last-known library, and the
+  page says so.
 - `audio.casuconsulto.click` audio: **only** serve from `laplaya-audio-v1`
   when the request URL is in the cache; otherwise pass through to the
   network untouched. never opportunistically cache played audio (§3).

@@ -69,6 +69,26 @@
       "destination": "/api/player/router?route=auth"
     },
     {
+      "source": "/api/player/auth/validate",
+      "destination": "/api/player/router?route=auth&sub=validate"
+    },
+    {
+      "source": "/api/player/auth/passkey/options",
+      "destination": "/api/player/router?route=passkey&sub=options"
+    },
+    {
+      "source": "/api/player/auth/passkey/enroll/options",
+      "destination": "/api/player/router?route=passkey&sub=enroll-options"
+    },
+    {
+      "source": "/api/player/auth/passkey/enroll",
+      "destination": "/api/player/router?route=passkey&sub=enroll"
+    },
+    {
+      "source": "/api/player/auth/passkey",
+      "destination": "/api/player/router?route=passkey"
+    },
+    {
       "source": "/api/player/command",
       "destination": "/api/player/router?route=command"
     },
@@ -127,6 +147,30 @@
     {
       "destination": "/now/index.html",
       "source": "/now/:id"
+    },
+    {
+      "source": "/api/player/radio.pls",
+      "destination": "/api/player/router?route=radio&sub=pls"
+    },
+    {
+      "source": "/api/player/radio.mp3",
+      "destination": "/api/player/router?route=radio&sub=mp3"
+    },
+    {
+      "source": "/api/player/radio.json",
+      "destination": "/api/player/router?route=station"
+    },
+    {
+      "source": "/api/player/station.json",
+      "destination": "/api/player/router?route=station"
+    },
+    {
+      "source": "/api/player/radio/queue-next",
+      "destination": "/api/player/router?route=station&sub=queue-next"
+    },
+    {
+      "source": "/api/player/radio/queue",
+      "destination": "/api/player/router?route=station&sub=queue"
     }
   ],
   "headers": [

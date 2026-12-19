@@ -45,6 +45,8 @@
 // a visitor session. the token itself is never stored on an event —
 // only the boolean `oz: true` marker, for auditability.
 
+const crypto = require('crypto');
+
 const MAX_BODY_BYTES = 256 * 1024;
 const PLAYS_KEY = 'player:plays';
 const PLAYS_READ_CAP = 20000;
@@ -55,6 +57,8 @@ const NOW_PREFIX = 'player:now:';
 const CMD_OZ_KEY = 'player:cmd:oz';
 const CMD_RESULT_PREFIX = 'player:cmd-result:'; // approval/dialogue answers, SET EX 600 (see _command.js)
 const EVENT_ID_PREFIX = 'player:event-id:'; // dedupe marks, SET NX EX 90d (see _events.js)
+const PASSKEY_CREDENTIALS_KEY = 'player:passkey:credentials'; // json registry (see _passkey.js)
+const PASSKEY_CHALLENGE_PREFIX = 'player:passkey:challenge:'; // sha256(challenge) -> json, EX 300, GETDEL
 const CMD_MAX_AGE_MS = 60 * 1000; // a pending command older than ~60s is stale, never delivered
 const OZ_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days
 const NOW_STALE_MS = 90 * 1000; // no heartbeat for ~90s: not playing
@@ -80,6 +84,73 @@ async function validateOzToken(token) {
   } catch (e) {
     return false;
   }
+}
+
+// scoped machine credentials for the command channel (POST only
+// in _command; the command key also covers the radio queue-next
+// intent, dec 17 2026 — same auth, one implementation). env
+// unset/empty disables a key entirely: an absent key must never
+// match an absent env.
+//   PLAYER_COMMAND_KEY — mcp/agent surface; entries origin=mcp,
+//     approval-carded by the desktop daemon.
+//   PLAYER_TCPBOT_KEY — tcpbot :music relay (oz dec 17 2026
+//     14:28 cst: "music requests no approval relay api same
+//     daemon"); entries origin=remote via=tcpbot, never carded,
+//     music commands only (enforced in _command). separate key
+//     so tcpbot never holds the mcp credential (or oz's token)
+//     and either can rotate without touching the other.
+function validScopedKey(req, body, envName, bodyField) {
+  const expected = process.env[envName] || '';
+  if (!expected) return false;
+  let presented = '';
+  const auth = req && req.headers
+    && (req.headers.authorization || req.headers.Authorization);
+  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
+    presented = auth.slice('Bearer '.length);
+  } else if (body && typeof body[bodyField] === 'string') {
+    presented = body[bodyField];
+  }
+  if (!presented) return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function validCommandKey(req, body) {
+  return validScopedKey(req, body, 'PLAYER_COMMAND_KEY', 'command_key');
+}
+
+function validTcpbotKey(req, body) {
+  return validScopedKey(req, body, 'PLAYER_TCPBOT_KEY', 'tcpbot_key');
+}
+
+// oz passcode check, shared by _auth (passcode login) and _passkey
+// (enrollment bootstrap gate) so the two can never drift.
+// -> 'ok' | 'wrong' | 'unconfigured' (env hash missing).
+function checkPasscode(passcode) {
+  const want = (process.env.PLAYER_OZ_PASSCODE_HASH || '').trim().toLowerCase();
+  if (!want) return 'unconfigured';
+  const given = String(passcode || '');
+  if (!given) return 'wrong';
+  const got = crypto.createHash('sha256').update(given, 'utf8').digest('hex');
+  if (got.length !== want.length) return 'wrong';
+  return crypto.timingSafeEqual(Buffer.from(got, 'utf8'), Buffer.from(want, 'utf8'))
+    ? 'ok' : 'wrong';
+}
+
+// mint the oz session token every login path returns (passcode and
+// passkey mint the SAME token shape into the SAME store key).
+// caller checks kvConfigured() first. -> { token, expires_at }
+async function mintOzToken() {
+  const token = crypto.randomBytes(24).toString('hex');
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + OZ_TOKEN_TTL_SECONDS * 1000).toISOString();
+  await kv('SET', SESSIONS_PREFIX + token, JSON.stringify({
+    created_at: now.toISOString(),
+    expires_at: expiresAt,
+  }), 'EX', String(OZ_TOKEN_TTL_SECONDS));
+  return { token, expires_at: expiresAt };
 }
 
 function kvConfig() {
@@ -147,8 +218,10 @@ module.exports = {
   MAX_BODY_BYTES, PLAYS_KEY, PLAYS_READ_CAP,
   SESSIONS_PREFIX, HANDOFF_PREFIX, NOW_OZ_KEY, NOW_PREFIX,
   CMD_OZ_KEY, CMD_RESULT_PREFIX, CMD_MAX_AGE_MS, EVENT_ID_PREFIX,
+  PASSKEY_CREDENTIALS_KEY, PASSKEY_CHALLENGE_PREFIX,
   OZ_TOKEN_TTL_SECONDS, NOW_STALE_MS,
-  isSid, validateOzToken,
+  isSid, validateOzToken, validCommandKey, validTcpbotKey,
+  checkPasscode, mintOzToken,
   kv, kvPipeline, kvConfigured,
   sendJson, sendError, readJson,
 };

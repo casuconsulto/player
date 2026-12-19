@@ -48,6 +48,12 @@ written (back-compat readers: /np, remote readout fallback).
 - `broadcast` — every oz session polling.
 - absent — back-compat default: most recently active oz session
   overall. (today: whoever polls first. with one session, identical.)
+  activity means heartbeat recency, poll recency only as tiebreak
+  (oz dec 17 2026): `poll_seen` is presence, not activity — the
+  desktop daemon polls every ~2s forever, so counting poll
+  freshness as activity made desktop permanently "most recent"
+  and untargeted play landed there while oz played on web. a
+  session that has never heartbeated sorts below any that has.
 
 resolution happens at POST time against the registry and is stamped
 on the queue entry (`target_sid`, or `broadcast: true`); the response

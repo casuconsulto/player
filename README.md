@@ -11,6 +11,18 @@ web media player for oz's own music. every play tracked, year-end recaps.
   downloads what's missing from the committed suno-covers.json cache
   and uploads it to ec2 — the build reads the manifest only, never
   fetches art itself. a track with no art keeps the placeholder.
+- soundcloud names + art (dec 18, 2026): every soundcloud track —
+  oz's own seed accounts and other folks alike — shows the
+  account's actual display name (Morbid, dade, êrãsêr), not the
+  url slug, and track art is backfilled (account avatar where a
+  track has none, marked in the manifest). fetch-soundcloud-meta.py
+  oEmbeds every track/account into the committed
+  soundcloud-meta.json + soundcloud/covers/&lt;sc_id&gt;.jpg on the
+  audio host; build.py reads the manifest only. the slug rides
+  along as `account` (playlist ids, mine/other-folks, search
+  alias, artist page url). embed-soundcloud-id3.py writes the
+  same name + art into the mp3s' ID3 on ec2, so tag-reading
+  players agree with the library.
 - no videos, no unpublished suno, no drive files, no gemini descriptions
 - a play counts once you've listened for 30 seconds (or heard the whole
   track, for tracks under 30s) — seeking past 30 seconds does not count.
@@ -145,7 +157,8 @@ happened. stage 2 (Dec 11, 2026): service worker app shell — /sw.js
 precaches the shell code (cache-first, versioned by a hash of the code,
 so library-only cron rebuilds don't churn it), navigations are
 network-first with last-visited fallback + /offline.html for unvisited
-routes, data.json is stale-while-revalidate, cover art and fonts
+routes, data.json is network-first with a 2s stale escape (dec 18
+2026; SWR left the registry one load behind ingests), cover art and fonts
 cache-first capped, theme selector stale-while-revalidate. /api/* and
 the 343 iframe are never intercepted. stage 3 (Dec 11, 2026):
 explicit per-track/playlist/artist/album downloads (context menu,
@@ -170,6 +183,22 @@ skips unsaved tracks with a toast instead of stalling.
 - POST /api/player/listen { track_id, listened_seconds } — log a listen-time delta
 - GET /api/player/stats?year=2026|all — totals, top tracks/artists, by day
 - POST /api/player/auth { passcode } — log a device in as oz (returns a 30-day token)
+- POST /api/player/auth/validate { oztoken } — 200 { ok } if the token is a
+  live oz session, else 401; sibling services (pond /add login) trade a
+  passkey-minted token for their own session through this
+- POST /api/player/auth/passkey/options — webauthn login options
+  { challenge, rp_id, allow_credentials, timeout } (b64url)
+- POST /api/player/auth/passkey { credential_id, client_data_json,
+  authenticator_data, signature } — passkey login, returns the same
+  30-day token as the passcode (which stays as the fallback)
+- POST /api/player/auth/passkey/enroll/options + /enroll — enroll a
+  passkey, gated by { passcode } or a logged-in device's { oztoken };
+  /settings/ has both buttons, /remote/ has passkey login. rp_id is
+  the web player host, tunes.casuconsulto.click (preview/localhost
+  origins get their own rp from the allowlist in _passkey.js;
+  PLAYER_PASSKEY_ORIGINS overrides). ES256/EdDSA/RS256, attestation
+  none + packed self, UP+UV required. on the api box the same routes
+  live under /player/auth/passkey/… (assets/api-base.js rewrites).
 - POST /api/player/now { track_id, is_playing, position, duration, started_at, cover_url, listen_url } — now-playing heartbeat
 - GET /api/player/now — oz's now-playing (track incl. cover_url + listen_url, is_playing, started_at, position, duration, last_seen, stale)
 - GET /api/player/now?session=<sid> — one fingerprint session's now-playing, same shape
@@ -182,7 +211,10 @@ skips unsaved tracks with a toast instead of stalling.
 kv keys (shared hardchats-kv store, `player:` prefix): `player:plays`
 (play + listen events, newest first), `player:playlist_ids` (playlist
 ids, newest first), `player:playlist:<id>` (json playlist),
-`player:sessions:<token>` (oz login token, ex 30 days), `player:now:oz`
+`player:sessions:<token>` (oz login token, ex 30 days),
+`player:passkey:credentials` (passkey registry json) +
+`player:passkey:challenge:<sha256>` (single-use challenges, ex 300s),
+`player:now:oz`
 (oz's now-playing state), `player:now:<sid>` (one fingerprint
 session's now-playing state). identity: every browser sends a
 fingerprint `sid` (localstorage player:session) with every

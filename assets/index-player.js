@@ -180,6 +180,7 @@
       // data-* attrs when build.py knows them; lyrics are too big for
       // attrs and arrive via /data.json (lyricsById) instead.
       year: a.getAttribute('data-year') || '',
+      createdAt: a.getAttribute('data-created') || '',
       trackNumber: a.getAttribute('data-track') || '',
       // opaque short id (data-short, 8-char base62 of the semantic
       // id): the compact /listen/<short>/ link. the client never
@@ -212,6 +213,7 @@
       existing.onSuno = t.onSuno;
       existing.added = t.added;
       if (t.year) existing.year = t.year;
+      if (t.createdAt) existing.createdAt = t.createdAt;
       if (t.trackNumber) existing.trackNumber = t.trackNumber;
       existing.shortId = t.shortId;
       existing.local = t.local;
@@ -282,6 +284,7 @@
   var qsBackdrop = document.getElementById('qs-backdrop');
   var qsClose = document.getElementById('qs-close');
   var qsOpenPlayer = document.getElementById('qs-open-player');
+  var qsClear = document.getElementById('qs-clear');
   var qsNow = document.getElementById('qs-now');
   var qsList = document.getElementById('qs-list');
   var navQueue = document.getElementById('nav-queue');
@@ -322,6 +325,23 @@
   var shuffleOn = false;
   var baseQueue = null; // queue order before shuffle, restored on toggle-off
   var repeatMode = 'off'; // off | all | one
+  // sort options (oz dec 17): library/playlist + queue, persisted
+  // per surface like the tap settings. pure logic: track-sort.js.
+  function loadSortPref(key) {
+    try {
+      var raw = window.localStorage.getItem(key);
+      return window.TrackSort
+        ? TrackSort.normalize(raw ? JSON.parse(raw) : null)
+        : { field: 'none', dir: 'asc' };
+    } catch (e) { return { field: 'none', dir: 'asc' }; }
+  }
+  var sortPref = loadSortPref('player:sort');
+  var queueSortPref = loadSortPref('player:queueSort');
+  // queue multi-select (oz dec 17): shift/ctrl-click queue rows,
+  // Delete removes. keys are "idx:id" so a stale selection from
+  // before a queue change can't delete the wrong track.
+  var queueSelected = {};
+  var queueSelectAnchor = -1;
   var selecting = false;
   var selected = {};   // id -> true, in multi-select mode
   var lpTimer = null;  // long-press timer
@@ -431,11 +451,24 @@
     nbQpos.textContent = (queuePos + 1) + ' / ' + queue.length;
     nbQpos.hidden = false;
   }
+  // play() with the rejection surfaced, never swallowed: a first
+  // tap that the browser blocks (autoplay policy, interrupted
+  // load) used to read as a dead play button — no sound, no
+  // message (malcom dec 19 2026). icons resync from the element.
+  function playDeck() {
+    var p;
+    try { p = audio.play(); } catch (e) { p = Promise.reject(e); }
+    if (p && p.catch) p.catch(function () {
+      updatePlayIcons();
+      showToast('play was blocked — tap play again');
+    });
+    return p;
+  }
   function toggle() {
     if (!currentId) return;
     if (audio.paused) {
       if (window.PlayerAudio) window.PlayerAudio.ensureDeck(audio, 'play toggle');
-      audio.play().catch(function () {});
+      playDeck();
     } else {
       cancelFade(); // pausing mid-fade ends the fade, incoming stays
       audio.pause();
@@ -451,19 +484,19 @@
   }
 
   // ---- shared-session flag -------------------------------------------
-  // entry-based: there is no login on play events, so the url you came
-  // in on is the only honest signal. a session that starts on a direct
-  // link (/listen/, /playlist/, /track/, or ?playing=<id>) is a visitor
-  // session: its play events and listen deltas carry via:'share' and
-  // stay out of oz's personal stats (the server splits them into a
-  // separate `shared` segment). the flag lives in memory for the
-  // session — it survives spa navigation from a share page into the
-  // library — and in sessionStorage as belt-and-braces for a refresh.
-  // a session never flips from shared to personal mid-way; a fresh
-  // load of / in a new tab starts personal.
-  // tradeoff, by design: if oz himself opens his own share link and
-  // listens, that listen lands in the shared bucket, not his personal
-  // stats. listening via the library always counts as personal.
+  // entry-based visitor signal, subordinate to login identity
+  // (oz dec 19 2026: undo the play-url segregation — who is logged
+  // in decides whose listen it is, not which url they came in on).
+  // a session that starts on a direct link (/listen/, /playlist/,
+  // /track/, or ?playing=<id>) carries via:'share' on its play
+  // events and listen deltas ONLY while no oz token is held: a
+  // visitor through a share link stays in the server's `shared`
+  // segment, but oz opening his own share link on a logged-in
+  // device counts personal, and logging in mid-session flips
+  // later events personal too. the flag lives in memory for the
+  // session — it survives spa navigation from a share page into
+  // the library — and in sessionStorage as belt-and-braces for a
+  // refresh; eventVia() re-checks the token at record time.
   var SHARED_KEY = 'player:viaShare';
   var viaShare = false;
   try {
@@ -477,6 +510,12 @@
     if (viaShare) {
       try { window.sessionStorage.setItem(SHARED_KEY, '1'); } catch (e) { /* private mode */ }
     }
+  }
+  // the via stamped on an event right now: share-entry AND not
+  // logged in as oz. ozToken is a hoisted function declaration
+  // below, so calling it here is safe.
+  function eventVia() {
+    return viaShare && !ozToken() ? 'share' : undefined;
   }
 
   // ---- identity (fingerprint + oz login) ---------------------------
@@ -635,7 +674,7 @@
       var lt = tracks[currentId];
       window.PlayerEvents.record({
         type: 'listen', track_id: currentId, listened_seconds: delta,
-        via: viaShare ? 'share' : undefined,
+        via: eventVia(),
         title: lt && lt.local ? lt.title : undefined,
         artist: lt && lt.local ? lt.artist : undefined,
       });
@@ -652,7 +691,7 @@
       var pt = tracks[currentId];
       window.PlayerEvents.record({
         type: 'play', track_id: currentId, listened_seconds: delta,
-        via: viaShare ? 'share' : undefined,
+        via: eventVia(),
         title: pt && pt.local ? pt.title : undefined,
         artist: pt && pt.local ? pt.artist : undefined,
       });
@@ -718,6 +757,19 @@
       shuffle: shuffleOn,
       repeat: repeatMode,
     };
+    // next_track_id (dec 17 2026): what a skip/crossfade will take,
+    // so the radio station can pre-generate the dj announce and
+    // resolve action:'next' intents. repeat-one announces nothing.
+    var nextId = null;
+    if (repeatMode !== 'one' && queuePos >= 0) {
+      if (queuePos + 1 < queue.length) nextId = queue[queuePos + 1];
+      else if (repeatMode === 'all' && queue.length > 1) nextId = queue[0];
+    }
+    if (nextId && nextId !== currentId && tracks[nextId]) {
+      payload.next_track_id = nextId;
+      payload.next_title = tracks[nextId].title;
+      payload.next_artist = tracks[nextId].artist;
+    }
     var idf = identityFields();
     payload.sid = idf.sid;
     payload.device_class = device.device_class;
@@ -921,7 +973,7 @@
         renderFS();
         postNowPlaying(false);
         postLaPlayaState();
-        audio.play().catch(function () {});
+        playDeck();
         if (window.PlayerAudio.fade(outgoing, incoming, xf.secs)) {
           fading = { outEl: outgoing, timer: setTimeout(function () {
             fading = null;
@@ -958,7 +1010,7 @@
     renderFS();
     postNowPlaying(false);
     postLaPlayaState();
-    if (autoplay) audio.play().catch(function () {});
+    if (autoplay) playDeck();
   }
   // the "view" a tapped track sits in: the list its row belongs to —
   // a section group, an artist page, the files list, a playlist, or an
@@ -984,9 +1036,24 @@
     queuePos = 0;
     baseQueue = null;
     shuffleOn = false;
+    // stream mode + oz token: play-track intent carrying the new
+    // local queue (queue_tracks + queue_index 0); the station
+    // adopts it and switches with announce+crossfade. no token:
+    // existing direct behavior stands (visitor tap plays direct).
+    if (stationControl()) {
+      renderQueueSheet();
+      updateNbQpos();
+      radioSendIntent('play-track', { targetId: id, targetIdx: 0 });
+      return;
+    }
     loadTrack(id, true);
   }
   function handleTap(id, alt) {
+    // double-clicking (or tapping) the currently playing track
+    // resumes it — never queues a new copy, never restarts the
+    // queue (oz dec 17). first click must already resume, or the
+    // double-click's first half does the damage.
+    if (isCurrentTrack(id)) { resumeCurrent(); return; }
     // alt (ctrl/cmd-click on desktop) always does the other action.
     var mode = alt ? (settings.tap === 'add' ? 'replace' : 'add') : settings.tap;
     if (mode === 'add') {
@@ -1000,11 +1067,34 @@
   }
   function playNextItem(id) {
     // context menu "play next": right after the current track.
+    if (stationControl()) {
+      if (queuePos < 0) { playFromList(id); return; }
+      queue.splice(queuePos + 1, 0, id);
+      renderFS();
+      renderQueueSheet();
+      radioSendIntent('queue-next', { tracks: [id] });
+      return;
+    }
     if (!currentId) { playFromList(id); return; }
     queue.splice(queuePos + 1, 0, id);
     renderFS();
   }
   function addToQueue(id) {
+    if (stationControl()) {
+      if (queuePos < 0 && !(stationState && stationState.current)) {
+        queue = [id];
+        queuePos = 0;
+        renderQueueSheet();
+        updateNbQpos();
+        radioSendIntent('play-track', { targetId: id, targetIdx: 0 });
+        return;
+      }
+      queue.push(id);
+      renderFS();
+      renderQueueSheet();
+      radioSendIntent('queue-add', { tracks: [id] });
+      return;
+    }
     if (!currentId) {
       queue = [id];
       queuePos = 0;
@@ -1015,6 +1105,7 @@
     renderFS();
   }
   function playNext() {
+    if (stationControl()) { radioSendIntent('next'); return; }
     if (queuePos < 0) return;
     if (queuePos + 1 < queue.length) {
       queuePos += 1;
@@ -1027,6 +1118,7 @@
     }
   }
   function playPrev() {
+    if (stationControl()) { radioSendIntent('prev'); return; }
     if (!currentId) return;
     if (audio.currentTime > 3) {
       // restart: same load, counters keep going, no second play.
@@ -1080,6 +1172,11 @@
     }
     showToast(shuffleOn ? 'shuffle on' : 'shuffle off');
     renderFS();
+    renderQueueSheet();
+    // queue edit in stream mode: station tail/history follow
+    if (stationControl()) {
+      radioSendIntent('queue-sync', { silent: true });
+    }
   }
   function cycleRepeat() {
     repeatMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
@@ -1190,7 +1287,12 @@
   // postMessage `set` instead — reloading the iframe would re-fetch
   // the whole 271-image library.
   function vizUrl() {
-    return 'https://343.casuconsulto.click/embed/?embed=1&autovj=1&mouse=off'
+    // embed.html directly, not /embed/: the pretty path is a
+    // vercel.json rewrite that a deploy-set omission dropped
+    // (oz dec 17, embed 404 while embed.html stayed 200, and
+    // vercel deploys are fair-use blocked so it can't be
+    // restored from here). the file is the contract.
+    return 'https://343.casuconsulto.click/embed.html?embed=1&autovj=1&mouse=off'
       + '&reactivity=' + encodeURIComponent(vizMode)
       + '&sensitivity=' + vizSens.toFixed(2);
   }
@@ -1292,14 +1394,36 @@
     } catch (e) { vizAudio = false; return null; }
     return vizAudio;
   }
-  function vizSyncShadow() {
-    if (!vizShadow || !audio.src) return;
+  // what is actually making sound right now: the radio stream
+  // element in stream mode (the direct deck sits paused — keying
+  // the viz off it alone starved the embed, oz dec 17), else the
+  // direct deck. radioPlaying/radioAudio are declared with the
+  // radio section below; var hoisting makes them readable here
+  // by the time any of this runs.
+  function vizSource() {
+    if (typeof radioPlaying !== 'undefined' && radioPlaying &&
+        radioAudio && radioAudio.src) {
+      return { src: radioAudio.src, live: true, el: radioAudio };
+    }
+    if (audio && !audio.paused && audio.src) {
+      return { src: audio.src, live: false, el: audio };
+    }
+    return null;
+  }
+  function vizSyncShadow(source) {
+    if (!vizShadow || !source) return;
     try {
-      if (vizShadow.src !== audio.src) {
-        vizShadow.src = audio.src;
-        vizShadow.currentTime = audio.currentTime || 0;
-      } else if (Math.abs(vizShadow.currentTime - audio.currentTime) > 0.3) {
-        vizShadow.currentTime = audio.currentTime;
+      if (vizShadow.src !== source.src) {
+        vizShadow.src = source.src;
+        // live stream: never seek the shadow. its clock starts
+        // at its own join, so it always "drifts" from the radio
+        // element's — seeking on that would rebuffer every tick.
+        if (!source.live) {
+          vizShadow.currentTime = source.el.currentTime || 0;
+        }
+      } else if (!source.live &&
+          Math.abs(vizShadow.currentTime - source.el.currentTime) > 0.3) {
+        vizShadow.currentTime = source.el.currentTime;
       }
     } catch (e) { /* metadata not loaded yet — the next tick retries */ }
     if (vizShadow.paused) {
@@ -1310,7 +1434,8 @@
   function vizTick(ts) {
     vizRaf = null;
     if (!vizOn || !fsEl || fsEl.hidden) return;
-    if (audio.paused) {
+    var source = vizSource();
+    if (!source) {
       if (vizShadow && !vizShadow.paused) vizShadow.pause();
       return;
     }
@@ -1318,7 +1443,7 @@
       vizLastPost = ts;
       var va = ensureVizAudio();
       if (va) {
-        vizSyncShadow();
+        vizSyncShadow(source);
         if (va.ctx.state === 'suspended') va.ctx.resume().catch(function () {});
         va.analyser.getByteFrequencyData(va.bins);
         vizPost({ type: '343-viz', cmd: 'audio', data: va.bins.slice() });
@@ -1359,7 +1484,7 @@
       fsViz.hidden = false;
     }
     if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
-    if (!audio.paused) { ensureVizAudio(); vizStartLoop(); }
+    if (vizSource()) { ensureVizAudio(); vizStartLoop(); }
     showToast('visualizer on · ' + vizMode);
   }
   function toggleViz() { setViz(!vizOn); }
@@ -1504,6 +1629,19 @@
       else if (cmd === 'play-track' || cmd === 'queue') {
         return remoteTrack(cmd, args);
       }
+      else if (cmd === 'play-playlist' || cmd === 'playlist') {
+        // dec 16 2026 (tcpbot :music playlist start): load the
+        // playlist as the queue and play. registry first, same as
+        // play-track; unknown/empty playlist toasts, never throws.
+        if (typeof args.playlist_id !== 'string' || !args.playlist_id) return null;
+        return ensureFullRegistry().then(function () {
+          return playPlaylist(args.playlist_id, args.shuffle === true);
+        }).then(function (ok) {
+          showToast(ok
+            ? 'remote: playlist ' + ((typeof args.title === 'string' && args.title) || args.playlist_id)
+            : 'remote: unknown or empty playlist');
+        }).catch(function () { /* registry/api failed: ignore */ });
+      }
       // unknown command: ignored, never throws.
     } catch (e) { /* a bad remote command must never break playback */ }
     return null;
@@ -1542,6 +1680,380 @@
     remoteTimer = setInterval(pollRemoteCommands, REMOTE_POLL_MS);
   }
 
+  // ---- radio: stream mode (default) vs direct mode -------------------
+  // oz dec 16 2026 ~23:46-23:51 cst; spec docs/radio-stream.md.
+  // stream mode: listen to what oz is playing, at oz's position,
+  // following track changes — the /player/radio.mp3 splice stream,
+  // played on its OWN audio element so it never touches the direct
+  // player's queue/heartbeat/play-events (a radio listener is not a
+  // session; /now stays oz's). direct mode: the existing player,
+  // pick a song. mode persists (localStorage player:mode); first
+  // visit defaults to stream. nothing autoplays — the bar is the
+  // control surface, play is a tap. tapping a track (direct audio
+  // 'play') stops the stream and flips to direct: one thing at a
+  // time, and the flip says which mode you're in.
+  var MODE_KEY = 'player:mode';
+  var radioMode = 'stream';
+  try {
+    var storedMode = window.localStorage.getItem(MODE_KEY);
+    if (storedMode === 'direct' || storedMode === 'stream') radioMode = storedMode;
+  } catch (e) { /* stream default stands */ }
+  function radioApiBase() {
+    try {
+      var v = window.localStorage.getItem('player:apiBase');
+      if (v === 'same-origin' || v === '') return '/api/player';
+      if (v) return v.replace(/\/$/, '');
+    } catch (e) { /* default below */ }
+    return 'https://api.casuconsulto.click/player';
+  }
+  var radioAudio = null;
+  var radioPlaying = false;
+  var radioPollTimer = null;
+  var radioFastTimer = null;
+  var radioEls = null;
+  // station announcer contract (oz dec 17 2026 00:51 cst; spec
+  // docs/radio-stream.md): in stream mode prev/next are queue
+  // INTENTS to the station, never a realtime local skip. the
+  // server crossfades+announces+switches, then advertises the
+  // completed switch in radio.json; only that updates this
+  // readout. pure parse/label/intent logic: assets/station.js.
+  var stationState = null;   // last parsed radio.json (or /now)
+  var stationSending = false;
+  // stream-mode station control is oz's: with an oz token, queue
+  // actions (next/prev/jump/play-track/queue-add/queue-next/
+  // playlist/edits) go to the station as intents carrying the
+  // full local queue; without one, taps keep the existing direct
+  // behavior (a visitor is never locked out of playing a track).
+  function stationControl() {
+    return radioMode === 'stream' && !!ozToken();
+  }
+  function isCurrentTrack(id) {
+    if (!id) return false;
+    if (radioMode === 'stream' && stationState && stationState.current) {
+      return stationState.current.track_id === id;
+    }
+    if (currentId) return currentId === id;
+    return queuePos >= 0 && queue[queuePos] === id;
+  }
+  function resumeCurrent() {
+    // unpause/resume the current track, no queue mutation
+    // (oz dec 17 double-click-current).
+    if (radioMode === 'stream') {
+      if (!radioPlaying) radioToggle();
+      return;
+    }
+    if (currentId) {
+      if (audio.paused) playDeck();
+    } else if (queuePos >= 0 && queue[queuePos]) {
+      loadTrack(queue[queuePos], true);
+    }
+  }
+  function radioSetMode(mode, announce) {
+    radioMode = mode;
+    try { window.localStorage.setItem(MODE_KEY, mode); } catch (e) {}
+    if (mode === 'direct') radioStop();
+    radioRender();
+    if (announce) showToast(mode === 'stream'
+      ? 'stream mode — following oz live'
+      : 'direct mode — pick a song');
+    // entering stream mode: the station adopts the local queue
+    // (queue-sync) so its tail/history match before mirror polls
+    // start reconciling display state. silent: entering stream
+    // is not a control action to toast about.
+    if (mode === 'stream' && stationControl() &&
+        queue.length && queuePos >= 0) {
+      radioSendIntent('queue-sync',
+        { silent: true, silentFailure: true });
+    }
+  }
+  function radioStop() {
+    radioPlaying = false;
+    if (radioAudio) {
+      radioAudio.pause();
+      radioAudio.removeAttribute('src');
+      radioAudio.load();
+    }
+    // stream was feeding the visualizer; direct deck is paused
+    // too, so nothing is making sound — pause the embed. a
+    // direct play restarts it via the deck 'play' event.
+    if (vizOn && (!audio || audio.paused)) {
+      vizStopLoop();
+      vizPost({ type: '343-viz', cmd: 'pause' });
+    }
+    radioRender();
+  }
+  function radioToggle() {
+    if (radioPlaying) { radioStop(); return; }
+    // one thing at a time: stream play pauses the direct player.
+    if (audio && !audio.paused) audio.pause();
+    if (!radioAudio) {
+      radioAudio = new Audio();
+      radioAudio.preload = 'none';
+    }
+    // cache-bust: rejoining radio means joining at oz's position
+    // now, never resuming a buffered old position.
+    radioAudio.src = radioApiBase() + '/radio.mp3?t=' + Date.now();
+    radioPlaying = true;
+    radioAudio.play().catch(function () {
+      radioPlaying = false;
+      if (vizOn) {
+        vizStopLoop();
+        vizPost({ type: '343-viz', cmd: 'pause' });
+      }
+      radioRender();
+      showToast('radio stream failed to start');
+    });
+    // the stream is the sound now — feed the visualizer from it
+    // (vizSource prefers radioAudio while radioPlaying).
+    if (vizOn) {
+      var va = ensureVizAudio();
+      if (va && va.ctx.state === 'suspended') va.ctx.resume().catch(function () {});
+      if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
+      vizStartLoop();
+    }
+    radioRender();
+    radioPollNow();
+    if (stationState && (stationState.phase === 'paused' ||
+        stationState.phase === 'off-air')) {
+      showToast('station is ' + stationState.phase +
+        ' — the stream is silence until oz plays; tap a track to listen direct');
+    }
+  }
+  function radioApplyStation(state) {
+    if (!radioEls || !state) return;
+    var prev = stationState;
+    stationState = state;
+    // local queue mirror (oz dec 17): stream mode maintains
+    // direct-mode local state — queuePos on station now-playing
+    // (added to the queue if absent), station queue as tail,
+    // history preserved. currentId/audio untouched: the stream
+    // element is the sound, this is state/display only.
+    // mirror only while actually listening to / controlling the
+    // station: a visitor who landed on a /listen/ share page in
+    // default stream mode has not joined the stream, and the
+    // mirror moving queuePos onto the station's track under the
+    // overlay made first play act on the wrong queue state
+    // (malcom, dec 19 2026: broken until back, then play).
+    if (radioMode === 'stream' && (radioPlaying || stationControl()) &&
+        window.Station && Station.mirrorQueue) {
+      var mirror = Station.mirrorQueue(queue, queuePos, state);
+      if (mirror.changed) {
+        (mirror.added || []).forEach(function (t) {
+          if (t && t.track_id && !tracks[t.track_id]) {
+            tracks[t.track_id] = {
+              id: t.track_id, title: t.title || t.track_id,
+              artist: t.artist || '',
+              durationMs: (t.duration || 0) * 1000,
+              href: '/listen/' + t.track_id + '/',
+              audioUrl: '', source: 'station',
+            };
+          }
+        });
+        queue = mirror.queue;
+        queuePos = mirror.queuePos;
+        baseQueue = null; // station order is the order now
+        renderQueueSheet();
+        updateNbQpos();
+      }
+    }
+    radioEls.now.textContent = window.Station
+      ? Station.label(state)
+      : 'live — ' + ((state.current && state.current.title) || '…');
+    radioEls.bar.dataset.phase = state.phase || '';
+    var switching = !!(window.Station && Station.isSwitching(state));
+    if (radioEls.prevBtn) radioEls.prevBtn.disabled = switching || stationSending;
+    if (radioEls.nextBtn) radioEls.nextBtn.disabled = switching || stationSending;
+    if (prev && window.Station && Station.switchComplete(prev, state) &&
+        state.current) {
+      // the advertised switch landed: display flips now, not on ack
+      showToast('station switched — ' + state.current.title);
+    }
+    // poll faster while a switch is in flight so the phase readout
+    // and the switch-complete flip land promptly
+    if (switching && radioMode === 'stream') {
+      if (radioFastTimer) clearTimeout(radioFastTimer);
+      radioFastTimer = setTimeout(radioPollNow, 1500);
+    }
+  }
+  function radioPollNow() {
+    if (radioMode !== 'stream' || !radioEls) return;
+    fetch(radioApiBase() + '/radio.json')
+      .then(function (r) {
+        if (!r.ok) throw { status: r.status };
+        return r.json();
+      })
+      .then(function (d) {
+        if (window.Station) radioApplyStation(Station.parseState(d));
+      })
+      .catch(function (e) {
+        // radio.json not landed yet (404/501): degrade the readout
+        // to /now, phase unknown. display only — skip stays
+        // intent-only, never a local fallback.
+        if (e && (e.status === 404 || e.status === 501)) {
+          fetch('/api/player/now').then(function (r) { return r.json(); })
+            .then(function (d) {
+              if (window.Station) radioApplyStation(Station.parseState(d));
+            }).catch(function () { /* readout retries next poll */ });
+        }
+        /* other failures: readout retries next poll */
+      });
+  }
+  // send a queue intent; the ack means queued, not switched. the
+  // readout keeps showing the current track until radio.json
+  // advertises announcing/crossfading and then the completed
+  // switch. failure surfaces honestly — nothing skips locally.
+  function radioSendIntent(action, opts) {
+    opts = opts || {};
+    if (radioMode !== 'stream') return false;
+    var isSwitch = action === 'next' || action === 'prev' ||
+      action === 'play-track' || action === 'playlist';
+    if (isSwitch && stationSending) return false;
+    if (!window.Station) {
+      showToast('station controls unavailable — nothing skipped locally');
+      return false;
+    }
+    if (isSwitch) {
+      stationSending = true;
+      radioApplyStation(stationState);
+    }
+    // explicit target from the local queue when known (wins
+    // server-side); bare action lets the station resolve
+    // next from heartbeat next_track_id / prev from history.
+    // every intent carries the full local queue as flat
+    // queue_tracks + queue_index (target index for switch
+    // intents, current index for add/next/sync) so the station
+    // adopts it — jumps/edits/clear/add all match local state.
+    var intentOpts = { origin: 'web', token: ozToken() || '' };
+    var targetIdx = typeof opts.targetIdx === 'number'
+      ? opts.targetIdx
+      : action === 'next' ? queuePos + 1
+      : action === 'prev' ? queuePos - 1
+      : queuePos;
+    var targetId = opts.targetId ||
+      (targetIdx >= 0 && targetIdx < queue.length
+        ? queue[targetIdx] : null);
+    if ((action === 'next' || action === 'prev') &&
+        targetId && tracks[targetId]) {
+      intentOpts.next_track_id = targetId;
+      intentOpts.next_title = tracks[targetId].title;
+      intentOpts.next_artist = tracks[targetId].artist;
+    }
+    if (action === 'play-track' && targetId) {
+      intentOpts.track_id = targetId;
+      if (tracks[targetId]) {
+        intentOpts.title = tracks[targetId].title;
+        intentOpts.artist = tracks[targetId].artist;
+        intentOpts.duration_s =
+          Math.round((tracks[targetId].durationMs || 0) / 1000);
+      }
+    }
+    if (opts.tracks) {
+      intentOpts.tracks = Station.queueTracks(opts.tracks, tracks);
+    }
+    var queueIds = opts.queueIds || queue;
+    if (queueIds.length || opts.explicitQueue ||
+        action === 'queue-sync') {
+      intentOpts.queue_tracks = Station.queueTracks(queueIds, tracks);
+      intentOpts.queue_index = targetIdx;
+    }
+    if (stationState && stationState.current) {
+      intentOpts.current_track_id = stationState.current.track_id;
+    }
+    var toasts = {
+      'next': 'skip queued — station will announce + crossfade',
+      'prev': 'skip queued — station will announce + crossfade',
+      'play-track': 'queued — station will announce + crossfade',
+      'playlist': 'queued — station will announce + crossfade',
+      'queue-add': 'added to station queue',
+      'queue-next': 'up next on station',
+    };
+    fetch(radioApiBase() + '/radio/queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Station.intentBody(action, intentOpts)),
+    }).then(function (r) {
+      if (isSwitch) stationSending = false;
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; })
+          .then(function (d) {
+            throw { status: r.status, error: d && d.error };
+          });
+      }
+      if (!opts.silent && toasts[action]) showToast(toasts[action]);
+      radioApplyStation(stationState);
+      radioPollNow();
+    }).catch(function (e) {
+      if (isSwitch) stationSending = false;
+      if (!opts.silentFailure) {
+        showToast(Station.intentErrorMessage(e && e.status) +
+          (e && e.error ? ' (' + e.error + ')' : ''));
+      }
+      radioApplyStation(stationState);
+    });
+    return true;
+  }
+  function radioRender() {
+    if (!radioEls) return;
+    var stream = radioMode === 'stream';
+    radioEls.bar.dataset.mode = radioMode;
+    radioEls.streamBtn.setAttribute('aria-pressed', stream ? 'true' : 'false');
+    radioEls.directBtn.setAttribute('aria-pressed', stream ? 'false' : 'true');
+    radioEls.playBtn.hidden = !stream;
+    if (radioEls.prevBtn) radioEls.prevBtn.hidden = !stream;
+    if (radioEls.nextBtn) radioEls.nextBtn.hidden = !stream;
+    radioEls.now.hidden = !stream;
+    radioEls.plsBtn.hidden = !stream;
+    radioEls.playBtn.textContent = radioPlaying ? 'pause stream' : 'play stream';
+    if (stream) radioPollNow();
+  }
+  function initRadioBar() {
+    var topbar = document.querySelector('.topbar');
+    if (!topbar || document.getElementById('radio-bar')) return;
+    var bar = document.createElement('div');
+    bar.id = 'radio-bar';
+    bar.innerHTML = '<span class="radio-label">la.playa radio</span>'
+      + '<span class="radio-modes" role="group" aria-label="listening mode">'
+      + '<button id="radio-mode-stream" type="button">stream</button>'
+      + '<button id="radio-mode-direct" type="button">direct</button></span>'
+      + '<button id="radio-prev" type="button" title="previous — ask the station (announce + crossfade, never instant)">⏮</button>'
+      + '<button id="radio-play" type="button">play stream</button>'
+      + '<button id="radio-next" type="button" title="next — ask the station (announce + crossfade, never instant)">⏭</button>'
+      + '<span id="radio-now" class="radio-now">…</span>'
+      + '<button id="radio-pls" type="button">copy pls link</button>';
+    topbar.parentNode.insertBefore(bar, topbar.nextSibling);
+    radioEls = {
+      bar: bar,
+      streamBtn: bar.querySelector('#radio-mode-stream'),
+      directBtn: bar.querySelector('#radio-mode-direct'),
+      playBtn: bar.querySelector('#radio-play'),
+      prevBtn: bar.querySelector('#radio-prev'),
+      nextBtn: bar.querySelector('#radio-next'),
+      now: bar.querySelector('#radio-now'),
+      plsBtn: bar.querySelector('#radio-pls'),
+    };
+    radioEls.streamBtn.addEventListener('click', function () { radioSetMode('stream', true); });
+    radioEls.directBtn.addEventListener('click', function () { radioSetMode('direct', true); });
+    radioEls.playBtn.addEventListener('click', radioToggle);
+    radioEls.prevBtn.addEventListener('click', function () { radioSendIntent('prev'); });
+    radioEls.nextBtn.addEventListener('click', function () { radioSendIntent('next'); });
+    radioEls.plsBtn.addEventListener('click', function () {
+      var url = radioApiBase() + '/radio.pls';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(
+          function () { showToast('pls link copied'); },
+          function () { showToast('copy failed'); });
+      } else showToast(url);
+    });
+    // direct playback wins: a track tap stops the stream and the
+    // mode follows the sound.
+    if (audio) audio.addEventListener('play', function () {
+      if (radioPlaying || radioMode === 'stream') radioSetMode('direct', false);
+    });
+    radioRender();
+    if (radioPollTimer) clearInterval(radioPollTimer);
+    radioPollTimer = setInterval(radioPollNow, 5000);
+  }
+
   // ---- queue: the slide-up sheet ----------------------------------------
   // the sheet shows the FULL queue from the start: played tracks stay
   // visible before the current one, clickable to jump back to them; the
@@ -1553,7 +2065,10 @@
     // keep the scroll spot when the list rebuilds mid-view (auto-advance).
     var top = qsList.scrollTop || 0;
     qsList.innerHTML = '';
-    var t = currentId && tracks[currentId];
+    // stream mirror: queuePos tracks station now-playing even
+    // though currentId (direct deck) never moved
+    var t = (currentId && tracks[currentId]) ||
+      (queuePos >= 0 && tracks[queue[queuePos]]);
     if (qsNow) {
       qsNow.textContent = t
         ? 'now playing: ' + t.title + ' — ' + t.artist
@@ -1570,6 +2085,10 @@
         var li = document.createElement('li');
         if (idx === queuePos) li.classList.add('playing');
         else if (idx < queuePos) li.classList.add('played');
+        if (queueSelected[idx + ':' + queue[idx]]) {
+          li.classList.add('selected');
+          li.setAttribute('aria-selected', 'true');
+        }
         var a = document.createElement('a');
         a.className = 't';
         a.href = qt.href;
@@ -1593,6 +2112,12 @@
     }
     qsList.scrollTop = top;
     updateNbQpos();
+    var delBtn = document.getElementById('qs-delete-selected');
+    if (delBtn) {
+      var selN = Object.keys(queueSelected).length;
+      delBtn.textContent = selN <= 1 ? 'remove selected'
+        : 'remove ' + selN + ' selected';
+    }
   }
 
   // ---- queue sheet (bottom sheet, hidden unless engaged) -----------------
@@ -1602,6 +2127,7 @@
   // list), never anywhere else.
   function openSheet() {
     if (!qsEl) return;
+    injectQueueSortBar();
     renderQueueSheet();
     qsEl.hidden = false;
     // layout-only hook: at desktop widths the queue is a side panel,
@@ -1624,6 +2150,308 @@
   }
   function sheetOpen() {
     return !!(qsEl && !qsEl.hidden);
+  }
+
+  // ---- sort options (oz dec 17) -------------------------------------
+  // library + playlist views: sort each track list in place
+  // (title/artist/album/duration/date, asc/desc toggle, persisted
+  // player:sort; 'none' restores the rendered order). queue:
+  // reorder the queue itself, current track identity preserved
+  // via index remap, persisted player:queueSort; stream mode
+  // syncs queue_tracks+queue_index to the station.
+  function saveSortPref(key, pref) {
+    try { window.localStorage.setItem(key, JSON.stringify(pref)); }
+    catch (e) { /* private mode: sort just doesn't persist */ }
+  }
+  function sortListRows(ul) {
+    if (!ul || !window.TrackSort) return;
+    var rows = ulRows(ul);
+    rows.forEach(function (li, i) {
+      if (li.dataset.sortOrig === undefined) {
+        li.dataset.sortOrig = String(i);
+      }
+    });
+    var entries = rows.map(function (li) {
+      var a = li.querySelector('a.t');
+      return { li: li, id: a && a.getAttribute('data-id'),
+        orig: parseInt(li.dataset.sortOrig, 10) || 0 };
+    }).filter(function (e) { return e.id; });
+    var byId = {};
+    entries.forEach(function (e) { byId[e.id] = tracks[e.id]; });
+    var sortedIds = TrackSort.sortIds(
+      entries.map(function (e) { return e.id; }),
+      byId, sortPref.field, sortPref.dir);
+    // default = original rendered order, not current order
+    if (sortPref.field === 'none') {
+      entries.sort(function (a, b) { return a.orig - b.orig; });
+      sortedIds = entries.map(function (e) { return e.id; });
+    }
+    var pool = {};
+    entries.forEach(function (e) {
+      (pool[e.id] = pool[e.id] || []).push(e.li);
+    });
+    sortedIds.forEach(function (id) {
+      var li = pool[id] && pool[id].shift();
+      if (li) ul.appendChild(li);
+    });
+    var sent = ul.querySelector(':scope > li.pg-sentinel');
+    if (sent) ul.appendChild(sent);
+    var sec = ul.closest('details.group');
+    if (currentQuery()) clearPaging(ul);
+    else if (!sec || sec.open) applyPaging(ul);
+  }
+  function applySortToLists() {
+    if (!window.TrackSort) return;
+    document.querySelectorAll('#spa-content ul.tracks')
+      .forEach(sortListRows);
+    // artist rows (soundcloud/youtube sections): name sort only
+    if (sortPref.field === 'artist' || sortPref.field === 'title' ||
+        sortPref.field === 'none') {
+      document.querySelectorAll('#spa-content ul.artist-rows')
+        .forEach(function (ul) {
+          var rows = ulRows(ul);
+          rows.forEach(function (li, i) {
+            if (li.dataset.sortOrig === undefined) {
+              li.dataset.sortOrig = String(i);
+            }
+          });
+          var sign = sortPref.dir === 'desc' &&
+            sortPref.field !== 'none' ? -1 : 1;
+          rows.sort(function (a, b) {
+            if (sortPref.field === 'none') {
+              return (parseInt(a.dataset.sortOrig, 10) || 0) -
+                (parseInt(b.dataset.sortOrig, 10) || 0);
+            }
+            var na = (a.getAttribute('data-artist') || '').toLowerCase();
+            var nb = (b.getAttribute('data-artist') || '').toLowerCase();
+            return (na < nb ? -1 : na > nb ? 1 : 0) * sign;
+          });
+          rows.forEach(function (li) { ul.appendChild(li); });
+        });
+    }
+    reorderRegistry();
+  }
+  function makeSortBar(kind, pref, onChange) {
+    var bar = document.createElement('div');
+    bar.className = 'sort-bar';
+    bar.setAttribute('data-kind', kind);
+    var label = document.createElement('label');
+    label.textContent = 'sort ';
+    var sel = document.createElement('select');
+    sel.setAttribute('aria-label', kind + ' sort field');
+    [['none', 'none'], ['title', 'title'],
+     ['artist', 'artist'], ['album', 'album'],
+     ['duration', 'duration'], ['added', 'added'],
+     ['playcount', 'playcount']].forEach(function (o) {
+      var opt = document.createElement('option');
+      opt.value = o[0];
+      opt.textContent = o[1];
+      sel.appendChild(opt);
+    });
+    sel.value = pref.field;
+    var dirBtn = document.createElement('button');
+    dirBtn.type = 'button';
+    dirBtn.setAttribute('aria-label', kind + ' sort direction');
+    function paintDir() {
+      dirBtn.textContent = pref.dir === 'desc' ? 'desc ↓' : 'asc ↑';
+    }
+    paintDir();
+    sel.addEventListener('change', function () {
+      pref.field = sel.value;
+      onChange();
+    });
+    dirBtn.addEventListener('click', function () {
+      pref.dir = pref.dir === 'desc' ? 'asc' : 'desc';
+      paintDir();
+      onChange();
+    });
+    label.appendChild(sel);
+    bar.appendChild(label);
+    bar.appendChild(dirBtn);
+    return bar;
+  }
+  function injectLibrarySortBar() {
+    if (!window.TrackSort) return;
+    var spa = document.getElementById('spa-content');
+    if (!spa || spa.querySelector('.sort-bar[data-kind="library"]')) {
+      return;
+    }
+    var anchorEl = spa.querySelector(
+      'ul.tracks, ul.artist-rows, #playlists');
+    if (!anchorEl) return;
+    var bar = makeSortBar('library', sortPref, function () {
+      saveSortPref('player:sort', sortPref);
+      applyLibrarySort();
+    });
+    var main = spa.querySelector('main') || spa;
+    main.insertBefore(bar, main.firstChild);
+    if (sortPref.field !== 'none') applyLibrarySort();
+  }
+  // playcount sort data: personal play counts for every track
+  // from the stats api (?counts=1). tracks absent from the map
+  // keep playCount undefined = missing (sorts last, stable).
+  var playCountsPromise = null;
+  var playCountsLoaded = false;
+  function ensurePlayCounts() {
+    if (playCountsPromise) return playCountsPromise;
+    playCountsPromise = fetch(
+      radioApiBase() + '/stats?year=all&counts=1')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var counts = (d && d.play_counts) || {};
+        Object.keys(counts).forEach(function (id) {
+          if (tracks[id]) tracks[id].playCount = counts[id];
+        });
+        playCountsLoaded = true;
+      })
+      .catch(function () { playCountsLoaded = true; });
+    return playCountsPromise;
+  }
+  function applyLibrarySort() {
+    if (sortPref.field === 'playcount') {
+      ensurePlayCounts().then(applySortToLists);
+    } else {
+      applySortToLists();
+    }
+  }
+  function sortQueueNow() {
+    if (!window.TrackSort || queue.length < 2) return;
+    if (queueSortPref.field === 'none') return;
+    if (queueSortPref.field === 'playcount' && !playCountsLoaded) {
+      ensurePlayCounts().then(sortQueueNow);
+      return;
+    }
+    var out = TrackSort.sortQueue(queue, queuePos, tracks,
+      queueSortPref.field, queueSortPref.dir);
+    queue = out.queue;
+    queuePos = out.queuePos;
+    baseQueue = null;
+    shuffleOn = false;
+    queueSelected = {};
+    queueSelectAnchor = -1;
+    renderQueueSheet();
+    updateNbQpos();
+    renderFS();
+    if (stationControl()) {
+      radioSendIntent('queue-sync',
+        { silent: true, explicitQueue: true });
+    }
+  }
+  function injectQueueSortBar() {
+    var host = document.getElementById('qs-sort');
+    if (!host || host.querySelector('.sort-bar')) return;
+    host.appendChild(makeSortBar('queue', queueSortPref, function () {
+      saveSortPref('player:queueSort', queueSortPref);
+      sortQueueNow();
+    }));
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.id = 'qs-delete-selected';
+    del.textContent = 'delete selected';
+    del.addEventListener('click', deleteSelectedQueueTracks);
+    host.appendChild(del);
+  }
+  // queue multi-select delete (oz dec 17, deck parity bbfba17):
+  // shift range / ctrl toggle selection; Delete key, context
+  // menu "remove N selected", and the remove button all land
+  // here. the currently PLAYING track is protected (kept, toast
+  // says so); a paused current track is removable and the index
+  // lands on the slid-in track without autoplaying. stream mode
+  // syncs the explicit queue_tracks+queue_index after removal.
+  function queueCurrentPlaying() {
+    if (queuePos < 0) return false;
+    if (radioMode === 'stream') {
+      return radioPlaying || !!(stationState &&
+        (stationState.phase === 'playing' ||
+         stationState.phase === 'announcing' ||
+         stationState.phase === 'crossfading'));
+    }
+    return !!currentId && currentId === queue[queuePos] &&
+      !audio.paused;
+  }
+  function deleteSelectedQueueTracks() {
+    var doomed = {};
+    var keptCurrentPlaying = false;
+    var playing = queueCurrentPlaying();
+    Object.keys(queueSelected).forEach(function (key) {
+      var idx = parseInt(key, 10);
+      if (!queue[idx] || key !== idx + ':' + queue[idx]) return;
+      if (playing && idx === queuePos) {
+        keptCurrentPlaying = true;
+        return;
+      }
+      doomed[idx] = true;
+    });
+    var n = Object.keys(doomed).length;
+    if (!n) {
+      if (keptCurrentPlaying) {
+        showToast('kept current playing track -- ' +
+          'pause it to remove it');
+      }
+      return;
+    }
+    var kept = [];
+    var newPos = -1;
+    var before = 0;
+    queue.forEach(function (id, idx) {
+      if (idx < queuePos && !doomed[idx]) before += 1;
+      if (doomed[idx]) return;
+      if (idx === queuePos) newPos = kept.length;
+      kept.push(id);
+    });
+    var currentRemoved = queuePos >= 0 && !!doomed[queuePos];
+    if (currentRemoved) {
+      // paused current removed: index lands on the slid-in
+      // track (or the new last), no autoplay
+      newPos = kept.length ? Math.min(before, kept.length - 1) : -1;
+    }
+    queue = kept;
+    queuePos = newPos;
+    baseQueue = null;
+    queueSelected = {};
+    queueSelectAnchor = -1;
+    if (currentRemoved && radioMode !== 'stream') {
+      if (queuePos >= 0 && queue[queuePos]) {
+        loadTrack(queue[queuePos], false);
+      } else {
+        audio.pause();
+        currentId = null;
+        renderFS();
+      }
+    }
+    renderQueueSheet();
+    updateNbQpos();
+    renderFS();
+    if (stationControl()) {
+      radioSendIntent('queue-sync',
+        { silent: true, explicitQueue: true });
+    }
+    showToast((n === 1 ? 'removed 1 track from queue'
+      : 'removed ' + n + ' tracks from queue') +
+      (keptCurrentPlaying ? ' (kept current playing track)' : ''));
+  }
+  function openQueueCtx(x, y) {
+    if (!ctxEl) return;
+    closeCtx();
+    var n = Object.keys(queueSelected).length;
+    ctxEl.innerHTML = '';
+    var h = document.createElement('h3');
+    h.textContent = 'queue';
+    ctxEl.appendChild(h);
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = n <= 1 ? 'remove selected'
+      : 'remove ' + n + ' selected';
+    b.addEventListener('click', function () {
+      closeCtx();
+      deleteSelectedQueueTracks();
+    });
+    ctxEl.appendChild(b);
+    ctxEl.hidden = false;
+    ctxEl.style.left =
+      Math.max(8, Math.min(x || 8, window.innerWidth - 268)) + 'px';
+    ctxEl.style.top =
+      Math.max(8, Math.min(y || 8, window.innerHeight - 120)) + 'px';
   }
 
   // ---- full-screen player ---------------------------------------------
@@ -1745,7 +2573,7 @@
     if (vizOn) {
       if (fsViz) fsViz.hidden = false;
       if (vizLoaded) vizPost({ type: '343-viz', cmd: 'resume' });
-      if (!audio.paused) vizStartLoop();
+      if (vizSource()) vizStartLoop();
     }
   }
   function closeFS() {
@@ -1928,6 +2756,7 @@
       if (t.cover_url) a.setAttribute('data-cover', t.cover_url);
       if (t.added) a.setAttribute('data-added', '1');
       if (t.year) a.setAttribute('data-year', String(t.year));
+      if (t.created_at) a.setAttribute('data-created', String(t.created_at));
       if (t.track_number) a.setAttribute('data-track', String(t.track_number));
       if (t.short_id) a.setAttribute('data-short', t.short_id);
       var titleEl = document.createElement('span');
@@ -1969,12 +2798,21 @@
       .catch(function () { /* offline/stale: registry unchanged */ });
     return freshRegistryPromise;
   }
+  // pre-rename artist names stay searchable (mirrors build.py /
+  // _ssr.js SEARCH_ALIASES): hgc <- 888hgc (dec 17), ożmøs <-
+  // ozmos (dec 18, ożmøs canonical).
+  function searchAliasFor(artist) {
+    if (artist === 'hgc') return ' 888hgc';
+    if (artist === 'ożmøs') return ' ozmos';
+    return '';
+  }
   // one track row, as the static pages render it — same classes and
   // data attributes, so the delegated list wiring and the registry
   // treat it exactly like a build-time row.
   function playlistTrackRow(t) {
     var li = document.createElement('li');
-    li.setAttribute('data-title', ((t.title || '') + ' ' + (t.artist || '')).toLowerCase());
+    li.setAttribute('data-title', ((t.title || '') + ' ' + (t.artist || '') +
+      searchAliasFor(t.artist)).toLowerCase());
     var a = document.createElement('a');
     a.className = 't has-artist';
     a.href = t.href;
@@ -1988,6 +2826,7 @@
     if (t.cover) a.setAttribute('data-cover', t.cover);
     if (t.added) a.setAttribute('data-added', '1');
     if (t.year) a.setAttribute('data-year', String(t.year));
+    if (t.createdAt) a.setAttribute('data-created', String(t.createdAt));
     if (t.trackNumber) a.setAttribute('data-track', String(t.trackNumber));
     if (t.shortId) a.setAttribute('data-short', t.shortId);
     var title = document.createElement('span');
@@ -2101,6 +2940,7 @@
             window.__playerRegisterRows(tul);
             wireTrackList(tul);
             applyPaging(tul);
+            if (sortPref.field !== 'none') applyLibrarySort();
           }).catch(function () {
             tul.innerHTML = '<li><span class="sub">couldn\u2019t load these tracks.</span></li>';
           });
@@ -2110,16 +2950,36 @@
     }).catch(function () { /* playlists are optional; the library still works */ });
     });
   }
-  function playPlaylist(id) {
-    api('/api/player/playlist?id=' + encodeURIComponent(id)).then(function (d) {
+  function playPlaylist(id, shuffleWanted) {
+    return api('/api/player/playlist?id=' + encodeURIComponent(id)).then(function (d) {
       var ids = (d && d.playlist && d.playlist.tracks) || [];
       ids = ids.filter(function (tid) { return tracks[tid]; });
-      if (!ids.length) return;
+      if (!ids.length) return false;
       queue = ids.slice();
       queuePos = 0;
-      baseQueue = null;
-      shuffleOn = false;
+      if (shuffleWanted && queue.length > 1) {
+        // remote play-playlist shuffle: whole queue shuffled, base
+        // kept so unshuffle restores playlist order (toggleShuffle's
+        // own bookkeeping shape).
+        baseQueue = queue.slice();
+        for (var i = queue.length - 1; i > 0; i--) {
+          var j = Math.floor(Math.random() * (i + 1));
+          var tmp = queue[i]; queue[i] = queue[j]; queue[j] = tmp;
+        }
+        shuffleOn = true;
+      } else {
+        baseQueue = null;
+        shuffleOn = false;
+      }
+      if (stationControl()) {
+        renderQueueSheet();
+        updateNbQpos();
+        radioSendIntent('playlist',
+          { tracks: queue.slice(), targetId: queue[0], targetIdx: 0 });
+        return true;
+      }
       loadTrack(queue[0], true);
+      return true;
     });
   }
   // ---- shared playlist page ------------------------------------------
@@ -2182,6 +3042,8 @@
           window.__playerRegisterRows(listEl);
           wireTrackList(listEl);
           applyPaging(listEl);
+          injectLibrarySortBar();
+          if (sortPref.field !== 'none') applyLibrarySort();
         }
         queue = ids.slice();
         queuePos = 0;
@@ -2466,6 +3328,9 @@
         }
         updateNbQpos();
         renderQueueSheet();
+        if (stationControl()) {
+          radioSendIntent('queue-sync', { silent: true });
+        }
       }
       showToast('deleted ' + (t.title || id) + '.');
     }).catch(function () { showToast('could not delete it — try again.'); });
@@ -2575,7 +3440,8 @@
     var li = a.closest('li');
     if (li) {
       li.setAttribute('data-title',
-        (t.title + ' ' + t.artist + ' ' + (t.album || '')).toLowerCase());
+        (t.title + ' ' + t.artist + searchAliasFor(t.artist) + ' ' +
+          (t.album || '')).toLowerCase());
     }
   }
   // artist membership on the index lives in li.artist-row sections
@@ -3579,6 +4445,7 @@
       wireTrackList(ul);
       reorderRegistry();
       applyPaging(ul);
+      if (sortPref.field !== 'none') applyLibrarySort();
       markPlayingRow();
       // a query may be active (filter-driven expansion, or the user
       // expanding by hand mid-search): filter the rows that just
@@ -3692,7 +4559,10 @@
       stopNowHeartbeat();
       postNowPlaying(false);
       postLaPlayaState();
-      if (vizOn) {
+      // stream mode: radioToggle pauses the direct deck on its
+      // way to starting the stream — that pause must not kill
+      // the viz loop the stream is about to feed.
+      if (vizOn && !radioPlaying) {
         vizStopLoop();
         vizPost({ type: '343-viz', cmd: 'pause' });
       }
@@ -3765,10 +4635,73 @@
     if (!a) return;
     ev.preventDefault();
     var idx = parseInt(a.getAttribute('data-qidx') || '-1', 10);
-    if (idx >= 0 && idx < queue.length) {
-      queuePos = idx;
-      loadTrack(queue[idx], true);
+    if (idx < 0 || idx >= queue.length) return;
+    // shift/ctrl/cmd-click: multi-select queue tracks (oz dec
+    // 17). ctrl/cmd toggles one, shift selects the range from
+    // the anchor. Delete removes the selection.
+    if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {
+      if (ev.shiftKey && queueSelectAnchor >= 0) {
+        var lo = Math.min(queueSelectAnchor, idx);
+        var hi = Math.max(queueSelectAnchor, idx);
+        for (var qi = lo; qi <= hi; qi++) {
+          queueSelected[qi + ':' + queue[qi]] = true;
+        }
+      } else {
+        var key = idx + ':' + queue[idx];
+        if (queueSelected[key]) delete queueSelected[key];
+        else queueSelected[key] = true;
+        queueSelectAnchor = idx;
+      }
+      renderQueueSheet();
+      return;
     }
+    queueSelected = {};
+    queueSelectAnchor = idx;
+    // double-clicking the currently playing queue track resumes
+    // it — no restart, no queue mutation (oz dec 17)
+    if (idx === queuePos) { resumeCurrent(); return; }
+    if (stationControl()) {
+      // queue-play jump: station switches (announce+crossfade)
+      // and adopts the local queue at the target index; local
+      // queuePos moves when the mirror sees the completed switch.
+      radioSendIntent('play-track',
+        { targetId: queue[idx], targetIdx: idx });
+      return;
+    }
+    queuePos = idx;
+    loadTrack(queue[idx], true);
+  });
+  if (qsClear) qsClear.addEventListener('click', function () {
+    // clear upcoming: current track (and history) stay, tail goes.
+    // stream mode sends the explicit short queue_tracks so the
+    // station tail clears too (distinct from absent fields).
+    queue = queuePos >= 0 ? queue.slice(0, queuePos + 1) : [];
+    baseQueue = null;
+    shuffleOn = false;
+    renderQueueSheet();
+    updateNbQpos();
+    renderFS();
+    if (stationControl()) {
+      radioSendIntent('queue-sync',
+        { silent: true, explicitQueue: true });
+    }
+    showToast('queue cleared');
+  });
+  if (qsList) qsList.addEventListener('contextmenu', function (ev) {
+    // right-click inside a multi-selection keeps it; elsewhere
+    // selects just that row (deck parity). menu: remove selected.
+    var a = ev.target.closest('a.t');
+    if (!a) return;
+    ev.preventDefault();
+    var idx = parseInt(a.getAttribute('data-qidx') || '-1', 10);
+    if (idx < 0 || idx >= queue.length) return;
+    if (!queueSelected[idx + ':' + queue[idx]]) {
+      queueSelected = {};
+      queueSelected[idx + ':' + queue[idx]] = true;
+      queueSelectAnchor = idx;
+      renderQueueSheet();
+    }
+    openQueueCtx(ev.clientX, ev.clientY);
   });
   if (navQueue) navQueue.addEventListener('click', function (ev) {
     // in place on player pages (no navigation — playback keeps going);
@@ -3803,16 +4736,25 @@
   // the stylesheet, so this works despite .menu-btn's display:flex.
   // called at load and from afterSwap, so it tracks both direct
   // loads and spa navigation.
-  function applyHeaderForPage() {
-    // every spa shell page now bakes the full header cluster (a
-    // plain-header entry page used to strand later pages iconless,
-    // dec 13 2026); filter+select hide where there is no track
-    // list to filter or select: settings, recaps, now.
+  // views with no track list of their own. the top search/select
+  // buttons used to hide here (settings, recaps, now), which read
+  // as missing chrome (oz dec 19 2026) — they stay visible on
+  // every view now, and tapping one routes to the library and
+  // opens the filter / select mode there (pendingHeaderAction,
+  // applied at the end of afterSwap).
+  function noTrackListView() {
     var path = window.location.pathname || '';
-    var noList = path.indexOf('/settings/') === 0 ||
+    return path.indexOf('/settings/') === 0 ||
       path.indexOf('/recaps/') === 0 || path.indexOf('/now/') === 0;
-    if (filterBtn) filterBtn.hidden = noList;
-    if (selToggle) selToggle.hidden = noList;
+  }
+  var pendingHeaderAction = null; // 'filter' | 'select'
+  function applyHeaderForPage() {
+    if (filterBtn) filterBtn.hidden = false;
+    if (selToggle) selToggle.hidden = false;
+  }
+  function headerActionFromNoList(action) {
+    pendingHeaderAction = action;
+    spaNavigate('/', true);
   }
   // artist/album pages get a download-all for the list on the page
   // (group download where the ui already groups; the index groups
@@ -3858,6 +4800,7 @@
       filterInput.addEventListener('input', applyFilter);
     }
     if (plSec) renderPlaylists();
+    injectLibrarySortBar();
   }
   refreshPageEls();
   applyHeaderForPage();
@@ -3865,6 +4808,7 @@
   // multi-select bar
   if (selToggle) selToggle.addEventListener('click', function () {
     if (selecting) exitSelect();
+    else if (noTrackListView()) headerActionFromNoList('select');
     else enterSelect();
   });
   // header filter button: reveal the (hidden) filter input and focus
@@ -3872,10 +4816,9 @@
   // in the keydown listener below calls this too.)
   function toggleFilter() {
     closeMenus();
-    // the filter button hides on pages with no track list (settings),
-    // and the shortcut / remote command go through here too — so a
-    // hidden button means the filter stays shut there as well.
-    if (filterBtn && filterBtn.hidden) return;
+    // no track list on this view (settings/recaps/now): the
+    // search button routes to the library and opens there.
+    if (noTrackListView()) { headerActionFromNoList('filter'); return; }
     if (!filterWrap || !filterInput) return;
     if (filterWrap.hidden) {
       filterWrap.hidden = false;
@@ -3895,7 +4838,9 @@
   // "select multiple" still enters with the one long-pressed track.
   if (moreSelect) moreSelect.addEventListener('click', function () {
     closeMenus();
-    if (!selecting) enterSelect();
+    if (selecting) return;
+    if (noTrackListView()) headerActionFromNoList('select');
+    else enterSelect();
   });
   if (selAll) selAll.addEventListener('click', function () {
     if (!selecting) enterSelect();
@@ -3911,13 +4856,34 @@
     queuePos = 0;
     baseQueue = null;
     shuffleOn = false;
-    loadTrack(ids[0], true);
+    if (stationControl()) {
+      renderQueueSheet();
+      updateNbQpos();
+      radioSendIntent('playlist',
+        { tracks: ids.slice(), targetId: ids[0], targetIdx: 0 });
+    } else {
+      loadTrack(ids[0], true);
+    }
     exitSelect();
   });
   if (selQueue) selQueue.addEventListener('click', function () {
     var ids = orderedSelection();
     if (!ids.length) return;
-    if (!currentId) {
+    if (stationControl()) {
+      if (queuePos < 0 && !(stationState && stationState.current)) {
+        queue = ids.slice();
+        queuePos = 0;
+        renderQueueSheet();
+        updateNbQpos();
+        radioSendIntent('playlist',
+          { tracks: ids.slice(), targetId: ids[0], targetIdx: 0 });
+      } else {
+        queue = queue.concat(ids);
+        renderFS();
+        renderQueueSheet();
+        radioSendIntent('queue-add', { tracks: ids.slice() });
+      }
+    } else if (!currentId) {
       queue = ids.slice();
       queuePos = 0;
       loadTrack(ids[0], false);
@@ -3975,6 +4941,16 @@
       ev.preventDefault();
       toggleFilter();
       return;
+    }
+    if ((ev.key === 'Delete' || ev.key === 'Backspace') &&
+        sheetOpen() && Object.keys(queueSelected).length) {
+      var dt = ev.target;
+      if (!(dt && (dt.tagName === 'INPUT' || dt.tagName === 'TEXTAREA' ||
+          dt.tagName === 'SELECT' || dt.isContentEditable))) {
+        ev.preventDefault();
+        deleteSelectedQueueTracks();
+        return;
+      }
     }
     if (ev.key === 'Escape') {
       closeMenus();
@@ -4125,6 +5101,12 @@
     lastSpaPath = window.location.pathname;
     if (window.location.hash === '#queue') openSheet();
     restoreViewState(true);
+    if (pendingHeaderAction) {
+      var pending = pendingHeaderAction;
+      pendingHeaderAction = null;
+      if (pending === 'filter') toggleFilter();
+      else if (pending === 'select' && !selecting) enterSelect();
+    }
   }
   function spaNavigate(url, push, fromPath) {
     // remember where we were — groups, expanded artists, scroll —
@@ -4360,6 +5342,7 @@
 
   setupMediaSession();
   startRemotePoll(); // oz-only command poll (no-op without a token)
+  initRadioBar(); // stream (default) / direct mode bar, dec 16 2026
   refreshPageEls();
   renderFS();
   // the per-page module (add / settings / recaps) auto-ran its own

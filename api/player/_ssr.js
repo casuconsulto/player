@@ -24,6 +24,7 @@
 const crypto = require('crypto');
 const TPL = require('./_ssr-templates');
 const BAKED = require('./_tracks');
+const SC_META = require('./_sc-meta');
 
 const SITE = TPL.site;
 const OG = SITE + '/assets/og-image.png';
@@ -115,8 +116,10 @@ function transformAdded(e) {
     duration_ms: Math.round(durS * 1000),
     audio_url: e.audio_url,
     source: e.source,
-    suno_group: null,
+    suno_group: e.source === 'suno' ? 'published' : null,
     permalink_url: e.origin_url || e.audio_url,
+    account: e.source === 'soundcloud'
+      ? (String(e.origin_url || '').split('/')[3] || null) : null,
     created_at: e.added_at || null,
     added: true,
     year: e.year || null,
@@ -128,13 +131,78 @@ function transformAdded(e) {
   return t;
 }
 
+// [v5.5] remasters of v4.5 originals are not needed (oz, dec 16
+// 2026; build.py applies the same rule to the baked seed): drop a
+// suno "<title> [v5.5]" when a v45-originals track shares the
+// title. unique [v5.5] tracks stay, except titles oz named
+// explicitly (dec 16 2026: "Terra Firma (1213 v5.5)"). this
+// guards the live pond merge, which bypasses build.py.
+const EXCLUDED_TITLES = new Set(['terra firma (1213 v5.5)']);
+function isV55Remaster(title, v45Titles) {
+  if (EXCLUDED_TITLES.has((title || '').normalize('NFKC').trim().toLowerCase())) return true;
+  const m = /^(.*?)\s*\[v5\.5\]\s*$/i.exec(title || '');
+  return !!m && v45Titles.has(m[1].normalize('NFKC').trim().toLowerCase());
+}
+
+// display artist renames: 888hgc shows as hgc (oz dec 17, 2026);
+// ozmos shows as ożmøs (oz dec 18, 2026 — new suno clip arrived
+// as ożmøs, split the artist 576/1; ożmøs canonical, ozmos the
+// search alias). everywhere web. build.py renames at bake time;
+// this covers the live pond merge (raw added entries) and any
+// baked snapshot from before the rename. urls untouched; the
+// old name stays a search alias in trackLi / artist-row
+// data-title.
+const ARTIST_RENAMES = { '888hgc': 'hgc', 'ozmos': 'ożmøs' };
+// canonical display name -> pre-rename name, kept searchable.
+const SEARCH_ALIASES = { 'hgc': '888hgc', 'ożmøs': 'ozmos' };
+function renameArtist(name) {
+  return ARTIST_RENAMES[name] || name;
+}
+function searchAlias(artist, account) {
+  let alias = SEARCH_ALIASES[artist] ? ' ' + SEARCH_ALIASES[artist] : '';
+  if (account && !alias.includes(account)) alias += ' ' + account;
+  return alias;
+}
+
+// soundcloud display names + backfilled art (oz dec 18, 2026):
+// artist is the account's actual name, not the slug; the slug
+// rides as `account`. build.py bakes both; this covers the live
+// pond merge (raw entries carry slug artist) and any baked
+// snapshot from before the backfill. manifest: _sc-meta.js,
+// generated from soundcloud-meta.json (fetch-soundcloud-meta.py).
+const AUDIO_HOST = 'https://audio.casuconsulto.click';
+function applyScMeta(t) {
+  if (t.source !== 'soundcloud') return t;
+  const account = t.account
+    || String(t.permalink_url || '').split('/')[3] || null;
+  const name = account && SC_META.accounts[account];
+  const entry = SC_META.tracks[String(t.id).split(':')[1]];
+  if (!name && !entry && account === t.account) return t;
+  return {
+    ...t,
+    account,
+    artist: name || renameArtist(t.artist),
+    cover_url: entry ? AUDIO_HOST + '/' + entry.file : t.cover_url,
+  };
+}
+
 function assemble(seed, added) {
+  seed = seed.map((t) => applyScMeta(ARTIST_RENAMES[t.artist]
+    ? { ...t, artist: ARTIST_RENAMES[t.artist] } : t));
+  added = added.map((t) => applyScMeta(ARTIST_RENAMES[t.artist]
+    ? { ...t, artist: ARTIST_RENAMES[t.artist] } : t));
   const seedIds = new Set(seed.map((t) => t.id));
-  const all = seed.concat(added.filter((t) => !seedIds.has(t.id)));
+  const v45Titles = new Set(seed
+    .filter((t) => t.suno_group === 'v45-originals')
+    .map((t) => (t.title || '').normalize('NFKC').trim().toLowerCase()));
+  const keep = (t) => !(t.source === 'suno'
+    && isV55Remaster(t.title, v45Titles));
+  const all = seed.filter(keep)
+    .concat(added.filter((t) => !seedIds.has(t.id) && keep(t)));
   const sc = all.filter((t) => t.source === 'soundcloud')
     .sort((a, b) => cmpStr(a.artist.toLowerCase(), b.artist.toLowerCase())
       || cmpStr(a.title.toLowerCase(), b.title.toLowerCase()));
-  const suGroup = (g) => all.filter((t) => t.suno_group === g)
+  const suGroup = (g) => all.filter((t) => t.suno_group === g && !t.added)
     .sort((a, b) => cmpStr(b.created_at || '', a.created_at || '')
       || cmpStr(a.title.toLowerCase(), b.title.toLowerCase()));
   const newest = (lst) => lst
@@ -165,7 +233,19 @@ function buildIndexes(tracks) {
     byShort.set(t.short_id, t);
   }
   const artistNames = [...new Set(tracks.map((t) => t.artist))].sort(cmpStr);
-  const artistSlug = new Map(artistNames.map((a) => [a, slugify(a)]));
+  const artistSlug = new Map(artistNames.map((a) => {
+    // ożmøs keeps /artist/ozmos/ (slugify drops ø -> "ozms").
+    if (a === 'ożmøs') return [a, 'ozmos'];
+    // soundcloud display names keep the account slug as page url
+    // (hgc excepted, dec 17 rename); mirrors build.py.
+    const accounts = [...new Set(tracks
+      .filter((t) => t.artist === a && t.account)
+      .map((t) => t.account))];
+    if (accounts.length === 1) {
+      return [a, accounts[0] === '888hgc' ? 'hgc' : accounts[0]];
+    }
+    return [a, slugify(a)];
+  }));
   const artistBySlug = new Map(artistNames.map((a) => [artistSlug.get(a), a]));
   const artistTracks = new Map(artistNames.map(
     (a) => [a, tracks.filter((t) => t.artist === a)]));
@@ -182,7 +262,9 @@ function buildIndexes(tracks) {
   const usedSlugs = new Set();
   const albumBySlug = new Map();
   for (const rec of albumKeys) {
-    const base = slugify(rec.artist + ' - ' + rec.album);
+    // ożmøs albums keep their ozmos-… slugs (see artist slug).
+    const base = slugify((rec.artist === 'ożmøs' ? 'ozmos' : rec.artist)
+      + ' - ' + rec.album);
     let slug = base, n = 2;
     while (usedSlugs.has(slug)) { slug = base + '-' + n; n += 1; }
     usedSlugs.add(slug);
@@ -317,15 +399,17 @@ function trackLi(t, searchExtra, showArtist) {
   const trackAttr = t.track_number
     ? ` data-track="${esc(String(t.track_number))}"` : '';
   const coverAttr = t.cover_url ? ` data-cover="${esc(t.cover_url)}"` : '';
+  const createdAttr = t.created_at
+    ? ` data-created="${esc(String(t.created_at))}"` : '';
   const onSuno = t.suno_clip_id
     ? '<span class="on-suno" title="also on suno">on suno</span>' : '';
   const artist = showArtist
     ? `<span class="t-artist">${esc(t.artist)}</span>` : '';
   const cls = showArtist ? 't has-artist' : 't';
-  return `<li data-title="${esc(t.title.toLowerCase())} ${esc(searchExtra.toLowerCase())}">`
+  return `<li data-title="${esc(t.title.toLowerCase())} ${esc(searchExtra.toLowerCase())}${searchAlias(t.artist, t.account)}">`
     + `<a class="${cls}" href="/track/${t.slug}/" data-id="${esc(t.id)}" `
     + `data-url="${esc(t.audio_url)}" data-dur="${t.duration_ms}" data-artist="${esc(t.artist)}" `
-    + `data-source="${src}"${sunoAttr}${addedAttr}${shortAttr}${albumAttr}${yearAttr}${trackAttr}${coverAttr}>`
+    + `data-source="${src}"${sunoAttr}${addedAttr}${shortAttr}${albumAttr}${yearAttr}${trackAttr}${coverAttr}${createdAttr}>`
     + `<span class="t-title">${esc(t.title)}</span>${artist}`
     + `<span class="src">${src}</span>${onSuno}`
     + `<span class="dur">[${dur(t.duration_ms)}]</span></a></li>`;
@@ -353,14 +437,14 @@ function renderIndex(lib) {
   const scRows = scArtists.map((a) => {
     const lst = lib.artistTracks.get(a)
       .filter((t) => t.source === 'soundcloud');
-    return `<li class="artist-row" data-artist="${esc(a)}" data-source="soundcloud" data-slug="${lib.artistSlug.get(a)}" data-title="${esc(a.toLowerCase())}" data-tracks="${esc(lst.map((t) => t.title.toLowerCase()).join(' '))}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)} <span class="count">(${plural(lst.length)})</span></a></li>`;
+    return `<li class="artist-row" data-artist="${esc(a)}" data-source="soundcloud" data-slug="${lib.artistSlug.get(a)}" data-title="${esc(a.toLowerCase())}${searchAlias(a, (lib.artistTracks.get(a)[0] || {}).account)}" data-tracks="${esc(lst.map((t) => t.title.toLowerCase()).join(' '))}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)} <span class="count">(${plural(lst.length)})</span></a></li>`;
   }).join('\n');
   sections.push(`<details class="group" data-group="soundcloud" id="soundcloud">\n`
     + `<summary class="ghead">soundcloud <span class="count">(${plural(scN)})</span></summary>\n`
     + `<div id="sc-artists">\n<ul class="artist-rows">\n${scRows}\n</ul>\n</div>\n</details>`);
   for (const [label, group] of [['suno — v45 originals', 'v45-originals'],
     ['suno — published', 'published']]) {
-    const lst = tracks.filter((t) => t.suno_group === group);
+    const lst = tracks.filter((t) => t.suno_group === group && !t.added);
     const items = lst.map((t) => trackLi(t, t.artist + ' suno', true)).join('\n');
     sections.push(`<details class="group" data-group="suno-${group}" id="suno-${group}">\n`
       + `<summary class="ghead">${label} <span class="count">(${plural(lst.length)})</span></summary>\n`
@@ -379,7 +463,7 @@ function renderIndex(lib) {
     const rows = ytArtists.map((a) => {
       const lst = lib.artistTracks.get(a)
         .filter((t) => t.source === 'youtube');
-      return `<li class="artist-row" data-artist="${esc(a)}" data-source="youtube" data-slug="${lib.artistSlug.get(a)}" data-title="${esc(a.toLowerCase())}" data-tracks="${esc(lst.map((t) => t.title.toLowerCase()).join(' '))}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)} <span class="count">(${plural(lst.length)})</span></a></li>`;
+      return `<li class="artist-row" data-artist="${esc(a)}" data-source="youtube" data-slug="${lib.artistSlug.get(a)}" data-title="${esc(a.toLowerCase())}${searchAlias(a, (lib.artistTracks.get(a)[0] || {}).account)}" data-tracks="${esc(lst.map((t) => t.title.toLowerCase()).join(' '))}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)} <span class="count">(${plural(lst.length)})</span></a></li>`;
     }).join('\n');
     sections.push(`<details class="group" data-group="youtube" id="youtube">\n`
       + `<summary class="ghead">youtube <span class="count">(${plural(yt.length)})</span></summary>\n`
@@ -646,4 +730,5 @@ module.exports = async (req, res) => {
 module.exports.renderPage = renderPage;
 module.exports.getLibrary = getLibrary;
 module.exports._internals = { esc, dur, slugify, shortIdFor, uuidAliasFor,
-  transformAdded, assemble, buildIndexes, trackLi };
+  transformAdded, assemble, buildIndexes, trackLi, renameArtist,
+  searchAlias };

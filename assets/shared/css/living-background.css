@@ -1,0 +1,189 @@
+/* shared/css/living-background.css — DIRECTION 04 living background layers.
+   SINGLE SOURCE OF TRUTH for the living-background layer CSS across the site.
+   Canonical source: projects-hub/index.html style block, lines 283-423 (2026-11-27).
+   #fx is z-index:0 by oz's fix (click ripple/tear behind panes, verified live).
+   Layer z-indexes are CSS variables so properties that intentionally layer
+   differently can override them in a tiny inline :root block AFTER this link:
+     --lb-glyph-z (default 60), --lb-scan-z (56), --lb-track-z (57),
+     --lb-scanlines-z (58), --lb-vhs-z (65), --lb-edge-z (59).
+   Known overrides: queue-viewer and gigglebitch put ALL ambient layers at 0;
+   essays-reader and journal-reader put scan/tracking/scanlines at 0.
+   Do not edit copies of this file in individual properties — edit here, run
+   shared/sync-shared.py, redeploy. No Google Fonts, system stacks only. */
+/* =====================================================================
+   DIRECTION 04 — living background layers (lifted from the exported
+   mockup, adapted: the hub's taskbar lives inside .wrap, so the VHS
+   flash animates .wrap only; no Google Fonts anywhere).
+   Layer order mirrors the mockup: glyph field over content, scanlines
+   under it, weather layers behind content. All pointer-events:none.
+   ===================================================================== */
+/* ——— full-frame ASCII glyph overlay: the base texture, never off ——— */
+#glyphField{
+  position:fixed; inset:0;
+  z-index:var(--lb-glyph-z,60);
+  width:100%; height:100%;
+  pointer-events:none;
+}
+/* denser glyph crust at the viewport edges */
+.edge-noise{
+  position:fixed; inset:0; z-index:var(--lb-edge-z,59); pointer-events:none;
+  box-shadow:inset 0 0 190px rgba(0,0,0,.6);
+  opacity:.45;
+  animation:edgepulse 9s ease-in-out infinite alternate;
+}
+@keyframes edgepulse{ from{ opacity:.32; } to{ opacity:.58; } }
+
+/* ——— living background: the ground itself breathes, drifts, and sparks ——— */
+.pulse{
+  position:fixed; inset:0; z-index:0; pointer-events:none;
+  background:
+    radial-gradient(ellipse 90% 55% at 50% -5%, var(--acc), transparent 70%),
+    radial-gradient(ellipse 70% 45% at 85% 105%, var(--magenta), transparent 70%);
+  animation:breathe 11s ease-in-out infinite alternate;
+}
+@keyframes breathe{ from{ opacity:.028; } to{ opacity:.075; } }
+/* scanlines: a permanent fine grain over the whole frame, under the glyph overlay */
+.scanlines{
+  position:fixed; inset:0; z-index:var(--lb-scanlines-z,58); pointer-events:none;
+  background:repeating-linear-gradient(0deg, rgba(255,255,255,.030) 0 1px, transparent 1px 3px);
+  opacity:.55;
+}
+/* VHS tracking band: surfaces rarely, drifts the height of the frame, dies */
+.tracking{
+  position:fixed; left:0; right:0; top:0; height:110px; z-index:var(--lb-track-z,57); pointer-events:none;
+  background:linear-gradient(180deg, transparent, rgba(255,255,255,.045) 40%, rgba(255,255,255,.10) 50%, rgba(255,255,255,.045) 60%, transparent);
+  box-shadow:0 1px 0 rgba(255,255,255,.05);
+  opacity:0; transform:translateY(-25vh);
+  animation:trackdrift 29s linear infinite;
+}
+@keyframes trackdrift{
+  0%, 5.9%{ transform:translateY(-25vh); opacity:0; }
+  6.5%{ opacity:1; }
+  12%{ transform:translateY(115vh); opacity:1; }
+  12.6%, 100%{ transform:translateY(115vh); opacity:0; }
+}
+/* ——— scan sweep: a brighter scan line that travels down the frame ——— */
+#scanSweep{
+  position:fixed; left:0; right:0; top:0; height:44px; z-index:var(--lb-scan-z,56); pointer-events:none;
+  background:linear-gradient(180deg, transparent, rgba(255,255,255,.028) 70%, rgba(255,255,255,.10) 96%, rgba(255,255,255,.16) 100%);
+  opacity:0; transform:translateY(-12vh);
+}
+/* ——— matrix columns: ONE column at a time, slow and dim, never a rain ——— */
+#matrixLayer{ position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden; }
+.matrix-col{
+  position:absolute; top:0; font-size:13px; line-height:1.45; white-space:pre;
+  text-align:center; pointer-events:none; opacity:.34;
+  animation-name:mfall; animation-timing-function:linear; animation-fill-mode:both;
+  text-shadow:0 0 6px currentColor;
+}
+.matrix-col span{ display:block; }
+@keyframes mfall{
+  0%{ transform:translateY(-32vh); opacity:0; }
+  12%{ opacity:.34; }
+  82%{ opacity:.30; }
+  100%{ transform:translateY(108vh); opacity:0; }
+}
+/* ——— VHS glitch-frame flash: RARE. Static burst + the whole frame
+     jumps sideways briefly, then jumps back. ——— */
+#vhsStatic{
+  position:fixed; inset:0; z-index:var(--lb-vhs-z,65); width:100%; height:100%;
+  pointer-events:none; opacity:0;
+}
+/* hub note: the taskbar lives inside .wrap here (in the mockup it sits
+   outside), so the flash animates .wrap only — animating both would
+   double-jump the taskbar. */
+body.vhs-flash .wrap{ animation:vhsjump .34s steps(2,end) both; }
+@keyframes vhsjump{
+  0%{ transform:translateX(0); }
+  18%{ transform:translateX(-13px) skewX(-.6deg); }
+  38%{ transform:translateX(9px); }
+  58%{ transform:translateX(-5px) skewX(.4deg); }
+  78%{ transform:translateX(2px); }
+  100%{ transform:translateX(0); }
+}
+/* pockets: small clusters of signal that surface in the background field and die */
+#pockets{ position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden; }
+.pocket{ position:absolute; pointer-events:none; animation-name:pklife; animation-timing-function:linear; animation-fill-mode:both; }
+@keyframes pklife{
+  0%{ opacity:0; transform:translate(0,0); }
+  10%{ opacity:.85; }
+  22%{ opacity:.25; transform:translate(4px,-1px); }
+  38%{ opacity:.8; transform:translate(-3px,1px); }
+  60%{ opacity:.35; }
+  80%{ opacity:.7; transform:translate(2px,0); }
+  100%{ opacity:0; transform:translate(0,0); }
+}
+.pk-glyphs{ font-size:12px; letter-spacing:.45em; white-space:nowrap; }
+.pk-streaks{ height:16px;
+  background:
+    linear-gradient(90deg, var(--pk) 0 34%, transparent 34% 48%, var(--pk) 48% 82%, transparent 82%) 0 0/100% 3px no-repeat,
+    linear-gradient(90deg, transparent 0 12%, var(--pk) 12% 58%, transparent 58% 74%, var(--pk) 74% 100%) 0 7px/100% 2px no-repeat,
+    linear-gradient(90deg, var(--pk) 0 22%, transparent 22% 40%, var(--pk) 40% 66%, transparent 66%) 0 13px/100% 3px no-repeat;
+}
+.pk-block{ width:30px; height:18px; background:var(--pk); box-shadow:-8px 2px 0 -1px rgba(255,0,200,.5), 8px -2px 0 -1px rgba(0,229,208,.5); }
+.pk-glyphblock{ font-size:10px; line-height:1.5; letter-spacing:.35em; white-space:pre; color:var(--pk); }
+/* pointer answers: a glyph bloom and a brief tear, behind the content */
+#fx{ position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden; }
+.ripple{ position:absolute; margin:-10px 0 0 -8px; font-size:15px; line-height:1; color:var(--pk);
+  animation:rip .8s steps(7) both; }
+@keyframes rip{ from{ transform:scale(1); opacity:.65; } to{ transform:scale(7); opacity:0; } }
+.tear{ position:absolute; height:10px; width:130px; margin-left:-65px; pointer-events:none;
+  background:
+    linear-gradient(90deg, transparent, var(--pk) 20% 55%, transparent 78%) 0 0/100% 3px no-repeat,
+    linear-gradient(90deg, var(--pk) 0 30%, transparent 30% 60%, var(--pk) 60% 88%, transparent 88%) 0 6px/100% 2px no-repeat;
+  animation:tearl .38s steps(3) both; }
+@keyframes tearl{ 0%{ opacity:0; transform:translateX(0); } 25%{ opacity:.9; transform:translateX(-9px); } 55%{ opacity:.7; transform:translateX(7px); } 100%{ opacity:0; transform:translateX(-2px); } }
+/* the off switch stills every layer */
+body.bg-off .scanlines, body.bg-off .tracking, body.bg-off .pulse{ display:none; }
+body.bg-off #pockets, body.bg-off #fx{ display:none; }
+body.bg-off #matrixLayer, body.bg-off #scanSweep, body.bg-off #vhsStatic{ display:none; }
+body.bg-off .edge-noise{ animation:none; opacity:.10; }
+@media (prefers-reduced-motion: reduce){
+  .banded::before, .banded::after{ animation:none; opacity:0; }
+  .card h3::before, .card h3::after, .featured h3::before, .featured h3::after{ display:none; }
+  .edge-noise, .pulse{ animation:none; }
+  .pulse{ opacity:.04; }
+  .tracking{ animation:none; opacity:0; }
+  .scanlines{ opacity:.3; }
+  .pocket, .ripple, .tear{ display:none; }
+  .matrix-col{ display:none; }
+  #scanSweep, #vhsStatic{ display:none; }
+  body.vhs-flash .wrap{ animation:none; }
+}
+
+/* click effect inside a pane: between the pane background and its text.
+   JS appends .fx-in-pane children to the clicked pane (which it briefly
+   sets isolation:isolate + position:relative if static on), with
+   position:absolute + z-index:-1, so the ripple/tear paints above the
+   pane's background but below its in-flow text. Open-background clicks
+   still go to #fx (z-index:0, behind everything).
+   IN-PANE DURATION (Nov 27, 2026 — probed in a real Chromium render):
+   the first in-pane version used the open-background timings (tear
+   .38s, ripple .8s fading from the start). The click path was correct
+   — handler fired, paneAt resolved to the panel, effects appended in
+   place — but the effect was over before anyone could see it: a
+   screenshot 500ms after the click measured literally 0 changed pixels
+   in the panel (tear already removed at 440ms, ripple faded to ~.2).
+   So in-pane effects HOLD their peak longer and live longer (tear .9s,
+   ripple 1.5s, larger glyph) while staying behind the text and never
+   persisting. Open-background timings are unchanged. Removal timers in
+   living-background.js must match these durations. */
+.ripple.fx-in-pane, .tear.fx-in-pane{ position:absolute; z-index:-1; pointer-events:none; }
+.ripple.fx-in-pane{ font-size:20px; animation:rip-pane 1.5s linear both; }
+@keyframes rip-pane{
+  0%{ transform:scale(1); opacity:.7; }
+  35%{ transform:scale(2.6); opacity:.7; }
+  100%{ transform:scale(7); opacity:0; }
+}
+.tear.fx-in-pane{ height:14px; animation:tearl-pane .9s steps(4) both;
+  background:
+    linear-gradient(90deg, transparent, var(--pk) 20% 55%, transparent 78%) 0 0/100% 4px no-repeat,
+    linear-gradient(90deg, var(--pk) 0 30%, transparent 30% 60%, var(--pk) 60% 88%, transparent 88%) 0 7px/100% 3px no-repeat,
+    linear-gradient(90deg, transparent 0 45%, var(--pk) 45% 70%, transparent 70%) 0 11px/100% 2px no-repeat;
+}
+@keyframes tearl-pane{
+  0%{ opacity:0; transform:translateX(0); }
+  12%{ opacity:.95; transform:translateX(-9px); }
+  60%{ opacity:.9; transform:translateX(7px); }
+  100%{ opacity:0; transform:translateX(-2px); }
+}

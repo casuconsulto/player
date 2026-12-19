@@ -29,6 +29,14 @@
     var token = '';
     try { token = window.localStorage.getItem(LS_OZ_TOKEN) || ''; } catch (e) { token = ''; }
     if (!status) return;
+    var pkLogin = document.getElementById('oz-passkey-login');
+    var pkEnroll = document.getElementById('oz-passkey-enroll');
+    var pkOk = !!(window.__playerPasskey && window.__playerPasskey.supported());
+    // passkey login only makes sense logged out; enroll stays
+    // available logged in (add another device's passkey) and logged
+    // out (bootstrapped by the passcode in the form).
+    if (pkLogin) pkLogin.hidden = !pkOk || !!token;
+    if (pkEnroll) pkEnroll.hidden = !pkOk;
     if (token) {
       status.textContent = 'this device is logged in as oz — its plays count as yours, and its now-playing is what /now/ shows.';
       if (form) form.hidden = true;
@@ -121,6 +129,44 @@
         try { window.localStorage.removeItem(LS_OZ_TOKEN); } catch (e) {}
         if (msg) msg.textContent = '';
         refreshOzUI();
+      });
+    }
+    // passkey login + enroll (assets/passkey.js, dec 17, 2026). the
+    // passcode form above stays as the fallback; enroll is gated by
+    // the passcode typed there, or by this device's oz token when
+    // already logged in.
+    var pkMsg = document.getElementById('oz-passkey-msg') || msg;
+    var pkLoginBtn = document.getElementById('oz-passkey-login');
+    if (pkLoginBtn && window.__playerPasskey) {
+      pkLoginBtn.addEventListener('click', function () {
+        if (pkMsg) pkMsg.textContent = 'waiting for your passkey\u2026';
+        window.__playerPasskey.login().then(function () {
+          if (pkMsg) pkMsg.textContent = '';
+          refreshOzUI();
+        }).catch(function (e) {
+          if (pkMsg) pkMsg.textContent = (e && e.message) || 'passkey login failed — the passcode still works.';
+        });
+      });
+    }
+    var pkEnrollBtn = document.getElementById('oz-passkey-enroll');
+    if (pkEnrollBtn && window.__playerPasskey) {
+      pkEnrollBtn.addEventListener('click', function () {
+        var token = '';
+        try { token = window.localStorage.getItem(LS_OZ_TOKEN) || ''; } catch (e) { token = ''; }
+        var passcode = input ? (input.value || '').trim() : '';
+        if (!token && !passcode) {
+          if (pkMsg) pkMsg.textContent = 'enter the passcode above first — enrollment is gated by it (or log in, then enroll).';
+          return;
+        }
+        if (pkMsg) pkMsg.textContent = 'waiting for your passkey\u2026';
+        window.__playerPasskey.enroll(token ? { oztoken: token } : { passcode: passcode })
+          .then(function () {
+            if (input) input.value = '';
+            refreshOzUI();
+            if (pkMsg) pkMsg.textContent = 'passkey enrolled — this device can log in with it now.';
+          }).catch(function (e) {
+            if (pkMsg) pkMsg.textContent = (e && e.message) || 'passkey enrollment failed.';
+          });
       });
     }
     // custom keybinds editor (assets/keybinds.js): renders the op

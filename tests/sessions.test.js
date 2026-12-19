@@ -16,6 +16,29 @@ test('class target resolves most recent of class', () => {
 test('absent target = most recently active overall', () => {
   assert.deepStrictEqual(s.resolveTarget(reg, undefined), { sid: 'sid-phone' });
 });
+test('poll presence never outranks heartbeat activity (oz dec 17: web play started desktop)', () => {
+  // the live registry shape that bit: desktop daemon polling
+  // seconds ago with a 14h-old heartbeat, web session heartbeating
+  // minutes ago. untargeted must resolve to the web session — the
+  // one actually playing — not the always-polling daemon.
+  const live = {
+    'desktop-daemon': { label: 'desktop-daemon', device_class: 'desktop', last_seen: '2026-12-17T07:19:06Z', poll_seen: '2026-12-17T21:28:14Z' },
+    'sid-web': { label: 'web', device_class: 'web', last_seen: '2026-12-17T21:23:19Z', poll_seen: '2026-12-17T21:28:10Z' },
+  };
+  assert.deepStrictEqual(s.resolveTarget(live, undefined), { sid: 'sid-web' });
+  assert.strictEqual(s.sortedSessions(live)[0].session_id, 'sid-web');
+  // explicit class targeting is untouched: desktop still means desktop.
+  assert.deepStrictEqual(s.resolveTarget(live, 'desktop'), { sid: 'desktop-daemon' });
+  // a session that never heartbeated sorts below any that has,
+  // however fresh its poll; poll recency breaks heartbeat ties.
+  const ties = {
+    'sid-idle': { label: 'desktop', device_class: 'desktop', last_seen: null, poll_seen: '2026-12-17T21:29:00Z' },
+    'sid-a': { label: 'web', device_class: 'web', last_seen: '2026-12-17T21:20:00Z', poll_seen: '2026-12-17T21:20:00Z' },
+    'sid-b': { label: 'mobile', device_class: 'mobile', last_seen: '2026-12-17T21:20:00Z', poll_seen: '2026-12-17T21:25:00Z' },
+  };
+  assert.deepStrictEqual(s.sortedSessions(ties).map((e) => e.session_id),
+    ['sid-b', 'sid-a', 'sid-idle']);
+});
 test('sid target + broadcast + unresolved', () => {
   assert.deepStrictEqual(s.resolveTarget(reg, 'sid-desktop'), { sid: 'sid-desktop' });
   assert.deepStrictEqual(s.resolveTarget(reg, 'broadcast'), { broadcast: true });
