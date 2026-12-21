@@ -54,15 +54,23 @@
     if (!supported()) return Promise.reject(new Error('passkeys are not supported in this browser — use the passcode.'));
     return post('/api/player/auth/passkey/options', {}).then(function (out) {
       if (out.status !== 200) throw new Error((out.d && out.d.error) || 'passkey login is unavailable right now.');
-      if (!out.d.allow_credentials || !out.d.allow_credentials.length) {
-        throw new Error('no passkey enrolled yet — log in with the passcode, then enroll one here.');
+      // dual-rp migration: apex ceremony when an apex credential
+      // exists, else the legacy-rp ceremony the server offered.
+      var ceremony = out.d;
+      if ((!ceremony.allow_credentials || !ceremony.allow_credentials.length)
+          && ceremony.legacy && ceremony.legacy.allow_credentials
+          && ceremony.legacy.allow_credentials.length) {
+        ceremony = ceremony.legacy;
+      }
+      if (!ceremony.allow_credentials || !ceremony.allow_credentials.length) {
+        throw new Error('no passkey enrolled yet — log in with the passcode, then enroll one here. enroll in a synced authenticator (or on the phone): a desktop platform-bound passkey may not be detected on the phone.');
       }
       return navigator.credentials.get({
         publicKey: {
-          challenge: b64urlToBuf(out.d.challenge),
-          rpId: out.d.rp_id,
-          allowCredentials: descriptors(out.d.allow_credentials),
-          timeout: out.d.timeout,
+          challenge: b64urlToBuf(ceremony.challenge),
+          rpId: ceremony.rp_id,
+          allowCredentials: descriptors(ceremony.allow_credentials),
+          timeout: ceremony.timeout,
           userVerification: 'required',
         },
       });
@@ -103,8 +111,10 @@
           timeout: o.timeout,
           attestation: o.attestation || 'none',
           authenticatorSelection: {
-            residentKey: (o.authenticator_selection || {}).resident_key || 'preferred',
-            requireResidentKey: false,
+            // resident required (dec 20): discoverable/synced,
+            // cross-device qr; never silently preferred.
+            residentKey: (o.authenticator_selection || {}).resident_key || 'required',
+            requireResidentKey: true,
             userVerification: 'required',
           },
           excludeCredentials: descriptors(o.exclude_credentials),

@@ -195,10 +195,16 @@ skips unsaved tracks with a toast instead of stalling.
   30-day token as the passcode (which stays as the fallback)
 - POST /api/player/auth/passkey/enroll/options + /enroll — enroll a
   passkey, gated by { passcode } or a logged-in device's { oztoken };
-  /settings/ has both buttons, /remote/ has passkey login. rp_id is
-  the web player host, tunes.casuconsulto.click (preview/localhost
-  origins get their own rp from the allowlist in _passkey.js;
-  PLAYER_PASSKEY_ORIGINS overrides). ES256/EdDSA/RS256, attestation
+  /settings/ has both buttons, /remote/ has passkey login. new
+  enrollments use apex rp_id casuconsulto.click, residentKey
+  required, descriptors with transports [internal, hybrid]
+  unioned with authenticator-reported ones (dec 20 cross-device
+  shape; localhost dev keeps rp_id localhost,
+  PLAYER_PASSKEY_ORIGINS overrides the origin allowlist).
+  pre-dec-20 tunes-rp credentials keep logging in dual-rp (login
+  options carry a legacy ceremony). resident is not synced: a
+  platform-bound desktop passkey may need one phone/synced
+  enrollment — settings copy says so. ES256/EdDSA/RS256, attestation
   none + packed self, UP+UV required. on the api box the same routes
   live under /player/auth/passkey/… (assets/api-base.js rewrites).
 - POST /api/player/now { track_id, is_playing, position, duration, started_at, cover_url, listen_url } — now-playing heartbeat

@@ -29,7 +29,8 @@ test.before(async () => {
 test.after(() => server.close());
 
 const ORIGIN = 'https://tunes.casuconsulto.click';
-const RP = 'tunes.casuconsulto.click';
+const RP = 'casuconsulto.click'; // apex rp, dec 20 cross-device
+const LEGACY_RP = 'tunes.casuconsulto.click';
 
 async function call(method, p, body, headers) {
   const r = await fetch(base + p, {
@@ -104,9 +105,9 @@ class Authenticator {
     }), 'utf8');
   }
 
-  authData(flags, count, attested) {
+  authData(flags, count, attested, rp) {
     const head = Buffer.alloc(37);
-    crypto.createHash('sha256').update(RP, 'utf8').digest().copy(head, 0);
+    crypto.createHash('sha256').update(rp || RP, 'utf8').digest().copy(head, 0);
     head[32] = flags;
     head.writeUInt32BE(count, 33);
     if (!attested) return head;
@@ -139,7 +140,7 @@ class Authenticator {
     this.signCount = o.count !== undefined ? o.count : this.signCount + 1;
     const clientDataJSON = this.clientData('webauthn.get', challenge, o.clientData);
     const flags = o.flags !== undefined ? o.flags : (0x01 | 0x04);
-    const authData = this.authData(flags, this.signCount, false);
+    const authData = this.authData(flags, this.signCount, false, o.rp);
     const signed = Buffer.concat([authData, crypto.createHash('sha256').update(clientDataJSON).digest()]);
     return {
       credential_id: this.credId.toString('base64url'),
@@ -154,6 +155,8 @@ async function enroll(auth, gate, fmt) {
   const opts = await call('POST', '/player/auth/passkey/enroll/options', gate);
   assert.equal(opts.status, 200, JSON.stringify(opts.json));
   assert.equal(opts.json.rp.id, RP);
+  assert.equal(opts.json.authenticator_selection.resident_key, 'required');
+  assert.equal(opts.json.authenticator_selection.require_resident_key, true);
   return call('POST', '/player/auth/passkey/enroll', { ...gate, ...auth.create(opts.json.challenge, fmt || 'none') });
 }
 
@@ -197,7 +200,11 @@ test('ES256 none-attestation enroll + login mints the oz token', async () => {
   assert.equal((await enroll(auth, { passcode: 'test-pass' })).status, 409);
 
   const { opts, res } = await login(auth);
-  assert.ok(opts.json.allow_credentials.some((c) => c.id === auth.credId.toString('base64url')));
+  const descriptor = opts.json.allow_credentials
+    .find((c) => c.id === auth.credId.toString('base64url'));
+  assert.ok(descriptor);
+  // transports union: enrolled ['internal'] -> [internal, hybrid]
+  assert.deepEqual(descriptor.transports, ['internal', 'hybrid']);
   assert.equal(res.status, 200, JSON.stringify(res.json));
   assert.equal(await lib.validateOzToken(res.json.token), true);
   assert.ok(res.json.expires_at);
@@ -267,4 +274,41 @@ test('auth/validate trades a minted oz token, rejects junk', async () => {
   assert.equal(bad.status, 401);
   const none = await call('POST', '/player/auth/validate', {});
   assert.equal(none.status, 401);
+});
+
+
+test('legacy tunes-rp credential still logs in dual-rp', async () => {
+  const auth = new Authenticator(-7);
+  assert.equal((await enroll(auth, { passcode: 'test-pass' })).status, 200);
+  // rewind the record to the pre-dec-20 shape: legacy rp, no
+  // stored transports — exactly the live migration state.
+  const raw = await lib.kv('GET', lib.PASSKEY_CREDENTIALS_KEY);
+  const stored = JSON.parse(raw);
+  const record = stored.credentials.find(
+    (c) => c.credential_id === auth.credId.toString('base64url'));
+  record.rp_id = LEGACY_RP;
+  record.transports = [];
+  record.sign_count = 0;
+  await lib.kv('SET', lib.PASSKEY_CREDENTIALS_KEY, JSON.stringify(stored));
+
+  const opts = await call('POST', '/player/auth/passkey/options', {});
+  assert.equal(opts.status, 200);
+  assert.equal(opts.json.rp_id, RP);
+  assert.ok(!opts.json.allow_credentials.some(
+    (c) => c.id === auth.credId.toString('base64url')));
+  assert.equal(opts.json.enrolled, true);
+  assert.equal(opts.json.legacy.rp_id, LEGACY_RP);
+  const legacyDescriptor = opts.json.legacy.allow_credentials
+    .find((c) => c.id === auth.credId.toString('base64url'));
+  assert.deepEqual(legacyDescriptor.transports, ['internal', 'hybrid']);
+  // assertion under the legacy rp + legacy challenge mints
+  const res = await call('POST', '/player/auth/passkey',
+    auth.get(opts.json.legacy.challenge, { rp: LEGACY_RP }));
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(await lib.validateOzToken(res.json.token), true);
+  // the legacy credential cannot answer an apex challenge
+  const opts2 = await call('POST', '/player/auth/passkey/options', {});
+  const wrong = await call('POST', '/player/auth/passkey',
+    auth.get(opts2.json.challenge, { rp: LEGACY_RP }));
+  assert.equal(wrong.status, 401);
 });

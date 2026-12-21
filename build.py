@@ -1695,7 +1695,7 @@ def settings_markup():
 <form id="oz-login-form" class="login-form" method="post" action="/api/player/auth"><input type="text" name="username" autocomplete="username" value="oz" class="visually-hidden" aria-hidden="true" tabindex="-1" /><label for="oz-passcode">passcode</label><input id="oz-passcode" name="password" type="password" placeholder="passcode" autocomplete="current-password" aria-label="oz passcode" /> <button id="oz-login-btn" type="submit">log in as oz</button> <span class="sub" id="oz-msg"></span></form>
 <p><button id="oz-passkey-login" type="button">log in with passkey</button> <button id="oz-passkey-enroll" type="button">enroll a passkey</button> <span class="sub" id="oz-passkey-msg"></span></p>
 <p><button id="oz-logout" type="button" hidden>log out</button></p>
-<p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there, or a passkey enrolled here logs it in. enrolling a passkey needs the passcode above, or an already logged-in device.</p>
+<p class="sub">the passcode is never stored on this device — only the login token is. a new browser isn't oz until the passcode is entered there, or a passkey enrolled here logs it in. enrolling a passkey needs the passcode above, or an already logged-in device. enroll once in a synced authenticator (or on the phone) and it logs in across devices, qr included — a desktop platform-bound passkey (e.g. windows hello) may not be detected on the phone and can need that one phone/synced enrollment. this passkey only logs into la.playa; it signs nothing.</p>
 </section>
 <section id="device-session">
 <h2>this device + sessions</h2>
