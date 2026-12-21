@@ -1,5 +1,9 @@
 # player + player-api + player-api-preview + player-prod — index
 
+what it is (player): tunes — la.playa, the music player: ssr library pages over oz's catalog.
+what it is (player-api): la.playa api on the ec2 box: file store and track data behind tunes.
+what it is (player-prod): player's canonical prod origin on cloudzy: ssr library service.
+
 agents: read this first. generated 2026-12-20 from deploy-budget registry + directory listing (casu doctor debt batch); edit freely, facts over prose.
 
 readme heading: la.playa
