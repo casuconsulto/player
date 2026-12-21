@@ -13,15 +13,19 @@
 // mirrors the page blocks build.py used to write, byte for byte where
 // the inputs are the same.
 //
-// data: seed tracks are baked; /add downloads are fetched live from
-// the pond service (60s module cache) and merged, so a new download
-// appears with no redeploy. fetch failure falls back to the baked
+// data: seed tracks are baked; /add downloads sync once from the
+// pond snapshot, then versioned deltas stream over sse (library
+// pubsub, oz dec 20 2026 -- no polling library.json; the old 60s
+// ttl re-fetch was ~60GB/mo of ec2 egress). merged, so a new
+// download appears with no redeploy. fetch failure falls back to the baked
 // added snapshot — stale, never broken. /data.json is served from the
 // same merged library so the client registry sees downloads too.
 // design: docs/ssr-migration.md.
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const TPL = require('./_ssr-templates');
 const BAKED = require('./_tracks');
 const SC_META = require('./_sc-meta');
@@ -30,7 +34,7 @@ const SITE = TPL.site;
 const OG = SITE + '/assets/og-image.png';
 const ADD_SERVICE = (process.env.ADD_SERVICE_URL || TPL.addService || '')
   .replace(/\/+$/, '');
-const LIVE_TTL_MS = 60 * 1000;
+const LIBRARY_SOURCES = ['youtube', 'soundcloud', 'suno', 'stems'];
 
 // ---- small helpers (mirrors of build.py) ----------------------------
 
@@ -277,71 +281,242 @@ function buildIndexes(tracks) {
 
 const SEED = BAKED.filter((t) => !t.added);
 const BAKED_ADDED = BAKED.filter((t) => t.added);
-let cache = null; // {at, lib, addedKey}
+let cache = null; // {at, lib}
+let syncState = null; // {epoch, version, expiresAt, addedById:Map}
+let syncing = null;
+let subscribed = false;
 
-// stale-while-revalidate + single-flight (dec 14 2026 timeout
-// hunt): after the 60s ttl every concurrent caller used to await
-// its own pond fetch (8s timeout) — playlists/library/search
-// requests stacked up behind a slow pond and competed with
-// heartbeat/poll traffic. now: a warm cache answers immediately
-// and one background refresh updates it; only a cold cache waits.
-let refreshing = null;
-async function getLibrary() {
-  const now = Date.now();
-  if (cache && now - cache.at < LIVE_TTL_MS) return cache.lib;
-  if (cache) {
-    if (!refreshing) {
-      refreshing = refreshLibrary().catch(() => {}).finally(() => { refreshing = null; });
-    }
-    return cache.lib;
-  }
-  if (!refreshing) {
-    refreshing = refreshLibrary().finally(() => { refreshing = null; });
-  }
-  return refreshing;
-}
-
-async function refreshLibrary() {
-  const now = Date.now();
-  let added = BAKED_ADDED;
-  let liveOk = false;
-  if (!process.env.SSR_NO_LIVE && ADD_SERVICE) {
-    try {
-      const r = await fetch(ADD_SERVICE + '/api/library.json',
-        { signal: AbortSignal.timeout(8000) });
-      if (r.ok) {
-        liveOk = true;
-        const data = await r.json();
-        if (Array.isArray(data)) {
-          const seen = new Set();
-          added = [];
-          for (const e of data) {
-            if (!e || seen.has(e.id)) continue;
-            if (!['youtube', 'soundcloud', 'suno', 'stems'].includes(e.source)) continue;
-            seen.add(e.id);
-            added.push(transformAdded(e));
-          }
-        }
-      }
-    } catch (e) { /* baked snapshot stands */ }
-  }
-  // pond unreachable + warm cache: keep serving live-merged
-  // library, retry after another ttl instead of downgrading
-  // to the baked snapshot on a transient failure.
-  if (!liveOk && cache && !process.env.SSR_NO_LIVE && ADD_SERVICE) {
-    cache.at = now;
-    return cache.lib;
-  }
-  const addedKey = added.map((t) => t.id).join('\n');
-  if (cache && cache.addedKey === addedKey) {
-    cache.at = now;
-    return cache.lib;
-  }
+function rebuildLibrary() {
+  const added = syncState
+    ? [...syncState.addedById.values()]
+    : BAKED_ADDED;
   // copy seed rows: assemble mutates prev/next/short_id
   const lib = buildIndexes(assemble(
     SEED.map((t) => ({ ...t })), added.map((t) => ({ ...t }))));
-  cache = { at: now, lib, addedKey };
+  cache = { at: Date.now(), lib };
   return lib;
+}
+
+function addedMapFromEntries(entries) {
+  const map = new Map();
+  for (const e of entries || []) {
+    if (!e || map.has(e.id)) continue;
+    if (!LIBRARY_SOURCES.includes(e.source)) continue;
+    map.set(e.id, transformAdded(e));
+  }
+  return map;
+}
+
+// disk cache for short-lived ssr processes (preview renders spawn
+// node per request): cache {epoch, version, expiresAt, entries} on
+// disk, cold start delta-syncs via events?replay=1 (bytes ~0 when
+// unchanged) instead of re-syncing the full snapshot per page.
+// long-lived services (LIBRARY_SUBSCRIBE=1 in their unit) also hold
+// the sse stream; oneshot processes never subscribe -- a held stream
+// would keep the render process alive after the page is done.
+const LIBRARY_CACHE_FILE = process.env.LIBRARY_CACHE_FILE
+  || path.join(__dirname, '.library-cache.json');
+function persistLibraryCache() {
+  if (!syncState || process.env.SSR_NO_LIVE) return;
+  try {
+    fs.writeFileSync(LIBRARY_CACHE_FILE + '.tmp', JSON.stringify({
+      epoch: syncState.epoch, version: syncState.version,
+      expiresAt: syncState.expiresAt,
+      entries: [...syncState.rawById.values()],
+    }));
+    fs.renameSync(LIBRARY_CACHE_FILE + '.tmp', LIBRARY_CACHE_FILE);
+  } catch (e) { /* cache is an optimization, never fatal */ }
+}
+function loadLibraryCache() {
+  try {
+    const cached = JSON.parse(
+      fs.readFileSync(LIBRARY_CACHE_FILE, 'utf8'));
+    if (!cached || !Array.isArray(cached.entries)
+        || Date.now() > cached.expiresAt) return false;
+    syncState = {
+      epoch: cached.epoch, version: cached.version,
+      expiresAt: cached.expiresAt,
+      rawById: new Map(cached.entries.map((e) => [e.id, e])),
+      addedById: addedMapFromEntries(cached.entries),
+    };
+    rebuildLibrary();
+    return true;
+  } catch (e) { return false; }
+}
+async function deltaSync() {
+  // replay retained deltas after our version; true when caught up
+  // (including no deltas), false when snapshot resync is required.
+  const url = ADD_SERVICE + '/api/library/events?epoch='
+    + encodeURIComponent(syncState.epoch)
+    + '&since=' + syncState.version + '&replay=1';
+  const r = await fetch(url, {
+    headers: { Accept: 'text/event-stream' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok) return false;
+  const text = await r.text();
+  for (const frame of text.split('\n\n')) {
+    let event = 'message', data = '';
+    for (const line of frame.split('\n')) {
+      if (line.startsWith('event: ')) event = line.slice(7);
+      else if (line.startsWith('data: ')) data += line.slice(6);
+    }
+    if (!data) continue;
+    if (event === 'resync') return false;
+    if (event === 'delta' && !applyDelta(JSON.parse(data))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// sync once (caps shape): snapshot carries epoch+version+ttl; the
+// cache then lives on deltas. resync only on epoch change, version
+// gap, server resync event, or ttl expiry -- never on a timer poll.
+async function syncSnapshot() {
+  if (syncing) return syncing;
+  syncing = (async () => {
+    if (!process.env.SSR_NO_LIVE && ADD_SERVICE) {
+      if (!syncState && loadLibraryCache()) {
+        try {
+          if (await deltaSync()) {
+            subscribeLibrary();
+            return cache.lib;
+          }
+        } catch (e) { /* stale disk cache stands, subscribe heals */ 
+          subscribeLibrary();
+          return cache.lib;
+        }
+        syncState = null; // gap/epoch: full snapshot below
+      }
+      try {
+        const r = await fetch(ADD_SERVICE + '/api/library/snapshot',
+          { signal: AbortSignal.timeout(8000) });
+        if (r.ok) {
+          const snap = await r.json();
+          if (snap && Array.isArray(snap.entries)) {
+            syncState = {
+              epoch: snap.epoch,
+              version: snap.version,
+              expiresAt: Date.now()
+                + (snap.ttl_seconds || 86400) * 1000,
+              rawById: new Map(snap.entries.map((e) => [e.id, e])),
+              addedById: addedMapFromEntries(snap.entries),
+            };
+            persistLibraryCache();
+            const lib = rebuildLibrary();
+            subscribeLibrary();
+            return lib;
+          }
+        }
+      } catch (e) { /* baked/warm cache stands */ }
+    }
+    if (cache) return cache.lib;
+    return rebuildLibrary();
+  })().finally(() => { syncing = null; });
+  return syncing;
+}
+
+function applyDelta(delta) {
+  if (!syncState || delta.epoch !== syncState.epoch) return false;
+  if (delta.version !== syncState.version + 1) return false;
+  if (!syncState.rawById) syncState.rawById = new Map();
+  for (const change of delta.changes || []) {
+    if (change.op === 'delete') {
+      syncState.addedById.delete(change.id);
+      syncState.rawById.delete(change.id);
+    } else if (change.op === 'upsert' && change.entry
+        && LIBRARY_SOURCES.includes(change.entry.source)) {
+      syncState.addedById.set(change.id,
+        transformAdded(change.entry));
+      syncState.rawById.set(change.id, change.entry);
+    } else if (change.op === 'upsert') {
+      syncState.addedById.delete(change.id);
+      syncState.rawById.delete(change.id);
+    }
+  }
+  syncState.version = delta.version;
+  persistLibraryCache();
+  rebuildLibrary();
+  return true;
+}
+
+// sse subscription with reconnect: Last-Event-ID semantics ride the
+// epoch/since query; the pond replays retained deltas after `since`,
+// so a dropped connection heals without a snapshot unless the gap
+// outgrew the retained window (server sends event:resync then).
+function subscribeLibrary() {
+  if (subscribed || process.env.SSR_NO_LIVE || !ADD_SERVICE) return;
+  if (process.env.LIBRARY_SUBSCRIBE !== '1') return; // oneshot ssr
+  subscribed = true;
+  (async () => {
+    let backoff = 1000;
+    try {
+      while (syncState) {
+        if (Date.now() > syncState.expiresAt) {
+          await syncSnapshot();
+          if (!syncState) break;
+        }
+        try {
+          const url = ADD_SERVICE + '/api/library/events?epoch='
+            + encodeURIComponent(syncState.epoch)
+            + '&since=' + syncState.version;
+          const r = await fetch(url, {
+            headers: { Accept: 'text/event-stream' },
+          });
+          if (!r.ok || !r.body) throw new Error('events ' + r.status);
+          backoff = 1000;
+          const reader = r.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = '';
+          let needResync = false;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let idx;
+            while ((idx = buf.indexOf('\n\n')) >= 0) {
+              const frame = buf.slice(0, idx);
+              buf = buf.slice(idx + 2);
+              let event = 'message', data = '';
+              for (const line of frame.split('\n')) {
+                if (line.startsWith('event: ')) event = line.slice(7);
+                else if (line.startsWith('data: ')) data += line.slice(6);
+              }
+              if (!data) continue; // heartbeat comment
+              const payload = JSON.parse(data);
+              if (event === 'resync') { needResync = true; }
+              else if (event === 'delta' && !applyDelta(payload)) {
+                needResync = true;
+              }
+            }
+            if (needResync) break;
+          }
+          try { await reader.cancel(); } catch (e) { /* closed */ }
+          if (needResync) await syncSnapshot();
+        } catch (e) {
+          await new Promise((resolve) => setTimeout(resolve, backoff));
+          backoff = Math.min(backoff * 2, 30000);
+        }
+      }
+    } finally {
+      subscribed = false;
+    }
+  })();
+}
+
+async function getLibrary() {
+  if (cache) {
+    if (syncState && Date.now() > syncState.expiresAt) {
+      syncSnapshot().catch(() => {}); // ttl expiry resync, bg
+    } else if (!syncState) {
+      syncSnapshot().catch(() => {}); // cold sync failed; retry bg
+    } else {
+      subscribeLibrary();
+    }
+    return cache.lib;
+  }
+  return syncSnapshot();
 }
 
 // ---- markup (mirrors build.py page blocks) ----------------------------
@@ -731,4 +906,6 @@ module.exports.renderPage = renderPage;
 module.exports.getLibrary = getLibrary;
 module.exports._internals = { esc, dur, slugify, shortIdFor, uuidAliasFor,
   transformAdded, assemble, buildIndexes, trackLi, renameArtist,
-  searchAlias };
+  searchAlias, applyDelta, addedMapFromEntries,
+  _syncState: () => syncState,
+  _setSyncState: (v) => { syncState = v; } };

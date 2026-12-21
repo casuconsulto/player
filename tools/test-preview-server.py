@@ -73,5 +73,37 @@ with tempfile.TemporaryDirectory() as root:
     check("unknown route 404", s == 404)
     server.shutdown()
 
-print(f"{11 - len(fails)}/11 passed")
+# persistent worker + stale-while-revalidate (dec 20 2026): the
+# stub counts renders in-process; a second render showing count 2
+# proves one long-lived worker, not subprocess-per-render. after
+# the stub starts throwing, expired cache still serves last-good.
+import time
+with tempfile.TemporaryDirectory() as root2:
+    os.makedirs(os.path.join(root2, "api", "player"))
+    with open(os.path.join(root2, "api", "player", "_ssr.js"), "w") as f:
+        f.write("let n = 0;"
+                "module.exports.renderPage = async (p) => { n++;"
+                " if (n > 2) throw new Error('boom');"
+                " return {status: 200, contentType: 'text/html',"
+                " body: 'render' + n + ':' + p}; };")
+    r = mod.render_ssr(root2, "/a/")
+    check("worker first render", r is not None and r[2] == b"render1:/a/")
+    r = mod.render_ssr(root2, "/b/")
+    check("worker persists across renders",
+          r is not None and r[2] == b"render2:/b/")
+    # expire /a/: stale serves immediately, background refresh fails
+    mod._ssr_cache["/a/"] = (0,) + mod._ssr_cache["/a/"][1:]
+    r = mod.render_ssr(root2, "/a/")
+    check("expired cache serves stale", r is not None
+          and r[2] == b"render1:/a/")
+    time.sleep(0.5)
+    r = mod.render_ssr(root2, "/a/")
+    check("stale stands after failed refresh", r is not None
+          and r[2] == b"render1:/a/")
+    time.sleep(0.5)
+    r = mod.render_ssr(root2, "/c/")
+    check("cold render failure is None (501 upstream)", r is None)
+
+total = 17
+print(f"{total - len(fails)}/{total} passed")
 sys.exit(1 if fails else 0)
