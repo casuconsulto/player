@@ -1,0 +1,191 @@
+{
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/api/player/router?route=ssr&page=index"
+    },
+    {
+      "source": "/files/",
+      "destination": "/api/player/router?route=ssr&page=files"
+    },
+    {
+      "source": "/files",
+      "destination": "/api/player/router?route=ssr&page=files"
+    },
+    {
+      "source": "/artists/",
+      "destination": "/api/player/router?route=ssr&page=artists"
+    },
+    {
+      "source": "/artists",
+      "destination": "/api/player/router?route=ssr&page=artists"
+    },
+    {
+      "source": "/albums/",
+      "destination": "/api/player/router?route=ssr&page=albums"
+    },
+    {
+      "source": "/albums",
+      "destination": "/api/player/router?route=ssr&page=albums"
+    },
+    {
+      "source": "/data.json",
+      "destination": "/api/player/router?route=ssr&page=data"
+    },
+    {
+      "source": "/artist/:slug/",
+      "destination": "/api/player/router?route=ssr&page=artist&slug=:slug"
+    },
+    {
+      "source": "/artist/:slug",
+      "destination": "/api/player/router?route=ssr&page=artist&slug=:slug"
+    },
+    {
+      "source": "/album/:slug/",
+      "destination": "/api/player/router?route=ssr&page=album&slug=:slug"
+    },
+    {
+      "source": "/album/:slug",
+      "destination": "/api/player/router?route=ssr&page=album&slug=:slug"
+    },
+    {
+      "source": "/track/:slug/",
+      "destination": "/api/player/router?route=ssr&page=track&slug=:slug"
+    },
+    {
+      "source": "/track/:slug",
+      "destination": "/api/player/router?route=ssr&page=track&slug=:slug"
+    },
+    {
+      "source": "/listen/:slug/",
+      "destination": "/api/player/router?route=ssr&page=listen&slug=:slug"
+    },
+    {
+      "source": "/listen/:slug",
+      "destination": "/api/player/router?route=ssr&page=listen&slug=:slug"
+    },
+    {
+      "source": "/api/player/auth",
+      "destination": "/api/player/router?route=auth"
+    },
+    {
+      "source": "/api/player/auth/validate",
+      "destination": "/api/player/router?route=auth&sub=validate"
+    },
+    {
+      "source": "/api/player/auth/passkey/options",
+      "destination": "/api/player/router?route=passkey&sub=options"
+    },
+    {
+      "source": "/api/player/auth/passkey/enroll/options",
+      "destination": "/api/player/router?route=passkey&sub=enroll-options"
+    },
+    {
+      "source": "/api/player/auth/passkey/enroll",
+      "destination": "/api/player/router?route=passkey&sub=enroll"
+    },
+    {
+      "source": "/api/player/auth/passkey",
+      "destination": "/api/player/router?route=passkey"
+    },
+    {
+      "source": "/api/player/command",
+      "destination": "/api/player/router?route=command"
+    },
+    {
+      "source": "/api/player/command/result",
+      "destination": "/api/player/router?route=command&sub=result"
+    },
+    {
+      "source": "/api/player/events",
+      "destination": "/api/player/router?route=events"
+    },
+    {
+      "source": "/api/player/handoff",
+      "destination": "/api/player/router?route=handoff"
+    },
+    {
+      "source": "/api/player/listen",
+      "destination": "/api/player/router?route=listen"
+    },
+    {
+      "source": "/api/player/now",
+      "destination": "/api/player/router?route=now"
+    },
+    {
+      "source": "/api/player/play",
+      "destination": "/api/player/router?route=play"
+    },
+    {
+      "source": "/api/player/playlist",
+      "destination": "/api/player/router?route=playlist"
+    },
+    {
+      "source": "/api/player/playlists",
+      "destination": "/api/player/router?route=playlists"
+    },
+    {
+      "source": "/api/player/remix",
+      "destination": "/api/player/router?route=remix"
+    },
+    {
+      "source": "/api/player/stats",
+      "destination": "/api/player/router?route=stats"
+    },
+    {
+      "destination": "/playlist/index.html",
+      "source": "/playlist/:id/"
+    },
+    {
+      "destination": "/playlist/index.html",
+      "source": "/playlist/:id"
+    },
+    {
+      "destination": "/now/index.html",
+      "source": "/now/:id/"
+    },
+    {
+      "destination": "/now/index.html",
+      "source": "/now/:id"
+    },
+    {
+      "source": "/api/player/radio.pls",
+      "destination": "/api/player/router?route=radio&sub=pls"
+    },
+    {
+      "source": "/api/player/radio.mp3",
+      "destination": "/api/player/router?route=radio&sub=mp3"
+    },
+    {
+      "source": "/api/player/radio.json",
+      "destination": "/api/player/router?route=station"
+    },
+    {
+      "source": "/api/player/station.json",
+      "destination": "/api/player/router?route=station"
+    },
+    {
+      "source": "/api/player/radio/queue-next",
+      "destination": "/api/player/router?route=station&sub=queue-next"
+    },
+    {
+      "source": "/api/player/radio/queue",
+      "destination": "/api/player/router?route=station&sub=queue"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        },
+        {
+          "key": "Content-Type",
+          "value": "application/javascript; charset=utf-8"
+        }
+      ]
+    }
+  ]
+}

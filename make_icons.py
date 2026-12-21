@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the player's own artwork: og-image (1200x630), apple-touch-icon
 (180x180), icon-192 and icon-512. black ground, neon green/pink glitch bars,
-lowercase 'player_' wordmark. no external fonts — PIL default bitmap font,
+lowercase 'la.playa_' wordmark. no external fonts — PIL default bitmap font,
 drawn large via pixel scaling."""
 import os
 from PIL import Image, ImageDraw
@@ -31,7 +31,7 @@ def glitch_bars(d, w, h):
         d.rectangle([x, y, x + ln, y + 2], fill=col)
 
 
-def draw_word(d, x, y, scale, text="player_"):
+def draw_word(d, x, y, scale, text="la.playa_"):
     # 5x7-ish bitmap letters drawn as blocks, so no font file is needed.
     glyphs = {
         'p': ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
@@ -40,6 +40,7 @@ def draw_word(d, x, y, scale, text="player_"):
         'y': ["10001", "10001", "10001", "01110", "00100", "00100", "00100"],
         'e': ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
         'r': ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+        '.': ["00000", "00000", "00000", "00000", "00000", "00000", "01100"],
         '_': ["00000", "00000", "00000", "00000", "00000", "00000", "11111"],
     }
     cx = x
@@ -55,19 +56,19 @@ def draw_word(d, x, y, scale, text="player_"):
     return cx
 
 
-def make(path, w, h, scale):
+def make(path, w, h, scale, text="la.playa_"):
     img = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(img)
     glitch_bars(d, w, h)
     scanlines(d, w, h)
-    tw = 7 * 6 * scale
+    tw = len(text) * 6 * scale
     th = 7 * scale
     x = (w - tw) // 2
     y = (h - th) // 2
     # pink/cyan ghost offsets, then the green wordmark on top
     for dx, dy, col in [(-4, 2, PINK), (4, -2, CYAN)]:
         pass  # ghosts drawn as shifted bars instead — keep the word clean
-    draw_word(d, x, y, scale)
+    draw_word(d, x, y, scale, text)
     # pink underscore bar under the wordmark
     d.rectangle([x, y + th + scale, x + tw, y + th + scale + max(2, scale // 4)], fill=PINK)
     img.save(path)

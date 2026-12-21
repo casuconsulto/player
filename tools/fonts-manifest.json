@@ -1,0 +1,324 @@
+{
+  "gohu": {
+    "family": "GohuFont",
+    "asset": "gohufont (local)",
+    "files": {
+      "regular": {
+        "woff2": "gohufont-regular-14px-square.woff2",
+        "woff2_bytes": 14072,
+        "glyphs": 850
+      },
+      "bold": {
+        "woff2": "gohufont-bold-14px-square.woff2",
+        "woff2_bytes": 13360,
+        "glyphs": 850
+      }
+    }
+  },
+  "3270": {
+    "family": "3270 Nerd Font Mono",
+    "asset": "3270.zip",
+    "files": {
+      "regular": {
+        "ttf": "3270NerdFontMono-Regular.ttf",
+        "woff2": "3270-regular.woff2",
+        "woff2_bytes": 1194236,
+        "glyphs": 13170
+      }
+    }
+  },
+  "bigblueterm": {
+    "family": "BigBlueTerm437 Nerd Font Mono",
+    "asset": "BigBlueTerminal.zip",
+    "files": {
+      "regular": {
+        "ttf": "BigBlueTerm437NerdFontMono-Regular.ttf",
+        "woff2": "bigblueterm-regular.woff2",
+        "woff2_bytes": 1055344,
+        "glyphs": 11280
+      }
+    }
+  },
+  "daddytimemono": {
+    "family": "DaddyTimeMono Nerd Font Mono",
+    "asset": "DaddyTimeMono.zip",
+    "files": {
+      "regular": {
+        "ttf": "DaddyTimeMonoNerdFontMono-Regular.ttf",
+        "woff2": "daddytimemono-regular.woff2",
+        "woff2_bytes": 1043312,
+        "glyphs": 11806
+      }
+    }
+  },
+  "departuremono": {
+    "family": "DepartureMono Nerd Font Mono",
+    "asset": "DepartureMono.zip",
+    "files": {
+      "regular": {
+        "ttf": "DepartureMonoNerdFontMono-Regular.otf",
+        "woff2": "departuremono-regular.woff2",
+        "woff2_bytes": 1101836,
+        "glyphs": 12059
+      }
+    }
+  },
+  "fantasquesansm": {
+    "family": "FantasqueSansM Nerd Font Mono",
+    "asset": "FantasqueSansMono.zip",
+    "files": {
+      "regular": {
+        "ttf": "FantasqueSansMNerdFontMono-Regular.ttf",
+        "woff2": "fantasquesansm-regular.woff2",
+        "woff2_bytes": 1183768,
+        "glyphs": 11911
+      },
+      "bold": {
+        "ttf": "FantasqueSansMNerdFontMono-Bold.ttf",
+        "woff2": "fantasquesansm-bold.woff2",
+        "woff2_bytes": 1182468,
+        "glyphs": 11911
+      }
+    }
+  },
+  "hack": {
+    "family": "Hack Nerd Font Mono",
+    "asset": "Hack.zip",
+    "files": {
+      "regular": {
+        "ttf": "HackNerdFontMono-Regular.ttf",
+        "woff2": "hack-regular.woff2",
+        "woff2_bytes": 1251168,
+        "glyphs": 12440
+      },
+      "bold": {
+        "ttf": "HackNerdFontMono-Bold.ttf",
+        "woff2": "hack-bold.woff2",
+        "woff2_bytes": 1253052,
+        "glyphs": 12522
+      }
+    }
+  },
+  "heavydata": {
+    "family": "HeavyData Nerd Font",
+    "asset": "HeavyData.zip",
+    "files": {
+      "regular": {
+        "ttf": "HeavyDataNerdFont-Regular.ttf",
+        "woff2": "heavydata-regular.woff2",
+        "woff2_bytes": 1057296,
+        "glyphs": 10867
+      }
+    }
+  },
+  "hurmit": {
+    "family": "Hurmit Nerd Font Mono",
+    "asset": "Hermit.zip",
+    "files": {
+      "regular": {
+        "ttf": "HurmitNerdFontMono-Regular.otf",
+        "woff2": "hurmit-regular.woff2",
+        "woff2_bytes": 1212496,
+        "glyphs": 11408
+      },
+      "bold": {
+        "ttf": "HurmitNerdFontMono-Bold.otf",
+        "woff2": "hurmit-bold.woff2",
+        "woff2_bytes": 1215044,
+        "glyphs": 11408
+      }
+    }
+  },
+  "iosevkatermslab": {
+    "family": "IosevkaTermSlab Nerd Font Mono",
+    "asset": "IosevkaTermSlab.zip",
+    "files": {
+      "regular": {
+        "ttf": "iosevkatermslab/IosevkaTermSlabNerdFontMono-Regular.ttf",
+        "woff2": "iosevkatermslab-regular.woff2",
+        "woff2_bytes": 2643616,
+        "glyphs": 57320
+      },
+      "bold": {
+        "ttf": "iosevkatermslab/IosevkaTermSlabNerdFontMono-Bold.ttf",
+        "woff2": "iosevkatermslab-bold.woff2",
+        "woff2_bytes": 2671008,
+        "glyphs": 57317
+      }
+    }
+  },
+  "lekton": {
+    "family": "Lekton Nerd Font Mono",
+    "asset": "Lekton.zip",
+    "files": {
+      "regular": {
+        "ttf": "lekton/LektonNerdFontMono-Regular.ttf",
+        "woff2": "lekton-regular.woff2",
+        "woff2_bytes": 1005424,
+        "glyphs": 11990
+      },
+      "bold": {
+        "ttf": "lekton/LektonNerdFontMono-Bold.ttf",
+        "woff2": "lekton-bold.woff2",
+        "woff2_bytes": 1005824,
+        "glyphs": 11990
+      }
+    }
+  },
+  "monofur": {
+    "family": "Monofur Nerd Font Mono",
+    "asset": "Monofur.zip",
+    "files": {
+      "regular": {
+        "ttf": "monofur/MonofurNerdFontMono-Regular.ttf",
+        "woff2": "monofur-regular.woff2",
+        "woff2_bytes": 1186124,
+        "glyphs": 11661
+      },
+      "bold": {
+        "ttf": "monofur/MonofurNerdFontMono-Bold.ttf",
+        "woff2": "monofur-bold.woff2",
+        "woff2_bytes": 1183244,
+        "glyphs": 11661
+      }
+    }
+  },
+  "monoid": {
+    "family": "Monoid Nerd Font Mono",
+    "asset": "Monoid.zip",
+    "files": {
+      "regular": {
+        "ttf": "monoid/MonoidNerdFontMono-Regular.ttf",
+        "woff2": "monoid-regular.woff2",
+        "woff2_bytes": 1117176,
+        "glyphs": 11817
+      },
+      "bold": {
+        "ttf": "monoid/MonoidNerdFontMono-Bold.ttf",
+        "woff2": "monoid-bold.woff2",
+        "woff2_bytes": 1113476,
+        "glyphs": 11808
+      }
+    }
+  },
+  "mononoki": {
+    "family": "Mononoki Nerd Font Mono",
+    "asset": "Mononoki.zip",
+    "files": {
+      "regular": {
+        "ttf": "mononoki/MononokiNerdFontMono-Regular.ttf",
+        "woff2": "mononoki-regular.woff2",
+        "woff2_bytes": 1040996,
+        "glyphs": 11793
+      },
+      "bold": {
+        "ttf": "mononoki/MononokiNerdFontMono-Bold.ttf",
+        "woff2": "mononoki-bold.woff2",
+        "woff2_bytes": 1043688,
+        "glyphs": 11793
+      }
+    }
+  },
+  "opendyslexic": {
+    "family": "OpenDyslexicM Nerd Font Mono",
+    "asset": "OpenDyslexic.zip",
+    "files": {
+      "regular": {
+        "ttf": "OpenDyslexicMNerdFontMono-Regular.otf",
+        "woff2": "opendyslexic-regular.woff2",
+        "woff2_bytes": 1258408,
+        "glyphs": 11571
+      },
+      "bold": {
+        "ttf": "OpenDyslexicNerdFont-Bold.otf",
+        "woff2": "opendyslexic-bold.woff2",
+        "woff2_bytes": 1163892,
+        "glyphs": 11155
+      }
+    }
+  },
+  "profont": {
+    "family": "ProFontWindows Nerd Font Mono",
+    "asset": "ProFont.zip",
+    "files": {
+      "regular": {
+        "ttf": "ProFontWindowsNerdFontMono-Regular.ttf",
+        "woff2": "profont-regular.woff2",
+        "woff2_bytes": 1013088,
+        "glyphs": 11270
+      }
+    }
+  },
+  "proggyclean": {
+    "family": "ProggyClean Nerd Font Mono",
+    "asset": "ProggyClean.zip",
+    "files": {
+      "regular": {
+        "ttf": "ProggyCleanNerdFontMono-Regular.ttf",
+        "woff2": "proggyclean-regular.woff2",
+        "woff2_bytes": 1085484,
+        "glyphs": 11298
+      }
+    }
+  },
+  "shuretechmono": {
+    "family": "ShureTechMono Nerd Font Mono",
+    "asset": "ShareTechMono.zip",
+    "files": {
+      "regular": {
+        "ttf": "ShureTechMonoNerdFontMono-Regular.ttf",
+        "woff2": "shuretechmono-regular.woff2",
+        "woff2_bytes": 1001424,
+        "glyphs": 11307
+      }
+    }
+  },
+  "terminess": {
+    "family": "Terminess Nerd Font Mono",
+    "asset": "Terminus.zip",
+    "files": {
+      "regular": {
+        "ttf": "TerminessNerdFontMono-Regular.ttf",
+        "woff2": "terminess-regular.woff2",
+        "woff2_bytes": 1044596,
+        "glyphs": 11985
+      },
+      "bold": {
+        "ttf": "TerminessNerdFontMono-Bold.ttf",
+        "woff2": "terminess-bold.woff2",
+        "woff2_bytes": 1046196,
+        "glyphs": 11985
+      }
+    }
+  },
+  "symbols": {
+    "family": "Symbols Nerd Font Mono",
+    "asset": "NerdFontsSymbolsOnly.zip",
+    "files": {
+      "regular": {
+        "ttf": "SymbolsNerdFontMono-Regular.ttf",
+        "woff2": "symbols-regular.woff2",
+        "woff2_bytes": 1229540,
+        "glyphs": 10627
+      }
+    }
+  },
+  "mplus": {
+    "family": "M+CodeLat60 Nerd Font Mono",
+    "asset": "MPlus.zip",
+    "files": {
+      "regular": {
+        "ttf": "mplus/M+CodeLat60NerdFontMono-Regular.ttf",
+        "woff2": "mplus-regular.woff2",
+        "woff2_bytes": 1032696,
+        "glyphs": 11622
+      },
+      "bold": {
+        "ttf": "mplus/M+CodeLat60NerdFontMono-Bold.ttf",
+        "woff2": "mplus-bold.woff2",
+        "woff2_bytes": 1032640,
+        "glyphs": 11622
+      }
+    }
+  }
+}
