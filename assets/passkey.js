@@ -54,15 +54,13 @@
     if (!supported()) return Promise.reject(new Error('passkeys are not supported in this browser — use the passcode.'));
     return post('/api/player/auth/passkey/options', {}).then(function (out) {
       if (out.status !== 200) throw new Error((out.d && out.d.error) || 'passkey login is unavailable right now.');
-      // dual-rp migration: apex ceremony when an apex credential
-      // exists, else the legacy-rp ceremony the server offered.
+      // per-host rp + discoverable login (oz 2026-12-22): empty
+      // allowCredentials, rpId scopes the picker to this surface.
       var ceremony = out.d;
-      if ((!ceremony.allow_credentials || !ceremony.allow_credentials.length)
-          && ceremony.legacy && ceremony.legacy.allow_credentials
-          && ceremony.legacy.allow_credentials.length) {
-        ceremony = ceremony.legacy;
-      }
-      if (!ceremony.allow_credentials || !ceremony.allow_credentials.length) {
+      if (!ceremony.enrolled) {
+        if (ceremony.legacy_rp_credentials) {
+          throw new Error('the enrolled passkey is bound to the old shared casuconsulto.click address and cannot move here. log in with the passcode and enroll once on this surface — each surface has its own passkey now.');
+        }
         throw new Error('no passkey enrolled yet — log in with the passcode, then enroll one here. enroll in a synced authenticator (or on the phone): a desktop platform-bound passkey may not be detected on the phone.');
       }
       return navigator.credentials.get({

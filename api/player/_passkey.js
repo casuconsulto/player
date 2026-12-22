@@ -21,9 +21,10 @@
 //     { credential_id, client_data_json, attestation_object, transports? }
 //     -> { ok, credential_id, token, expires_at }
 //
-// rp_id for new enrollments is the apex casuconsulto.click (oz
-// dec 20 2026 cross-device shape): tunes/preview origins may assert
-// for their registrable parent, residentKey is required
+// rp_id is the property host itself (oz 2026-12-22: shared apex rp
+// casuconsulto.click superseded — same rp + same user handle = one
+// resident slot, enrolling one surface overwrites another). tunes
+// and tunes.preview are separate rps; residentKey is required
 // (discoverable — a synced authenticator carries it across devices
 // and desktop can offer the hybrid cross-device qr path), and
 // every credential descriptor carries transports [internal,
@@ -32,21 +33,19 @@
 // windows hello) still cannot be detected on the phone; the ui
 // copy says one phone/synced enrollment may be needed instead of
 // pretending otherwise. this registry is the player's own (oz
-// token only) — apex rp does not merge it with approve/mcp, whose
-// registries and scopes live in casu-mcp; a credential enrolled
-// here mints no oauth/minter/deck authority and signs nothing.
+// token only); a credential enrolled here mints no
+// oauth/minter/deck authority and signs nothing.
 //
-// dual-rp migration: credentials enrolled under the old per-host
-// rp (tunes.casuconsulto.click, tunes.preview…) keep logging in.
-// login options carry the apex ceremony plus, when legacy
-// credentials exist, a legacy ceremony (own challenge, bound to
-// the legacy rp + origin); the client uses legacy only when no
-// apex credential is enrolled, so re-enrollment is at leisure,
-// never a lockout. localhost dev keeps rp_id localhost (no apex
-// assertion is possible there). a request with no Origin (curl)
+// records are keyed by rp_id; ceremonies/exclude scoped per rp;
+// login is discoverable (empty allow_credentials). legacy apex
+// records and records with no rp_id are excluded — login-options
+// counts them as legacy_rp_credentials so the ui can say
+// re-enroll via passcode; records enrolled under the pre-apex
+// tunes host rp match this rp again and work as-is. localhost
+// dev keeps rp_id localhost. a request with no Origin (curl)
 // gets the production origin. PLAYER_PASSKEY_ORIGINS (comma list)
-// replaces the default origin allowlist; non-casuconsulto origins
-// keep rp_id = hostname.
+// replaces the default origin allowlist; rp_id is always the
+// allowlisted origin's hostname.
 //
 // storage is the store the player api already uses — upstash kv on
 // vercel, the file store on the api box, both behind lib.kv():
@@ -73,10 +72,10 @@ const DEFAULT_ORIGINS = [
   'https://tunes.casuconsulto.click',
   'https://tunes.preview.casuconsulto.click',
 ];
-const APEX_RP_ID = 'casuconsulto.click';
+const APEX_RP_ID = 'casuconsulto.click'; // legacy only, never issued
 const DESCRIPTOR_TRANSPORTS = ['internal', 'hybrid'];
 const KNOWN_TRANSPORTS = new Set([...DESCRIPTOR_TRANSPORTS, 'usb', 'nfc', 'ble', 'smart-card']);
-const PASSKEY_NOTE = 'enroll once in a synced authenticator (or on the phone) and it logs in across devices, qr included; a desktop platform-bound passkey may not be detected on the phone and can need that one phone/synced enrollment.';
+const PASSKEY_NOTE = 'enroll once per surface in a synced authenticator (or on the phone) and it logs in across devices, qr included; a desktop platform-bound passkey may not be detected on the phone and can need that one phone/synced enrollment.';
 const PUB_KEY_CRED_PARAMS = [
   { type: 'public-key', alg: -7 },   // ES256
   { type: 'public-key', alg: -8 },   // EdDSA
@@ -105,15 +104,11 @@ function allowedOrigins() {
   return DEFAULT_ORIGINS;
 }
 
-// -> { origin, rp_id, legacy_rp_id } or null when the Origin
-// header names a site that may not use these passkeys. rp_id is
-// the apex for casuconsulto origins; legacy_rp_id is the origin
-// hostname (the pre-dec-20 rp) or null when there is none.
+// -> { origin, rp_id } or null when the Origin header names a
+// site that may not use these passkeys. rp_id is the allowlisted
+// origin's hostname (per-host rp).
 function rpForHostname(hostname) {
-  if (hostname === APEX_RP_ID || hostname.endsWith('.' + APEX_RP_ID)) {
-    return { rp_id: APEX_RP_ID, legacy_rp_id: hostname === APEX_RP_ID ? null : hostname };
-  }
-  return { rp_id: hostname, legacy_rp_id: null };
+  return { rp_id: hostname };
 }
 
 function resolveOrigin(req) {
@@ -320,12 +315,12 @@ async function saveCredentials(credentials) {
   await lib.kv('SET', lib.PASSKEY_CREDENTIALS_KEY, JSON.stringify({ credentials }));
 }
 
-async function issueChallenge(purpose, origin, rpId, legacyRpId) {
+async function issueChallenge(purpose, origin, rpId) {
   const challenge = b64url(crypto.randomBytes(32));
   const key = lib.PASSKEY_CHALLENGE_PREFIX
     + crypto.createHash('sha256').update(challenge, 'utf8').digest('hex');
   await lib.kv('SET', key, JSON.stringify({
-    purpose, origin, rp_id: rpId, legacy_rp_id: legacyRpId || null,
+    purpose, origin, rp_id: rpId,
     created_at: new Date().toISOString(),
   }), 'EX', String(CHALLENGE_TTL_SECONDS));
   return challenge;
@@ -382,45 +377,28 @@ function credentialDescriptor(cred) {
   };
 }
 
-// a record with no rp_id predates rp partitioning; it was enrolled
-// under the origin hostname, i.e. the legacy rp.
-function effectiveRpId(cred, legacyRpId) {
-  return cred.rp_id || legacyRpId;
-}
-
 // ---- handlers --------------------------------------------------------
 
 async function loginOptions(req, res) {
   const resolved = resolveOrigin(req);
   if (!resolved) return lib.sendError(res, 403, 'passkey: origin not allowed');
   const all = await loadCredentials();
-  const primary = all.filter(
-    (c) => effectiveRpId(c, resolved.legacy_rp_id) === resolved.rp_id);
-  const legacy = resolved.legacy_rp_id
-    ? all.filter(
-      (c) => effectiveRpId(c, resolved.legacy_rp_id) === resolved.legacy_rp_id)
-    : [];
+  const primary = all.filter((c) => c.rp_id === resolved.rp_id);
+  const legacy = all.length - primary.length;
   const challenge = await issueChallenge(
-    'login', resolved.origin, resolved.rp_id, resolved.legacy_rp_id);
-  const out = {
+    'login', resolved.origin, resolved.rp_id);
+  return lib.sendJson(res, 200, {
     ok: true,
     challenge,
     rp_id: resolved.rp_id,
-    allow_credentials: primary.map(credentialDescriptor),
-    enrolled: primary.length + legacy.length > 0,
+    // discoverable login: empty allow list, rp scopes the picker.
+    allow_credentials: [],
+    enrolled: primary.length > 0,
+    enrolled_count: primary.length,
+    legacy_rp_credentials: legacy,
     timeout: TIMEOUT_MS,
     passkey_note: PASSKEY_NOTE,
-  };
-  if (legacy.length) {
-    out.legacy = {
-      challenge: await issueChallenge(
-        'login', resolved.origin, resolved.legacy_rp_id, resolved.legacy_rp_id),
-      rp_id: resolved.legacy_rp_id,
-      allow_credentials: legacy.map(credentialDescriptor),
-      timeout: TIMEOUT_MS,
-    };
-  }
-  return lib.sendJson(res, 200, out);
+  });
 }
 
 async function loginFinish(req, res, body) {
@@ -432,7 +410,7 @@ async function loginFinish(req, res, body) {
   const credentials = await loadCredentials();
   const cred = credentials.find((c) => c.credential_id === credentialId);
   if (!cred) return lib.sendError(res, 401, 'passkey: unknown credential');
-  if (effectiveRpId(cred, record.legacy_rp_id) !== record.rp_id) {
+  if (cred.rp_id !== record.rp_id) {
     return lib.sendError(res, 401, 'passkey: credential is for another rp');
   }
   const auth = parseAuthData(authDataBuf);
@@ -462,9 +440,9 @@ async function enrollOptions(req, res, body) {
     return lib.sendError(res, 401, 'passkey enrollment needs the passcode or a logged-in device');
   }
   const credentials = (await loadCredentials())
-    .filter((c) => effectiveRpId(c, resolved.legacy_rp_id) === resolved.rp_id);
+    .filter((c) => c.rp_id === resolved.rp_id);
   const challenge = await issueChallenge(
-    'enroll', resolved.origin, resolved.rp_id, resolved.legacy_rp_id);
+    'enroll', resolved.origin, resolved.rp_id);
   return lib.sendJson(res, 200, {
     ok: true,
     challenge,
@@ -536,7 +514,7 @@ async function enrollFinish(req, res, body) {
     return lib.sendError(res, 400, `passkey: unsupported attestation format ${String(fmt)}`);
   }
   const credentials = await loadCredentials();
-  if (credentials.some((c) => c.credential_id === credentialId)) {
+  if (credentials.some((c) => c.credential_id === credentialId && c.rp_id === record.rp_id)) {
     return lib.sendError(res, 409, 'passkey: credential already enrolled');
   }
   const transports = Array.isArray(body.transports)
@@ -600,4 +578,4 @@ module.exports = async (req, res) => {
 };
 
 // exported for tests (software authenticator round-trip)
-module.exports._internals = { cborDecode, coseToJwk, parseAuthData, b64url, resolveOrigin, unionTransports, APEX_RP_ID };
+module.exports._internals = { cborDecode, coseToJwk, parseAuthData, b64url, resolveOrigin, rpForHostname, unionTransports, APEX_RP_ID };
