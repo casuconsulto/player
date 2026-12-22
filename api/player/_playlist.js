@@ -34,6 +34,7 @@ module.exports = async (req, res) => {
       return lib.sendJson(res, 200, { ok: true, playlist: {
         id: sys.id, name: sys.name, system: true,
         track_count: sys.tracks.length, tracks: sys.tracks,
+        ...(sys.total_count ? { total_count: sys.total_count } : {}),
       } });
     }
     if (!ID_RE.test(id)) return lib.sendError(res, 400, 'bad playlist id');
@@ -53,6 +54,7 @@ module.exports = async (req, res) => {
       return lib.sendJson(res, 200, { ok: true, playlist: {
         id: sys.id, name: sys.name, system: true,
         track_count: sys.tracks.length, tracks: sys.tracks,
+        ...(sys.total_count ? { total_count: sys.total_count } : {}),
       } });
     }
     if (!ID_RE.test(id)) return lib.sendError(res, 400, 'bad playlist id');

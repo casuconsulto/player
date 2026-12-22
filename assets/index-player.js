@@ -2864,7 +2864,10 @@
         var name = document.createElement('a');
         name.className = 'pl-name';
         name.href = '/playlist/' + p.id + '/';
-        name.textContent = p.name + ' (' + p.track_count + ' track' + (p.track_count === 1 ? '' : 's') + ')';
+        name.textContent = p.name + ' (' + p.track_count +
+          (p.total_count && p.total_count > p.track_count
+            ? '/' + p.total_count : '') +
+          ' track' + (p.track_count === 1 && !p.total_count ? '' : 's') + ')';
         var playBtn = document.createElement('button');
         playBtn.type = 'button';
         playBtn.textContent = 'play';

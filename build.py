@@ -559,6 +559,10 @@ for e in added:
         "track_number": e.get("track_number") or None,
         "lyrics": (e.get("lyrics") or "").strip() or None,
         "synced_lyrics": (e.get("synced_lyrics") or "").strip() or None,
+        # pond source-playlist facts (dec 22, 2026): la.playa
+        # derives downloaded playlists from these.
+        "source_playlist": e.get("source_playlist")
+            if isinstance(e.get("source_playlist"), dict) else None,
     })
 assert len(tracks) == SC_SEED_N + SUNO_PUB_N + YIN_N + len(added), len(tracks)
 

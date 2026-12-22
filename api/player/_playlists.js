@@ -40,7 +40,9 @@ module.exports = async (req, res) => {
   if (req.method === 'GET') {
     try {
       const system = (await systemPlaylistsLive()).map((p) => ({
-        id: p.id, name: p.name, track_count: p.tracks.length, system: true,
+        id: p.id, name: p.name, track_count: p.tracks.length,
+        system: true,
+        ...(p.total_count ? { total_count: p.total_count } : {}),
       }));
       return lib.sendJson(res, 200,
         { ok: true, playlists: [...system, ...(await loadAll())] });

@@ -112,7 +112,11 @@ per-deploy token is observed live at `/.deploy-token`.
   (webauthn) login/enrollment flow, passcode stays as fallback
 - `POST/GET /api/player/now` — now-playing heartbeat / read
 - `GET/POST/DELETE /api/player/playlists`, `/api/player/playlist` —
-  server-side playlists
+  server-side playlists. downloaded playlists appear automatically:
+  retention-pond records source-playlist facts (name/position/total)
+  on each track it downloads from a playlist, and la.playa derives
+  a `sys:dl:<key>` playlist from them in source order — partial
+  downloads list as present/total and fill in as tracks land
 - `POST /api/player/events` — batched offline listen events, deduped
   by event id
 

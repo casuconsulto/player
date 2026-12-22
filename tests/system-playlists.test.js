@@ -225,3 +225,41 @@ test('ozmos -> ożmøs: one artist playlist, legacy id resolves (oz dec 18)', ()
   assert.equal(legacy.name, 'ożmøs');
   assert.ok(legacy.tracks.length > 500, 'seed suno under ożmøs');
 });
+
+test('downloaded playlists derive from source_playlist facts', () => {
+  // oz dec 22, 2026: pond downloads, la.playa owns playlists.
+  // tracks stamped by pond group into sys:dl:<key>, ordered by
+  // source position, partial downloads show present/total.
+  const sp = (position) => ({
+    key: 'youtube:PLmex', name: 'mexican starter',
+    url: 'https://www.youtube.com/playlist?list=PLmex',
+    position, total: 48,
+  });
+  const live = [
+    { id: 'yt:c', source: 'youtube', artist: 'C',
+      source_playlist: sp(3) },
+    { id: 'yt:a', source: 'youtube', artist: 'A',
+      source_playlist: sp(1) },
+    { id: 'yt:plain', source: 'youtube', artist: 'P' },
+    { id: 'yt:b', source: 'youtube', artist: 'B',
+      source_playlist: sp(2) },
+  ];
+  const dl = findSystemPlaylist('sys:dl:youtube:PLmex', live);
+  assert.ok(dl, 'derived playlist resolves');
+  assert.equal(dl.name, 'mexican starter');
+  assert.deepEqual(dl.tracks, ['yt:a', 'yt:b', 'yt:c']);
+  assert.equal(dl.total_count, 48);
+  const listed = systemPlaylists(live)
+    .find((p) => p.id === 'sys:dl:youtube:PLmex');
+  assert.ok(listed, 'derived playlist lists');
+  // malformed stamps never crash derivation
+  const bad = [
+    { id: 'yt:x', source: 'youtube', artist: 'X',
+      source_playlist: 'nope' },
+    { id: 'yt:y', source: 'youtube', artist: 'Y',
+      source_playlist: { name: 'no key' } },
+  ];
+  assert.equal(
+    systemPlaylists(bad).filter((p) => p.id.startsWith('sys:dl:'))
+      .length, 0);
+});

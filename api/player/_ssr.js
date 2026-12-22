@@ -130,6 +130,11 @@ function transformAdded(e) {
     track_number: e.track_number || null,
     lyrics: (e.lyrics || '').trim() || null,
     synced_lyrics: (e.synced_lyrics || '').trim() || null,
+    // pond source-playlist facts (dec 22, 2026): la.playa derives
+    // downloaded playlists from these (_system-playlists.js).
+    source_playlist: (e.source_playlist
+      && typeof e.source_playlist === 'object')
+      ? e.source_playlist : null,
   };
   t.short_id = shortIdFor(t.id);
   return t;

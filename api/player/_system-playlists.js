@@ -62,6 +62,11 @@ function entriesOf(tracks) {
 function allSystemPlaylists(tracks) {
   const byArtist = new Map();
   const bySc = new Map();
+  // downloaded playlists (oz dec 22, 2026): pond records
+  // source-playlist facts on each downloaded track
+  // ({key, name, url, position, total}); la.playa derives the
+  // playlist. key -> {name, total, rows: [{id, position, seq}]}
+  const byDownloaded = new Map();
   const all = [], suno = [], legacy = [], published = [], yin = [], stems = [];
   const scMine = [], scOthers = [];
   const seen = new Set();
@@ -69,10 +74,29 @@ function allSystemPlaylists(tracks) {
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(id);
   };
+  let seq = 0;
   for (const [id, t] of entriesOf(tracks)) {
     if (seen.has(id)) continue;
     seen.add(id);
+    seq += 1;
     all.push(id);
+    const sp = t.source_playlist;
+    if (sp && typeof sp === 'object' && sp.key && sp.name) {
+      if (!byDownloaded.has(sp.key)) {
+        byDownloaded.set(sp.key, {
+          name: String(sp.name),
+          total: Number(sp.total) || 0,
+          rows: [],
+        });
+      }
+      const dl = byDownloaded.get(sp.key);
+      if (Number(sp.total) > dl.total) dl.total = Number(sp.total);
+      dl.rows.push({
+        id,
+        position: Number(sp.position) || Number.MAX_SAFE_INTEGER,
+        seq,
+      });
+    }
     const artist = renameArtist(t.artist);
     // soundcloud identity for ids/grouping is the account slug;
     // pre-backfill shapes without `account` fall back to artist.
@@ -98,8 +122,10 @@ function allSystemPlaylists(tracks) {
     if (key && artist && !displayName.has(key)) displayName.set(key, artist);
   }
   const out = [];
-  const add = (id, name, list) => {
-    if (list.length) out.push({ id, name, tracks: list, system: true });
+  const add = (id, name, list, extra) => {
+    if (list.length) {
+      out.push({ id, name, tracks: list, system: true, ...extra });
+    }
   };
   add('sys:all', 'all tracks', all);
   add('sys:suno', 'suno', suno);
@@ -107,6 +133,18 @@ function allSystemPlaylists(tracks) {
   add('sys:suno-published', 'suno published', published);
   add('sys:yung-innanet', 'yung innanet', yin);
   add('sys:stems', 'yung innanet instrumental stems', stems);
+  // downloaded playlists before artist/account groupings: a named
+  // playlist oz submitted outranks a derived set with identical
+  // membership in the dedupe listing. order = source position;
+  // total_count is the source size (partial downloads fill in).
+  for (const key of [...byDownloaded.keys()].sort()) {
+    const dl = byDownloaded.get(key);
+    const ordered = dl.rows
+      .sort((a, b) => (a.position - b.position) || (a.seq - b.seq))
+      .map((r) => r.id);
+    add('sys:dl:' + key, dl.name, ordered,
+      dl.total > ordered.length ? { total_count: dl.total } : {});
+  }
   // individual accounts before aggregates (oz dec 17, 2026:
   // dedupe must never kill hgc/morbid -- one listing per exact
   // duplicate pair, plain account name so it sorts where oz
