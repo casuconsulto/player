@@ -894,12 +894,25 @@ ul.tracks li.playing::before{content:"▶";color:var(--green);flex:none}
 .add-btn:hover{border-color:var(--green);color:var(--green)}
 #playlists{margin:24px 0}
 #playlists ul{list-style:none;margin:0;padding:0}
-#playlists li{padding:6px 0;border-bottom:1px solid var(--row);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-#playlists .pl-name{flex:1;min-width:0}
+/* playlist rows (oz dec 22, 2026): name full width, count inline,
+   actions compact on their own line — the old one-line flex row
+   gave the buttons their full width first and squeezed the name
+   into a word-by-word column beside them. */
+#playlists li.pl-row{padding:10px 0;border-bottom:1px solid var(--row)}
+#playlists .pl-head{display:flex;gap:10px;align-items:baseline}
+#playlists .pl-name{flex:1;min-width:0;overflow-wrap:anywhere;text-transform:lowercase}
 #playlists a.pl-name{color:var(--text)}
-#playlists button{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:36px}
+#playlists .pl-count{flex:none;color:var(--muted);font-size:14px;white-space:nowrap}
+#playlists .pl-actions{display:flex;gap:8px;margin-top:8px}
+#playlists button{flex:1 1 0;min-width:0;background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 4px;min-height:44px;text-transform:lowercase;overflow-wrap:anywhere}
 #playlists button:hover{border-color:var(--green);color:var(--green)}
+#playlists button.pl-play{background:var(--green);border-color:var(--green);color:var(--on-green);font-weight:700}
+#playlists button.pl-play:hover{background:var(--cyan);border-color:var(--cyan);color:var(--on-cyan)}
 #playlists button.danger{color:var(--pink);border-color:var(--pink)}
+@media (min-width:640px){
+#playlists button{flex:0 1 auto;padding:6px 18px}
+#playlists button.pl-play{min-width:140px}
+}
 #pl-create{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
 #pl-create input{flex:1;min-width:180px;background:var(--pane);color:var(--text);border:1px solid var(--cyan);padding:10px 12px;font:inherit}
 /* top bar: hamburger (side drawer) left, la.playa wordmark, 3-dot
@@ -963,8 +976,7 @@ h1.wordmark{margin:0;font-size:22px}
 #filter-wrap[hidden]{display:none}
 #filter{min-height:48px}
 /* playlists: the track expander inside each playlist row */
-#playlists li .pl-tracks{flex:1 1 100%}
-.pl-tracks summary{cursor:pointer;color:var(--cyan);padding:6px 0;min-height:36px}
+.pl-tracks summary{cursor:pointer;color:var(--cyan);padding:6px 0;min-height:44px;display:flex;align-items:center}
 .pl-tracks summary:hover{color:var(--green)}
 /* tap feedback: rows press like app list rows, not web links */
 ul.tracks li:active,ul.queue li:active{background:var(--tint2)}
@@ -1034,8 +1046,17 @@ ul.tracks li .src{color:var(--pink);font-size:12px;white-space:nowrap;overflow:h
 ul.tracks li .on-suno{color:var(--cyan);font-size:12px;border:1px solid var(--cyan);padding:0 6px;margin-left:10px;white-space:nowrap}
 ul.tracks li.playing{background:var(--tint2)}
 ul.tracks li.selected{background:var(--tint);outline:1px solid var(--green)}
-ul.tracks li.pg-hidden{display:none}
-.pg-sentinel{color:var(--muted);font-size:12px}
+li.pg-hidden{display:none!important}
+/* shared list pager (oz dec 22, 2026): « ‹ page x of y · a–b of n › ».
+   sits directly under its list; 44px targets, no sideways scroll. */
+.list-pager{display:flex;gap:6px;align-items:center;margin:10px 0}
+.list-pager .pager-btn{flex:none;min-width:44px;min-height:44px;background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 10px}
+.list-pager .pager-btn:hover:not(:disabled){border-color:var(--green);color:var(--green)}
+.list-pager .pager-btn:disabled{color:var(--dim);border-color:var(--line);cursor:default}
+.list-pager .pager-label{flex:1;min-width:0;text-align:center;color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+/* first search match: glyph + outline, never color alone. */
+li.pg-match{position:relative;outline:1px solid var(--green);outline-offset:-1px;box-shadow:inset 4px 0 0 var(--green)}
+li.pg-match::before{content:"▸";color:var(--green);position:absolute;left:-15px;top:8px}
 /* settings page (redesign dec 13, 2026 — oz: native chrome felt
    imported from win3). section cards, label-left/control-right
    rows, custom toggles + range sliders in theme vars so every
@@ -1906,6 +1927,7 @@ def player_chrome():
 <script defer src="/assets/audio-engine.js"></script>
 <script defer src="/assets/station.js"></script>
 <script defer src="/assets/track-sort.js"></script>
+<script defer src="/assets/list-pager.js"></script>
 <script defer src="/assets/index-player.js"></script>
 <script defer src="/assets/add.js"></script>
 <script defer src="/assets/passkey.js"></script>
@@ -2350,6 +2372,7 @@ SW_PRECACHE = [
     "/assets/index-player.js",
     "/assets/station.js",
     "/assets/track-sort.js",
+    "/assets/list-pager.js",
     "/assets/appearance.js",
     "/assets/event-outbox.js",
     "/assets/offline.js",

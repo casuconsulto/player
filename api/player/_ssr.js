@@ -684,7 +684,7 @@ function renderFiles(lib) {
 
 function renderArtists(lib) {
   const rows = lib.artistNames.map((a) =>
-    `<li><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)}</a> `
+    `<li data-title="${esc(a.toLowerCase())}"><a href="/artist/${lib.artistSlug.get(a)}/">${esc(a)}</a> `
     + `<span class="count">(${plural(lib.artistTracks.get(a).length)})</span></li>`
   ).join('\n');
   return shellPage('artists — la.playa',
@@ -697,7 +697,7 @@ function renderArtists(lib) {
 
 function renderAlbums(lib) {
   const rows = lib.albumKeys.map((rec) =>
-    `<li><a href="/album/${rec.slug}/">${esc(rec.album)}</a> `
+    `<li data-title="${esc((rec.album + ' ' + rec.artist).toLowerCase())}"><a href="/album/${rec.slug}/">${esc(rec.album)}</a> `
     + `<span class="artist">${esc(rec.artist)}</span> `
     + `<span class="count">(${plural(rec.tracks.length)})</span></li>`
   ).join('\n');

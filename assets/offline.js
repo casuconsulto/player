@@ -847,6 +847,8 @@
         list.appendChild(li);
       });
       wireList(list);
+      // page like every other list (shared pager, index-player.js).
+      if (window.__playerApplyPaging) window.__playerApplyPaging(list);
       var removeAll = document.getElementById('offline-remove-all');
       if (removeAll && !removeAll.dataset.wired) {
         removeAll.dataset.wired = '1';
@@ -899,6 +901,8 @@
         list.appendChild(li);
       });
       wireList(list);
+      // page like every other list (shared pager, index-player.js).
+      if (window.__playerApplyPaging) window.__playerApplyPaging(list);
     });
   }
 

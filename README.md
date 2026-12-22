@@ -21,7 +21,11 @@ enter the catalog through
 - inline playback: tap a track row to play it in place. tap behavior
   is configurable (replace the queue with the current view, or append
   just that track), with long-press/right-click context menus,
-  multi-select, artist pages, and server-side playlists.
+  multi-select, artist pages, and server-side playlists. long lists
+  page instead of scrolling forever — sections, artists, albums, all
+  tracks, playlists and the playlist viewer share one pager (40 rows
+  a page on mobile, 100 on desktop; search pages its matches and
+  lands on the first one).
 - a full-screen player overlay: big art, seek bar, shuffle/repeat,
   queue, share button, media-session integration (lock screen /
   control center), 3-band eq and equal-power crossfade through a

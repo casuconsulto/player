@@ -41,3 +41,30 @@ test('mobile untouched: columns only inside desktop media queries', () => {
   assert.ok(!css.slice(0, desktop).includes('columns:2'),
     'no multi-column below 1024px');
 });
+
+// playlist rows + pager (oz dec 22, 2026): name full width with the
+// count inline, actions compact on their own line; pager bar under
+// its list with 44px targets. the old one-line flex row squeezed
+// the name beside the buttons.
+test('playlist row: name wins, actions on their own line', () => {
+  assert.match(css, /#playlists li\.pl-row\{padding:10px 0/);
+  assert.match(css, /#playlists \.pl-head\{display:flex;gap:10px;align-items:baseline\}/);
+  assert.match(css, /#playlists \.pl-name\{flex:1;min-width:0;overflow-wrap:anywhere;text-transform:lowercase\}/);
+  assert.match(css, /#playlists \.pl-count\{flex:none/);
+  assert.match(css, /#playlists \.pl-actions\{display:flex;gap:8px;margin-top:8px\}/);
+  assert.match(css, /#playlists button\{flex:1 1 0;min-width:0[^}]*min-height:44px/);
+  assert.match(css, /#playlists button\.pl-play\{background:var\(--green\)/);
+  assert.doesNotMatch(css,
+    /#playlists li\{[^}]*display:flex/,
+    'no one-line flex row squeezing the name');
+});
+
+test('pager chrome: 44px targets, hidden rows, non-color match marker', () => {
+  assert.match(css, /li\.pg-hidden\{display:none!important\}/);
+  assert.match(css, /\.list-pager\{display:flex;gap:6px;align-items:center/);
+  assert.match(css, /\.list-pager \.pager-btn\{[^}]*min-width:44px;min-height:44px/);
+  assert.match(css, /\.list-pager \.pager-label\{flex:1;min-width:0;text-align:center/);
+  assert.match(css, /li\.pg-match\{[^}]*outline:1px solid var\(--green\)[^}]*box-shadow:inset 4px 0 0/);
+  assert.match(css, /li\.pg-match::before\{content:"▸"/);
+  assert.doesNotMatch(css, /\.pg-sentinel/);
+});

@@ -1,6 +1,6 @@
 // assets/index-player.js — inline playback, queue, playlists,
 // full-screen player, slide-up queue sheet, table rows, long-press
-// menu, multi-select, lazy reveal and share-to-remix on the library
+// menu, multi-select, the shared list pager and share-to-remix on the library
 // index (and artist/album pages, which carry the same chrome ids, so
 // this file works unmodified there). tap settings live on /settings/
 // now (their own page, wired by assets/settings.js); this file only
@@ -837,9 +837,9 @@
   function rowInContext(li) {
     // in the current list: not filter-hidden, and inside an open
     // <details> when nested in one (a suno group on the index, a
-    // playlist's track expander on /playlists/). paged-out rows (lazy
-    // reveal) are still in context — they are part of the list, just
-    // not rendered yet.
+    // playlist's track expander on /playlists/). paged-out rows are
+    // still in context — they are part of the list, just not on the
+    // current page, so a tap still queues the whole view.
     if (!li || li.style.display === 'none') return false;
     var d = li.closest('details');
     if (d) return !!d.open;
@@ -852,12 +852,6 @@
       return rowInContext(t.link.closest('li'));
     });
   }
-  function ensureRowVisible(id) {
-    var t = tracks[id];
-    if (!t) return;
-    var li = t.link.closest('li');
-    if (li) li.classList.remove('pg-hidden');
-  }
   function markPlayingRow() {
     document.querySelectorAll('li.playing').forEach(function (li) {
       li.classList.remove('playing');
@@ -865,10 +859,9 @@
     var t = currentId && tracks[currentId];
     if (t && t.link) {
       var li = t.link.closest('li');
-      if (li) {
-        li.classList.add('playing');
-        ensureRowVisible(currentId);
-      }
+      // marker only: a track advancing onto another page does not
+      // yank the pager away from wherever the user is browsing.
+      if (li) li.classList.add('playing');
     }
   }
   // ---- offline downloads (stage 3) --------------------------------
@@ -2194,11 +2187,9 @@
       var li = pool[id] && pool[id].shift();
       if (li) ul.appendChild(li);
     });
-    var sent = ul.querySelector(':scope > li.pg-sentinel');
-    if (sent) ul.appendChild(sent);
-    var sec = ul.closest('details.group');
-    if (currentQuery()) clearPaging(ul);
-    else if (!sec || sec.open) applyPaging(ul);
+    // re-page in place, keeping the current page; a sort during
+    // search goes back to the page containing the first match.
+    applyPaging(ul, { resetPage: !!currentQuery() });
   }
   function applySortToLists() {
     if (!window.TrackSort) return;
@@ -2227,6 +2218,7 @@
             return (na < nb ? -1 : na > nb ? 1 : 0) * sign;
           });
           rows.forEach(function (li) { ul.appendChild(li); });
+          applyPaging(ul, { resetPage: !!currentQuery() });
         });
     }
     reorderRegistry();
@@ -2858,23 +2850,42 @@
       plList.innerHTML = '';
       if (plEmpty) plEmpty.style.display = lists.length ? 'none' : '';
       lists.forEach(function (p) {
+        // mobile-first row (oz dec 22, 2026: "this playlist layout
+        // is terrible" — the name was squeezed beside the buttons,
+        // wrapping word-by-word): name full width with the count
+        // inline, actions compact on their own line under it.
         var li = document.createElement('li');
+        li.className = 'pl-row';
+        li.setAttribute('data-pl-id', p.id);
+        li.setAttribute('data-title', String(p.name || '').toLowerCase());
+        var head = document.createElement('div');
+        head.className = 'pl-head';
         // the name is a link to the share page, so the row opens
         // exactly what a recipient sees.
         var name = document.createElement('a');
         name.className = 'pl-name';
         name.href = '/playlist/' + p.id + '/';
-        name.textContent = p.name + ' (' + p.track_count +
+        name.textContent = p.name;
+        var count = document.createElement('span');
+        count.className = 'pl-count';
+        // partial downloaded playlists list present/total.
+        count.textContent = p.track_count +
           (p.total_count && p.total_count > p.track_count
             ? '/' + p.total_count : '') +
-          ' track' + (p.track_count === 1 && !p.total_count ? '' : 's') + ')';
+          ' track' + (p.track_count === 1 && !p.total_count ? '' : 's');
+        head.appendChild(name);
+        head.appendChild(count);
+        var actions = document.createElement('div');
+        actions.className = 'pl-actions';
         var playBtn = document.createElement('button');
         playBtn.type = 'button';
+        playBtn.className = 'pl-play';
         playBtn.textContent = 'play';
         playBtn.addEventListener('click', function () { playPlaylist(p.id); });
         var copyBtn = document.createElement('button');
         copyBtn.type = 'button';
-        copyBtn.textContent = 'copy link';
+        copyBtn.textContent = 'copy';
+        copyBtn.setAttribute('aria-label', 'copy link');
         copyBtn.addEventListener('click', function () { copyPlaylistLink(p.id); });
         var dlBtn = document.createElement('button');
         dlBtn.type = 'button';
@@ -2909,11 +2920,14 @@
             }
           }, 5000);
         });
-        li.appendChild(name);
-        li.appendChild(playBtn);
-        li.appendChild(dlBtn);
-        li.appendChild(copyBtn);
-        li.appendChild(delBtn);
+        actions.appendChild(playBtn);
+        actions.appendChild(dlBtn);
+        actions.appendChild(copyBtn);
+        // system playlists (incl. downloaded sys:dl) are derived —
+        // delete is a server no-op on them, so no button.
+        if (!p.system) actions.appendChild(delBtn);
+        li.appendChild(head);
+        li.appendChild(actions);
         // the playlist's tracks, behind an expander — loaded once, on
         // first open, from the playlist detail + the full registry.
         var det = document.createElement('details');
@@ -2950,6 +2964,7 @@
         });
         plList.appendChild(li);
       });
+      applyPaging(plList);
     }).catch(function () { /* playlists are optional; the library still works */ });
     });
   }
@@ -3995,101 +4010,224 @@
     if (selbar) selbar.hidden = true;
   }
 
-  // ---- lazy reveal (progressive enhancement only) --------------------------
-  // the static html still ships every row (no-js rule) — paging only keeps
-  // the rendered rows small so big groups scroll smoothly.
+  // ---- shared list pager (oz dec 22, 2026) -------------------------------
+  // one pager for every list that can grow unbounded: index section
+  // track lists, artist rows (a list of lists), expanded artist
+  // tracks, /files/, /artists/, /albums/, artist/album pages, the
+  // playlist list, the playlist viewer (share page + tracks
+  // expander), offline/local lists, and search results on all of
+  // those. replaces the old lazy reveal.
+  // pure math in assets/list-pager.js; this owns the dom.
   //
-  // the only trigger used to be a single IntersectionObserver on the
-  // sentinel. that works for groups (observed on toggle, in a settled
-  // layout) but proved unreliable for flat lists observed at load on
-  // ios safari: the observer can miss the intersection entirely and,
-  // with no other trigger, rows past 50 never appear. so there is a
-  // second trigger now — a passive scroll/resize check that looks at
-  // where the sentinel actually sits (getBoundingClientRect) and
-  // reveals more when it is near the viewport. either trigger works;
-  // both call revealMore. this also covers a browser with no
-  // IntersectionObserver at all, where paging used to hide rows with
-  // nothing able to reveal them.
-  var PAGE_SIZE = 50;
-  var pgObserver = null;
-  if ('IntersectionObserver' in window) {
-    pgObserver = new IntersectionObserver(function (entries) {
-      entries.forEach(function (en) {
-        if (en.isIntersecting && en.target.parentNode) revealMore(en.target.parentNode);
-      });
-    }, { rootMargin: '400px' });
-  }
-  var pgTicking = false;
-  function checkSentinels() {
-    pgTicking = false;
-    var vh = window.innerHeight || 0;
-    document.querySelectorAll('li.pg-sentinel').forEach(function (sent) {
-      var ul = sent.parentNode;
-      if (!ul) return;
-      var guard = 0;
-      while (guard++ < 40) {
-        var r = sent.getBoundingClientRect();
-        if (r.top >= vh + 800 || r.bottom <= -800) break;
-        if (!ul.querySelectorAll(':scope > li.pg-hidden').length) break;
-        revealMore(ul);
-        if (!sent.parentNode) break; // sentinel removed: list exhausted
-      }
-    });
-  }
-  function scheduleSentinelCheck() {
-    if (pgTicking) return;
-    pgTicking = true;
-    if ('requestAnimationFrame' in window) requestAnimationFrame(checkSentinels);
-    else setTimeout(checkSentinels, 0);
-  }
-  window.addEventListener('scroll', scheduleSentinelCheck, { passive: true });
-  window.addEventListener('resize', scheduleSentinelCheck);
+  // the static html still ships every row (no-js rule); only the
+  // current page renders (the rest are display:none via .pg-hidden),
+  // so layout/scroll stay small on huge lists. paged-out rows stay
+  // in the dom because the registry, queue, filter and sort all key
+  // off row elements, and rowInContext() keeps them queue-eligible:
+  // tapping a track queues the whole view, not just the page.
+  // a list at or under one page gets no pager chrome at all.
+  // the queue sheet deliberately does not page: playback order in an
+  // overlay, current position is the point. neither does the
+  // add-to-playlist chooser (a modal pick-one list).
+  var PAGER_SELECTOR = 'ul.tracks, ul.artist-rows, ul.artist-list, ' +
+    'ul.album-list, #playlist-list';
+  var pagerPageSize = window.ListPager
+    ? ListPager.pageSizeForWidth(window.innerWidth || 0) : 40;
   function ulRows(ul) {
     return Array.prototype.filter.call(ul.children, function (el) {
-      return el.tagName === 'LI' && !el.classList.contains('pg-sentinel');
+      return el.tagName === 'LI';
     });
   }
-  function applyPaging(ul) {
-    if (!ul) return;
-    var rows = ulRows(ul);
-    if (rows.length <= PAGE_SIZE) { clearPaging(ul); return; }
-    rows.forEach(function (li, i) {
-      if (i >= PAGE_SIZE) li.classList.add('pg-hidden');
-      else li.classList.remove('pg-hidden');
-    });
-    var sent = ul.querySelector(':scope > li.pg-sentinel');
-    if (!sent) {
-      sent = document.createElement('li');
-      sent.className = 'pg-sentinel';
-      sent.innerHTML = '<span class="sub">scroll for more…</span>';
-      ul.appendChild(sent);
+  function rowMatchesQuery(li, q) {
+    if (!q) return true;
+    var title = li.getAttribute('data-title');
+    if (title && title.indexOf(q) > -1) return true;
+    var tracksAttr = li.getAttribute('data-tracks');
+    if (tracksAttr && tracksAttr.indexOf(q) > -1) return true;
+    // rows from older cached html may carry no search key; their
+    // visible text is the fallback.
+    if (!title && !tracksAttr) {
+      return (li.textContent || '').toLowerCase().indexOf(q) > -1;
     }
-    if (pgObserver) pgObserver.observe(sent);
-    // if the sentinel is already near the viewport (tall screen, short
-    // list), reveal now instead of waiting for a scroll that may never
-    // come — the scroll check is the fallback for the observer.
-    scheduleSentinelCheck();
+    return false;
+  }
+  // stable per-list key for view-state persistence (back navigation
+  // lands on the page you left). id first, then the owning group /
+  // playlist / artist row, then class+position as a last resort.
+  function pagerKey(ul) {
+    if (ul.dataset.pgKey) return ul.dataset.pgKey;
+    var key;
+    if (ul.id) key = '#' + ul.id;
+    else {
+      var plLi = ul.closest('li[data-pl-id]');
+      var artistLi = ul.closest('li.artist-row');
+      var sec = ul.closest('details.group[data-group]');
+      if (plLi) key = 'pl:' + plLi.getAttribute('data-pl-id');
+      else if (artistLi) {
+        key = 'artist:' + (artistLi.getAttribute('data-source') || '') +
+          ':' + (artistLi.getAttribute('data-slug') || '');
+      } else if (sec) {
+        key = 'group:' + sec.getAttribute('data-group') + ':' +
+          (ul.className || 'ul');
+      } else {
+        var all = document.querySelectorAll(PAGER_SELECTOR);
+        key = 'list:' + (ul.className || 'ul') + ':' +
+          Array.prototype.indexOf.call(all, ul);
+      }
+    }
+    ul.dataset.pgKey = key;
+    return key;
+  }
+  function savedPagerPage(ul) {
+    // viewState is declared with the view-state code below; on the
+    // first pass it is still undefined and restoreViewState()
+    // re-applies paging once it loads (same tick, before paint).
+    if (typeof viewState !== 'object' || !viewState) return 0;
+    var st = viewState[window.location.pathname];
+    var page = st && st.pages ? st.pages[pagerKey(ul)] : 0;
+    return typeof page === 'number' && page > 0 ? page : 0;
+  }
+  function pagerBar(ul) {
+    if (ul._pagerBar && ul._pagerBar.parentNode) return ul._pagerBar;
+    var bar = document.createElement('div');
+    bar.className = 'list-pager';
+    bar.setAttribute('aria-label', 'list pages');
+    [['first', '«', 'first page'], ['prev', '‹', 'previous page'],
+     ['next', '›', 'next page'], ['last', '»', 'last page']]
+      .forEach(function (spec, i) {
+        if (i === 2) {
+          var label = document.createElement('span');
+          label.className = 'pager-label';
+          label.setAttribute('aria-live', 'polite');
+          bar.appendChild(label);
+        }
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pager-btn';
+        btn.setAttribute('data-pager-action', spec[0]);
+        btn.setAttribute('aria-label', spec[2]);
+        btn.textContent = spec[1];
+        btn.addEventListener('click', function () {
+          var total = Number(ul.dataset.pgTotal) || 0;
+          var pages = window.ListPager
+            ? ListPager.pageCount(total, pagerPageSize) : 1;
+          var page = Number(ul.dataset.pgPage) || 0;
+          if (spec[0] === 'first') page = 0;
+          else if (spec[0] === 'prev') page -= 1;
+          else if (spec[0] === 'next') page += 1;
+          else page = pages - 1;
+          applyPaging(ul, { page: page, scroll: true, user: true });
+        });
+        bar.appendChild(btn);
+      });
+    if (ul.parentNode) ul.parentNode.insertBefore(bar, ul.nextSibling);
+    ul._pagerBar = bar;
+    return bar;
+  }
+  // page one list. opts: {page} explicit, {resetPage} back to the
+  // page containing the first row/match, {scroll} bring the list top
+  // into view if it is above the viewport, {user} a pager-button
+  // press (persisted to view state; search pages are not, so
+  // clearing a query returns to the browse page you left).
+  function applyPaging(ul, opts) {
+    if (!ul || !window.ListPager) return;
+    opts = opts || {};
+    var q = currentQuery();
+    var rows = ulRows(ul);
+    var matches = [];
+    rows.forEach(function (li) {
+      var show = rowMatchesQuery(li, q);
+      li.style.display = show ? '' : 'none';
+      if (show) matches.push(li);
+      else li.classList.remove('pg-hidden');
+      li.classList.remove('pg-match');
+    });
+    // search lands on the page containing the first match, and the
+    // match is marked with a glyph + outline, never color alone.
+    if (q && matches.length) matches[0].classList.add('pg-match');
+    var total = matches.length;
+    ul.dataset.pgTotal = String(total);
+    if (!ListPager.shouldPage(total, pagerPageSize)) {
+      matches.forEach(function (li) { li.classList.remove('pg-hidden'); });
+      ul.dataset.pgPage = '0';
+      if (ul._pagerBar && ul._pagerBar.parentNode) {
+        ul._pagerBar.parentNode.removeChild(ul._pagerBar);
+      }
+      ul._pagerBar = null;
+      return;
+    }
+    var page;
+    if (typeof opts.page === 'number') page = opts.page;
+    else if (opts.resetPage) page = 0;
+    else if (ul.dataset.pgPage !== undefined && !opts.fromSaved) {
+      page = Number(ul.dataset.pgPage) || 0;
+    } else page = savedPagerPage(ul);
+    var win = ListPager.windowFor(page, total, pagerPageSize);
+    ul.dataset.pgPage = String(win.page);
+    matches.forEach(function (li, i) {
+      if (i >= win.start && i < win.end) li.classList.remove('pg-hidden');
+      else li.classList.add('pg-hidden');
+    });
+    var bar = pagerBar(ul);
+    var label = bar.querySelector('.pager-label');
+    if (label) {
+      label.textContent = 'page ' + (win.page + 1) + ' of ' + win.pages +
+        ' · ' + (win.start + 1) + '–' + win.end + ' of ' + total +
+        (q ? ' matches' : '');
+    }
+    bar.querySelectorAll('.pager-btn').forEach(function (btn) {
+      var action = btn.getAttribute('data-pager-action');
+      btn.disabled = (action === 'first' || action === 'prev')
+        ? win.page <= 0 : win.page >= win.pages - 1;
+    });
+    if (opts.user && !q && typeof saveViewState === 'function' &&
+        typeof viewState === 'object' && viewState) {
+      saveViewState();
+    }
+    if (opts.scroll) {
+      var rect = ul.getBoundingClientRect();
+      if (rect.top < 0 && ul.scrollIntoView) {
+        ul.scrollIntoView({ block: 'start' });
+      }
+    }
   }
   function clearPaging(ul) {
     if (!ul) return;
-    ul.querySelectorAll(':scope > li.pg-hidden').forEach(function (li) {
+    ulRows(ul).forEach(function (li) {
       li.classList.remove('pg-hidden');
+      li.classList.remove('pg-match');
+      li.style.display = '';
     });
-    var sent = ul.querySelector(':scope > li.pg-sentinel');
-    if (sent) {
-      if (pgObserver) pgObserver.unobserve(sent);
-      sent.parentNode.removeChild(sent);
+    if (ul._pagerBar && ul._pagerBar.parentNode) {
+      ul._pagerBar.parentNode.removeChild(ul._pagerBar);
     }
+    ul._pagerBar = null;
+    delete ul.dataset.pgPage;
+    delete ul.dataset.pgTotal;
   }
-  function revealMore(ul) {
-    if (!ul) return;
-    var hidden = ul.querySelectorAll(':scope > li.pg-hidden');
-    if (!hidden.length) { clearPaging(ul); return; }
-    for (var i = 0; i < PAGE_SIZE && i < hidden.length; i++) {
-      hidden[i].classList.remove('pg-hidden');
-    }
-    if (ul.querySelectorAll(':scope > li.pg-hidden').length === 0) clearPaging(ul);
-  }
+  // offline.js renders its lists after this script runs; it calls
+  // back through here so those lists page like every other list.
+  window.__playerApplyPaging = applyPaging;
+  // crossing the desktop breakpoint changes the page size; re-page
+  // every list keeping its first visible row on screen.
+  var pagerResizeTimer = null;
+  window.addEventListener('resize', function () {
+    if (!window.ListPager) return;
+    var next = ListPager.pageSizeForWidth(window.innerWidth || 0);
+    if (next === pagerPageSize) return;
+    var prev = pagerPageSize;
+    pagerPageSize = next;
+    if (pagerResizeTimer) clearTimeout(pagerResizeTimer);
+    pagerResizeTimer = setTimeout(function () {
+      document.querySelectorAll(PAGER_SELECTOR).forEach(function (ul) {
+        if (ul.dataset.pgPage === undefined) return;
+        var first = (Number(ul.dataset.pgPage) || 0) * prev;
+        applyPaging(ul, {
+          page: ListPager.pageForIndex(first, pagerPageSize),
+        });
+      });
+    }, 150);
+  });
 
   // ---- filter (moved here from the inline script, so artist pages get it) --
   function currentQuery() {
@@ -4139,45 +4277,35 @@
   }
   function applyFilterRows() {
     var q = currentQuery();
-    document.querySelectorAll('ul.tracks').forEach(function (ul) {
-      var sec = ul.closest('details.group');
-      var hit = false;
-      ulRows(ul).forEach(function (li) {
-        var show = !q || (li.getAttribute('data-title') || '').indexOf(q) > -1;
-        li.style.display = show ? '' : 'none';
-        if (show) hit = true;
+    // every pager list filters the same way: non-matches hide, the
+    // pager pages the match set, and a query lands on the page
+    // containing the first match (applyPaging marks it). clearing
+    // the query re-pages the full list at the saved browse page.
+    document.querySelectorAll(PAGER_SELECTOR).forEach(function (ul) {
+      var hit = ulRows(ul).some(function (li) {
+        return rowMatchesQuery(li, q);
       });
+      // a nested list (expanded artist tracks) never drives its
+      // section's open/display state — the parent artist-rows list
+      // does, by artist name or any of the artist's track titles.
+      var sec = ul.closest('li.artist-row')
+        ? null : ul.closest('details.group');
       if (sec) {
         sec.style.display = hit ? '' : 'none';
-        sec.open = !!q && hit;
-      }
-      if (q) clearPaging(ul); // filtered: show every match
-      else if (!sec || sec.open) applyPaging(ul);
-    });
-    // artist rows on the index (ul.artist-rows): filter by artist name
-    // or by any of the artist's track titles (data-tracks).
-    // the soundcloud section is a details.group like the rest now, so
-    // the filter opens it on a match and hides it on a miss — the same
-    // as the track groups above. with no query the open state is the
-    // user's own; the filter never forces it.
-    document.querySelectorAll('ul.artist-rows').forEach(function (ul) {
-      var hit = false;
-      ulRows(ul).forEach(function (li) {
-        var show = !q || (li.getAttribute('data-title') || '').indexOf(q) > -1 || (li.getAttribute('data-tracks') || '').indexOf(q) > -1;
-        li.style.display = show ? '' : 'none';
-        if (show) hit = true;
-      });
-      var wrap = ul.closest('#sc-artists');
-      if (wrap) wrap.style.display = (!q || hit) ? '' : 'none';
-      var sec = ul.closest('details.group');
-      if (sec) {
-        sec.style.display = (!q || hit) ? '' : 'none';
         if (q) sec.open = hit;
       }
+      var wrap = ul.closest('#sc-artists, #yt-artists');
+      if (wrap && !ul.closest('li.artist-row')) {
+        wrap.style.display = (!q || hit) ? '' : 'none';
+      }
+      if (ul.id === 'playlist-list' && plSec) {
+        plSec.style.display = (!q || hit) ? '' : 'none';
+      }
+      applyPaging(ul, q ? { resetPage: true } : { fromSaved: true });
     });
     // clearing the query restores the group open states from the
-    // snapshot taken when the query started (above) — the track
-    // loop would otherwise close every group on clear.
+    // snapshot taken when the query started (above) — the row pass
+    // would otherwise close every group on clear.
     if (!q && filterGroupSnapshot && filterGroupSnapshot.path === window.location.pathname) {
       document.querySelectorAll('details.group[data-group]').forEach(function (sec) {
         var g = sec.getAttribute('data-group');
@@ -4209,7 +4337,7 @@
         return;
       }
       var li = ev.target.closest('li');
-      if (!li || li.classList.contains('pg-sentinel')) return;
+      if (!li) return;
       var a = li.querySelector('a.t');
       if (!a) return;
       var id = a.getAttribute('data-id');
@@ -4226,7 +4354,7 @@
       if (selecting) return;
       if (ev.pointerType !== 'touch' && ev.pointerType !== 'pen') return;
       var li = ev.target.closest('li');
-      if (!li || li.classList.contains('pg-sentinel')) return;
+      if (!li) return;
       var a = li.querySelector('a.t');
       if (!a) return;
       lp.id = a.getAttribute('data-id');
@@ -4247,7 +4375,7 @@
       ev.preventDefault();
       if (selecting) return;
       var li = ev.target.closest('li');
-      if (!li || li.classList.contains('pg-sentinel')) return;
+      if (!li) return;
       var a = li.querySelector('a.t');
       if (!a) return;
       openCtx(a.getAttribute('data-id'), ev.clientX, ev.clientY);
@@ -4266,19 +4394,24 @@
       if (sec.dataset.pgWired) return;
       sec.dataset.pgWired = '1';
       sec.addEventListener('toggle', function () {
-        if (sec.open) applyPaging(sec.querySelector('ul.tracks'));
+        if (sec.open) {
+          sec.querySelectorAll(PAGER_SELECTOR).forEach(function (ul) {
+            if (!ul.closest('li.artist-row')) applyPaging(ul);
+          });
+        }
         saveViewState();
       });
     });
   }
   wireGroups();
-  // flat lists (artist pages) get paging at load; grouped lists on open.
-  function pageFlatLists() {
-    document.querySelectorAll('ul.tracks').forEach(function (ul) {
-      if (!ul.closest('details.group')) applyPaging(ul);
+  // every pager list pages at load (grouped ones too — the bar
+  // waits inside the closed group) and again after a content swap.
+  function pageAllLists() {
+    document.querySelectorAll(PAGER_SELECTOR).forEach(function (ul) {
+      applyPaging(ul);
     });
   }
-  pageFlatLists();
+  pageAllLists();
 
   // ---- expandable artist rows (home page) + view state ------------
   // artist rows on the index (ul.artist-rows) link to the artist page
@@ -4324,6 +4457,17 @@
       var btn = li.querySelector('.artist-expand');
       if (btn && btn.getAttribute('aria-expanded') === 'true' && !li.dataset.filterExpanded) st.artists.push(artistRowKey(li));
     });
+    // pager pages, per list — back navigation lands on the page
+    // you left. search pages never persist (clearing a query
+    // returns to the browse page), and lists not in the dom right
+    // now (an unloaded playlist expander) keep their saved page.
+    if (!currentQuery()) {
+      st.pages = st.pages || {};
+      document.querySelectorAll(PAGER_SELECTOR).forEach(function (ul) {
+        if (ul.dataset.pgPage === undefined) return;
+        st.pages[pagerKey(ul)] = Number(ul.dataset.pgPage) || 0;
+      });
+    }
     st.scroll = window.scrollY || 0;
     try { window.sessionStorage.setItem(VIEW_KEY, JSON.stringify(viewState)); } catch (e) { /* private mode */ }
   }
@@ -4469,6 +4613,11 @@
     (st.groups || []).forEach(function (g) {
       var sec = document.querySelector('details.group[data-group="' + g + '"]');
       if (sec) sec.open = true;
+    });
+    // pager pages saved for this path (the first pageAllLists pass
+    // ran before viewState loaded on a direct load).
+    document.querySelectorAll(PAGER_SELECTOR).forEach(function (ul) {
+      applyPaging(ul, { fromSaved: true });
     });
     var userMoved = false;
     function onUserScroll() { userMoved = true; }
@@ -5092,7 +5241,7 @@
     document.querySelectorAll('ul.tracks').forEach(wireTrackList);
     wireGroups();
     wireArtistRows();
-    pageFlatLists();
+    pageAllLists();
     refreshPageEls();
     applyHeaderForPage();
     injectGroupDownload();
