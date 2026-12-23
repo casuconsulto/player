@@ -1344,6 +1344,7 @@ ul.tracks li button.r-del:disabled{color:var(--dim);border-color:var(--line-stro
    badge on rows, list meta/remove, drop zone. theme tokens only,
    so hub/playa/bbs/terminal all reskin these for free. */
 .dl-badge{flex:none;color:var(--green);border:1px solid var(--green);padding:0 6px;font-size:12px;white-space:nowrap}
+.dl-badge.cached{color:var(--cyan);border-color:var(--cyan);font-style:italic}
 .dl-meta{flex:none;color:var(--muted);font-size:12px;white-space:nowrap}
 .dl-remove{background:var(--pane);color:var(--cyan);border:1px solid var(--cyan);font:inherit;cursor:pointer;padding:6px 12px;min-height:44px;flex:none}
 .dl-remove:hover{border-color:var(--green);color:var(--green)}
@@ -1777,6 +1778,16 @@ def settings_markup():
 </select>
 <a href="/offline/">saved for offline</a> &middot; <a href="/local/">local files</a>
 </div>
+<div class="set-row"><label for="set-autocache-cap">cache played tracks:</label>
+<select id="set-autocache-cap" aria-label="automatic cache cap">
+<option value="0">off</option>
+<option value="262144000">250 mb</option>
+<option value="524288000" selected>500 mb</option>
+<option value="1073741824">1 gb</option>
+<option value="2147483648">2 gb</option>
+</select>
+</div>
+<p class="sub">tracks you listen to at least halfway are kept on this device up to the cap, so replays play offline and download nothing. oldest-played clear out first; saved downloads are never cleared.</p>
 <p class="sub">the cap is a guard against filling the device, not a promise the browser grants the space — it may evict under storage pressure, and the offline page shows what is actually there.</p>
 </section>
 <section id="audio">
@@ -2178,7 +2189,7 @@ offline_html = head("saved for offline — la.playa", "tracks downloaded to this
 {filter_input()}
 <div id="spa-content">
 <h1>saved for offline<span class="accent">_</span></h1>
-<p class="sub">tracks explicitly downloaded to this device — they play with no connection. nothing downloads itself; saving is always your tap (long-press a track, or select several).</p>
+<p class="sub">tracks explicitly downloaded to this device — they play with no connection. saving is always your tap (long-press a track, or select several), and saved tracks are never cleared to make room.</p>
 <p class="sub" id="offline-meter">checking this device&hellip;</p>
 <p class="sub" id="offline-estimate"></p>
 <div class="offline-actions">
@@ -2197,6 +2208,16 @@ offline_html = head("saved for offline — la.playa", "tracks downloaded to this
 <p class="sub" id="offline-empty" hidden>nothing saved yet — long-press a track anywhere and pick "download for offline".</p>
 <main>
 <ul class="tracks" id="offline-list"></ul>
+</main>
+<h2>cached from listening<span class="accent">_</span></h2>
+<p class="sub">tracks you listened to at least halfway, kept on this device so replays play offline and download nothing. oldest-played clear out first when space is needed.</p>
+<p class="sub" id="cached-meter">checking this device&hellip;</p>
+<div class="offline-actions">
+<button id="cached-clear" type="button" class="danger">clear cached tracks</button>
+</div>
+<p class="sub" id="cached-empty" hidden>nothing cached yet — play a track most of the way through.</p>
+<main>
+<ul class="tracks" id="cached-list"></ul>
 </main>
 <noscript><p class="sub">the saved list lives on this device and needs javascript to read.</p></noscript>
 </div>
@@ -2408,14 +2429,18 @@ SW_TEMPLATE = r"""// la.playa service worker — offline app shell (stage 2, Dec
 // contract:
 // - /api/* is NEVER intercepted (events ingest, command polling,
 //   playlists, auth all stay live network). non-GET is never touched.
-// - audio: explicit downloads only. a request whose url is in
-//   laplaya-audio-v1 is served from cache with proper 206 range
-//   slicing (ios media is strict about Content-Range; a full 200
-//   answer to a range request breaks seeking, then playback).
-//   anything not downloaded passes through to the network
-//   untouched and is NEVER opportunistically cached — playing a
-//   track does not save it. downloaded covers live in the same
-//   cache and win over the capped art cache.
+// - audio: saved downloads first (laplaya-audio-v1), then the
+//   automatic cache (laplaya-audio-auto-v1, dec 22 2026 — tracks
+//   listened to at least halfway, background-copied by the page,
+//   lru-evicted by the page; spec
+//   ~/workspace/specs/player-audio-cache.md). either hit is
+//   served with proper 206 range slicing (ios media is strict
+//   about Content-Range; a full 200 answer to a range request
+//   breaks seeking, then playback). a miss in both passes
+//   through to the network untouched and stores nothing — the
+//   worker never caches on its own guess; caching is a page
+//   decision made with listened-time knowledge. downloaded
+//   covers live in the saved cache and win over the art cache.
 // - navigations + spa page fetches: network-first, last-visited copy
 //   offline, /offline.html for never-visited routes. online never
 //   sees a stale shell.
@@ -2453,8 +2478,9 @@ var ART_CACHE = 'laplaya-art-v1';
 var FONTS_CACHE = 'laplaya-fonts-v1';
 var THEMES_CACHE = 'laplaya-themes-v1';
 var AUDIO_CACHE = 'laplaya-audio-v1'; // explicit downloads; never trimmed, never wiped by shell updates
+var AUTO_CACHE = 'laplaya-audio-auto-v1'; // automatic cache; page-managed lru, shell updates preserve it
 var KEEP_CACHES = [SHELL_CACHE, PAGES_CACHE, DATA_CACHE, ART_CACHE,
-                   FONTS_CACHE, THEMES_CACHE, AUDIO_CACHE];
+                   FONTS_CACHE, THEMES_CACHE, AUDIO_CACHE, AUTO_CACHE];
 var PRECACHE = __PRECACHE__;
 var FONT_SEED = __FONT_SEED__;
 var PAGES_CAP = 200;   // visited pages; ~50-600 KB each, fifo-trimmed
@@ -2677,12 +2703,13 @@ function freshData(request) {
   });
 }
 
-// downloaded audio (stage 3): serve from laplaya-audio-v1 when the
-// url was explicitly saved; slice 206 ranges from the cached blob
-// (the download fetch is cors, so the stored response is readable —
+// downloaded + auto-cached audio: serve from laplaya-audio-v1
+// (explicitly saved) or laplaya-audio-auto-v1 (cached from
+// listening); slice 206 ranges from the cached blob (both stores
+// are filled by cors fetches, so the stored response is readable —
 // spec §2.5's hard dependency, verified live: the audio origin
-// sends access-control-allow-origin for tunes). a cache miss is a
-// plain network passthrough and stores nothing.
+// sends access-control-allow-origin for tunes). a miss in both is
+// a plain network passthrough and stores nothing.
 function parseRange(header, size) {
   var m = /^bytes=(\d*)-(\d*)$/.exec(header || '');
   if (!m || (m[1] === '' && m[2] === '')) return null;
@@ -2704,8 +2731,13 @@ function parseRange(header, size) {
 function serveDownloaded(request) {
   return caches.open(AUDIO_CACHE).then(function (cache) {
     return cache.match(request.url);
+  }).then(function (saved) {
+    if (saved) return saved;
+    return caches.open(AUTO_CACHE).then(function (cache) {
+      return cache.match(request.url);
+    });
   }).then(function (cached) {
-    if (!cached) return fetch(request); // not saved: network, no store
+    if (!cached) return fetch(request); // not on device: network, no store
     var range = request.headers && request.headers.get
       ? request.headers.get('range') : null;
     if (!range) return cached;
@@ -2764,7 +2796,7 @@ self.addEventListener('fetch', function (event) {
       if (isImage) {
         event.respondWith(serveCover(request, event));
       } else {
-        // audio: downloaded copy with ranges, else passthrough.
+        // audio: saved/cached copy with ranges, else passthrough.
         event.respondWith(serveDownloaded(request));
       }
       return;

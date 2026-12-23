@@ -26,6 +26,17 @@
 // may still evict under pressure — the lists show what is
 // actually present, reconciled, not what was once saved.
 //
+// automatic cache (oz dec 22, 2026; spec
+// ~/workspace/specs/player-audio-cache.md §3): a track listened to
+// at least halfway earns a background copy in Cache Storage
+// `laplaya-audio-auto-v1` + IndexedDB `autocache` records, so
+// replays cost zero egress and play offline. separate cache from
+// explicit downloads on purpose — eviction (lru by last played,
+// own cap, default 500 mb) can never reach a saved track. the
+// media stream is never teed; the copy is one background fetch
+// after the play finishes (force-cache, so the just-streamed
+// bytes answer from the http cache when the browser kept them).
+//
 // ui surfaces: this module renders /offline/ and /local/ (spa
 // hooks __spaOffline/__spaLocal, auto-init on full load) and
 // decorates track rows with a "saved" badge. download actions
@@ -37,12 +48,17 @@
   if (typeof window !== 'undefined' && window.PlayerOffline) return;
 
   var AUDIO_CACHE = 'laplaya-audio-v1';
+  var AUTO_CACHE = 'laplaya-audio-auto-v1';
   var DB_NAME = 'laplaya-device';
-  var DB_VERSION = 1;
+  var DB_VERSION = 2; // v2 adds the autocache store (dec 22, 2026)
   var DL_STORE = 'downloads';
   var LOCAL_STORE = 'local';
+  var AUTO_STORE = 'autocache';
   var CAP_KEY = 'player:storageCapBytes';
   var DEFAULT_CAP = 2 * 1024 * 1024 * 1024; // 2 gb, spec §8.1
+  var AUTO_CAP_KEY = 'player:autoCacheCapBytes';
+  var DEFAULT_AUTO_CAP = 500 * 1024 * 1024; // ~90 average tracks
+  var AUTO_MAX_TRACK = 25 * 1024 * 1024; // lectures stay explicit
   var AUDIO_EXTS = ['mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg', 'oga',
     'opus', 'caf', 'aiff', 'aif', 'amr', 'wma', 'webm', 'mp4'];
 
@@ -165,6 +181,56 @@
     return usedBytes + addBytes <= cap;
   }
 
+  // ---- automatic cache: pure decisions (unit-tested) -------------
+  // qualify: listened at least half the track and at least the
+  // play-count threshold (30s, or the whole track when shorter).
+  // unknown duration: a full minute of real listening.
+  function shouldAutoCache(listenedSec, durationMs) {
+    var listened = Number(listenedSec) || 0;
+    var durSec = (Number(durationMs) || 0) / 1000;
+    if (durSec > 0) {
+      return listened >= Math.min(30, durSec) &&
+        listened >= durSec / 2;
+    }
+    return listened >= 60;
+  }
+
+  // data-saver / 2g-class connections pause auto-caching; a
+  // platform with no network information (ios safari) allows it.
+  function connectionAllowsAuto(conn) {
+    if (!conn) return true;
+    if (conn.saveData) return false;
+    var t = conn.effectiveType || '';
+    return t !== 'slow-2g' && t !== '2g';
+  }
+
+  // lru eviction plan: ids to drop (least-recently-played first,
+  // cached_at breaks ties) so used + incoming fits cap. returns
+  // null when the incoming track alone exceeds the cap (or the
+  // cap is off) — cache nothing, evict nothing.
+  function planEviction(records, incomingBytes, cap, protectId) {
+    if (!(cap > 0) || incomingBytes > cap) return null;
+    var used = 0;
+    (records || []).forEach(function (r) {
+      if (r.id !== protectId) used += r.bytes || 0;
+    });
+    var evict = [];
+    if (used + incomingBytes <= cap) return evict;
+    var sorted = (records || []).filter(function (r) {
+      return r.id !== protectId;
+    }).sort(function (a, b) {
+      var ka = a.last_played_at || a.cached_at || '';
+      var kb = b.last_played_at || b.cached_at || '';
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+    for (var i = 0; i < sorted.length &&
+         used + incomingBytes > cap; i++) {
+      evict.push(sorted[i].id);
+      used -= sorted[i].bytes || 0;
+    }
+    return used + incomingBytes <= cap ? evict : null;
+  }
+
   var pure = {
     formatBytes: formatBytes,
     acceptFile: acceptFile,
@@ -172,6 +238,11 @@
     parseId3: parseId3,
     reconcile: reconcile,
     capAllows: capAllows,
+    shouldAutoCache: shouldAutoCache,
+    connectionAllowsAuto: connectionAllowsAuto,
+    planEviction: planEviction,
+    DEFAULT_AUTO_CAP: DEFAULT_AUTO_CAP,
+    AUTO_MAX_TRACK: AUTO_MAX_TRACK,
     AUDIO_EXTS: AUDIO_EXTS,
     DEFAULT_CAP: DEFAULT_CAP,
   };
@@ -196,6 +267,9 @@
           }
           if (!db.objectStoreNames.contains(LOCAL_STORE)) {
             db.createObjectStore(LOCAL_STORE, { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains(AUTO_STORE)) {
+            db.createObjectStore(AUTO_STORE, { keyPath: 'id' });
           }
         };
         req.onsuccess = function () { resolve(req.result); };
@@ -237,6 +311,8 @@
   var downloadedPresent = {}; // id -> true, reconciled against cache
   var downloadRecords = {};   // id -> record (present or missing)
   var localRecords = {};      // id -> record (blob included)
+  var autoPresent = {};       // id -> true, reconciled against cache
+  var autoRecords = {};       // id -> record (present only)
   var objectUrls = {};        // local id -> blob url, this session
   var persistResult = null;   // null unknown, true/false after ask
 
@@ -268,6 +344,23 @@
     catch (e) {}
   }
 
+  function autoCapBytes() {
+    try {
+      var v = window.localStorage.getItem(AUTO_CAP_KEY);
+      if (v !== null && v !== undefined && v !== '') {
+        var n = Number(v);
+        if (n >= 0) return n; // 0 = off, a real choice
+      }
+    } catch (e) {}
+    return DEFAULT_AUTO_CAP;
+  }
+  function setAutoCapBytes(n) {
+    try {
+      window.localStorage.setItem(AUTO_CAP_KEY,
+        String(Math.round(Math.max(0, n))));
+    } catch (e) {}
+  }
+
   function usageBytes() {
     var total = 0;
     Object.keys(downloadRecords).forEach(function (id) {
@@ -294,16 +387,20 @@
     }).catch(function () { persistResult = false; return false; });
   }
 
+  function cacheUrls(name) {
+    if (!window.caches) return Promise.resolve([]);
+    return caches.open(name).then(function (c) { return c.keys(); })
+      .then(function (reqs) {
+        return reqs.map(function (r) { return r.url; });
+      }).catch(function () { return []; });
+  }
+
   function refreshState() {
     var dl = idbAll(DL_STORE).catch(function () { return []; });
     var loc = idbAll(LOCAL_STORE).catch(function () { return []; });
-    var keys = (window.caches
-      ? caches.open(AUDIO_CACHE).then(function (c) { return c.keys(); })
-          .then(function (reqs) {
-            return reqs.map(function (r) { return r.url; });
-          })
-      : Promise.resolve([])).catch(function () { return []; });
-    return Promise.all([dl, loc, keys]).then(function (parts) {
+    var auto = idbAll(AUTO_STORE).catch(function () { return []; });
+    return Promise.all([dl, loc, cacheUrls(AUDIO_CACHE), auto,
+      cacheUrls(AUTO_CACHE)]).then(function (parts) {
       downloadRecords = {};
       downloadedPresent = {};
       reconcile(parts[0], parts[2]).forEach(function (r) {
@@ -312,6 +409,19 @@
       });
       localRecords = {};
       parts[1].forEach(function (r) { localRecords[r.id] = r; });
+      // cached records whose bytes the os evicted reconcile away
+      // entirely — cached is a convenience, not a promise, so no
+      // "missing" state; the next qualifying play re-caches.
+      autoRecords = {};
+      autoPresent = {};
+      reconcile(parts[3], parts[4]).forEach(function (r) {
+        if (!r.present) {
+          idbDelete(AUTO_STORE, r.id).catch(function () {});
+          return;
+        }
+        autoRecords[r.id] = r;
+        autoPresent[r.id] = true;
+      });
       return true;
     });
   }
@@ -412,8 +522,11 @@
           rec.present = true;
           downloadRecords[rec.id] = rec;
           downloadedPresent[rec.id] = true;
-          changed();
-          return { id: rec.id, bytes: rec.bytes };
+          // promoted: the automatic copy goes, one copy on device.
+          return removeAuto(rec.id).then(function () {
+            changed();
+            return { id: rec.id, bytes: rec.bytes };
+          });
         });
       });
     }).catch(function (err) {
@@ -487,6 +600,188 @@
       chain = chain.then(function () { return removeDownload(id); });
     });
     return chain;
+  }
+
+  // ---- automatic cache --------------------------------------------------
+  var autoQueue = Promise.resolve();
+  var autoInFlight = {}; // id -> true, dedupe background fetches
+
+  function autoUsageBytes() {
+    var total = 0;
+    Object.keys(autoRecords).forEach(function (id) {
+      total += autoRecords[id].bytes || 0;
+    });
+    return total;
+  }
+
+  // room the auto pool may use: its own cap, shrunk by whatever
+  // saved + local already hold of the overall storage cap.
+  function autoRoomBytes() {
+    var room = capBytes() - usageBytes();
+    return Math.max(0, Math.min(autoCapBytes(), room));
+  }
+
+  function removeAuto(id) {
+    var rec = autoRecords[id];
+    var drop = (rec && window.caches)
+      ? caches.open(AUTO_CACHE).then(function (cache) {
+          return cache.delete(rec.audio_url);
+        }).catch(function () {})
+      : Promise.resolve();
+    return drop.then(function () {
+      return idbDelete(AUTO_STORE, id).catch(function () {});
+    }).then(function () {
+      delete autoRecords[id];
+      delete autoPresent[id];
+    });
+  }
+
+  function clearAutoCache() {
+    var ids = Object.keys(autoRecords);
+    var chain = Promise.resolve();
+    ids.forEach(function (id) {
+      chain = chain.then(function () { return removeAuto(id); });
+    });
+    return chain.then(function () { changed(); });
+  }
+
+  // evict lru until the pool fits its current room (cap lowered,
+  // saved downloads grew). incomingBytes 0 = just re-fit.
+  function trimAutoCache(incomingBytes, protectId) {
+    var records = Object.keys(autoRecords).map(function (id) {
+      return autoRecords[id];
+    });
+    var plan = planEviction(records, incomingBytes || 0,
+      autoRoomBytes(), protectId);
+    if (!plan) return Promise.resolve(false);
+    var chain = Promise.resolve();
+    plan.forEach(function (id) {
+      chain = chain.then(function () { return removeAuto(id); });
+    });
+    return chain.then(function () { return true; });
+  }
+
+  function fetchAutoCopy(url) {
+    // force-cache: the just-streamed bytes answer from the http
+    // cache when the browser kept them; otherwise one network
+    // copy. abort past the per-track size cap — a lecture that
+    // slipped the duration check still never lands.
+    return fetch(url, { cache: 'force-cache' }).then(function (res) {
+      if (!res.ok) throw new Error('cache fetch failed: ' + res.status);
+      var total = Number(res.headers.get('content-length')) || 0;
+      var type = res.headers.get('content-type') || 'audio/mpeg';
+      if (total > AUTO_MAX_TRACK) {
+        if (res.body && res.body.cancel) res.body.cancel();
+        throw new Error('over auto-cache track size cap');
+      }
+      if (!res.body || !res.body.getReader) {
+        return res.blob().then(function (blob) {
+          if (blob.size > AUTO_MAX_TRACK) {
+            throw new Error('over auto-cache track size cap');
+          }
+          return { blob: blob, type: type };
+        });
+      }
+      var reader = res.body.getReader();
+      var chunks = [];
+      var received = 0;
+      function pump() {
+        return reader.read().then(function (part) {
+          if (part.done) {
+            return { blob: new Blob(chunks, { type: type }), type: type };
+          }
+          received += part.value.length;
+          if (received > AUTO_MAX_TRACK) {
+            return reader.cancel().then(function () {
+              throw new Error('over auto-cache track size cap');
+            });
+          }
+          chunks.push(part.value);
+          return pump();
+        });
+      }
+      return pump();
+    });
+  }
+
+  function cacheTrackAuto(track) {
+    if (autoInFlight[track.id] || autoPresent[track.id] ||
+        downloadedPresent[track.id]) {
+      return Promise.resolve(false);
+    }
+    autoInFlight[track.id] = true;
+    var job = autoQueue.then(function () {
+      if (autoPresent[track.id] || downloadedPresent[track.id] ||
+          !(autoCapBytes() > 0)) return false;
+      return fetchAutoCopy(track.audioUrl).then(function (got) {
+        return trimAutoCache(got.blob.size, track.id)
+          .then(function (fits) {
+            if (!fits) return false;
+            return caches.open(AUTO_CACHE).then(function (cache) {
+              return cache.put(track.audioUrl,
+                new Response(got.blob, {
+                  headers: {
+                    'Content-Type': got.type,
+                    'Content-Length': String(got.blob.size),
+                    'Accept-Ranges': 'bytes',
+                  },
+                }));
+            }).then(function () {
+              var now = new Date().toISOString();
+              var rec = {
+                id: track.id,
+                title: track.title || track.id,
+                artist: track.artist || '',
+                album: track.album || '',
+                cover: track.cover || '',
+                audio_url: track.audioUrl,
+                source: track.source || '',
+                duration_ms: track.durationMs || 0,
+                bytes: got.blob.size,
+                cached_at: now,
+                last_played_at: now,
+                play_count: 1,
+              };
+              return idbPut(AUTO_STORE, rec).then(function () {
+                autoRecords[rec.id] = rec;
+                autoPresent[rec.id] = true;
+                changed();
+                return true;
+              });
+            });
+          });
+      });
+    }).catch(function () {
+      return false; // silent: next qualifying play retries
+    }).then(function (done) {
+      delete autoInFlight[track.id];
+      return done;
+    });
+    autoQueue = job.catch(function () {});
+    return job;
+  }
+
+  // called when a play finishes or switches away (index-player
+  // finishTrack, track-page ended). refreshes lru for a cached
+  // track; queues a background copy for a qualifying new one.
+  function notePlayed(track, listenedSec) {
+    if (!track || !track.id || !track.audioUrl || track.local) return;
+    if (String(track.id).indexOf('local:') === 0) return;
+    if (downloadedPresent[track.id]) return; // saved: pinned, done
+    if (autoPresent[track.id]) {
+      var rec = autoRecords[track.id];
+      if (rec) {
+        rec.last_played_at = new Date().toISOString();
+        rec.play_count = (rec.play_count || 0) + 1;
+        idbPut(AUTO_STORE, rec).catch(function () {});
+      }
+      return;
+    }
+    if (!window.caches || !(autoCapBytes() > 0)) return;
+    if (!navigator.onLine) return;
+    if (!connectionAllowsAuto(navigator.connection)) return;
+    if (!shouldAutoCache(listenedSec, track.durationMs)) return;
+    cacheTrackAuto(track);
   }
 
   // ---- local files ------------------------------------------------------
@@ -667,13 +962,22 @@
       if (!li) return;
       var id = a.getAttribute('data-id');
       var badge = li.querySelector(':scope > .dl-badge');
-      if (downloadedPresent[id]) {
+      var kind = downloadedPresent[id] ? 'saved'
+        : autoPresent[id] ? 'cached' : null;
+      if (kind) {
         if (!badge) {
           badge = document.createElement('span');
-          badge.className = 'dl-badge';
-          badge.textContent = 'saved';
-          badge.title = 'saved for offline';
           li.appendChild(badge);
+        }
+        var label = kind === 'saved' ? '↓ saved' : '↺ cached';
+        if (badge.textContent !== label) {
+          badge.className = 'dl-badge' +
+            (kind === 'cached' ? ' cached' : '');
+          badge.textContent = label;
+          badge.title = kind === 'saved'
+            ? 'saved for offline'
+            : 'cached on this device — plays offline, ' +
+              'clears out oldest-played first when space is needed';
         }
       } else if (badge) {
         badge.remove();
@@ -763,6 +1067,9 @@
     return {
       dlBytes: dlBytes, dlCount: dlCount, missing: missing,
       localBytes: localBytes, localCount: localCount,
+      autoBytes: autoUsageBytes(),
+      autoCount: Object.keys(autoRecords).length,
+      autoCap: autoCapBytes(),
       used: dlBytes + localBytes, cap: capBytes(),
     };
   }
@@ -849,6 +1156,7 @@
       wireList(list);
       // page like every other list (shared pager, index-player.js).
       if (window.__playerApplyPaging) window.__playerApplyPaging(list);
+      renderCachedSection();
       var removeAll = document.getElementById('offline-remove-all');
       if (removeAll && !removeAll.dataset.wired) {
         removeAll.dataset.wired = '1';
@@ -868,6 +1176,67 @@
         });
       }
     });
+  }
+
+  // cached-from-listening section of /offline/ (markup in
+  // build.py; absent on old cached html — every lookup guarded).
+  function renderCachedSection() {
+    var list = document.getElementById('cached-list');
+    if (!list) return;
+    var m = meterText();
+    var meter = document.getElementById('cached-meter');
+    if (meter) {
+      meter.textContent = m.autoCap > 0
+        ? m.autoCount + ' cached (' + formatBytes(m.autoBytes) +
+          ' of ' + formatBytes(m.autoCap) + ' cap)'
+        : 'automatic caching is off (settings)';
+    }
+    var records = Object.keys(autoRecords).map(function (id) {
+      return autoRecords[id];
+    }).sort(function (a, b) {
+      return (a.last_played_at || '') < (b.last_played_at || '')
+        ? 1 : -1;
+    });
+    var empty = document.getElementById('cached-empty');
+    if (empty) empty.hidden = records.length > 0;
+    list.innerHTML = '';
+    records.forEach(function (rec) {
+      var li = trackRow({
+        id: rec.id, title: rec.title, artist: rec.artist,
+        album: rec.album, cover: rec.cover, source: rec.source,
+        duration_ms: rec.duration_ms, audio_url: rec.audio_url,
+        href: '/offline/',
+      }, {
+        meta: formatBytes(rec.bytes),
+        onRemove: function () {
+          removeAuto(rec.id).then(function () {
+            changed();
+            renderOfflinePage();
+          });
+        },
+      });
+      list.appendChild(li);
+    });
+    wireList(list);
+    if (window.__playerApplyPaging) window.__playerApplyPaging(list);
+    var clear = document.getElementById('cached-clear');
+    if (clear && !clear.dataset.wired) {
+      clear.dataset.wired = '1';
+      clear.addEventListener('click', function () {
+        if (clear.getAttribute('data-armed')) {
+          clear.removeAttribute('data-armed');
+          clear.textContent = 'clear cached tracks';
+          clearAutoCache().then(renderOfflinePage);
+          return;
+        }
+        clear.setAttribute('data-armed', '1');
+        clear.textContent = 'confirm clear cached?';
+        setTimeout(function () {
+          clear.removeAttribute('data-armed');
+          clear.textContent = 'clear cached tracks';
+        }, 5000);
+      });
+    }
   }
 
   function renderLocalPage() {
@@ -988,20 +1357,40 @@
   // settings cap control (settings_markup in build.py)
   function initSettingsCap() {
     var sel = document.getElementById('set-storage-cap');
-    if (!sel || sel.dataset.wired) return;
-    sel.dataset.wired = '1';
-    sel.value = String(Math.round(capBytes() / (1024 * 1024 * 1024)));
-    sel.addEventListener('change', function () {
-      setCapBytes(Number(sel.value) * 1024 * 1024 * 1024);
-      toast('storage cap ' + sel.value + ' gb');
-    });
-    var note = document.getElementById('set-storage-note');
-    if (note) {
-      ready.then(function () {
-        var m = meterText();
-        note.textContent = formatBytes(m.used) + ' on this device (' +
-          m.dlCount + ' downloaded, ' + m.localCount + ' local). ' +
-          'manage them on the offline page.';
+    if (!sel) return;
+    if (!sel.dataset.wired) {
+      sel.dataset.wired = '1';
+      sel.value = String(Math.round(capBytes() / (1024 * 1024 * 1024)));
+      sel.addEventListener('change', function () {
+        setCapBytes(Number(sel.value) * 1024 * 1024 * 1024);
+        toast('storage cap ' + sel.value + ' gb');
+      });
+      var note = document.getElementById('set-storage-note');
+      if (note) {
+        ready.then(function () {
+          var m = meterText();
+          note.textContent = formatBytes(m.used) + ' on this device (' +
+            m.dlCount + ' downloaded, ' + m.localCount + ' local), ' +
+            formatBytes(m.autoBytes) + ' cached from listening. ' +
+            'manage them on the offline page.';
+        });
+      }
+    }
+    var autoSel = document.getElementById('set-autocache-cap');
+    if (autoSel && !autoSel.dataset.wired) {
+      autoSel.dataset.wired = '1';
+      autoSel.value = String(autoCapBytes());
+      autoSel.addEventListener('change', function () {
+        setAutoCapBytes(Number(autoSel.value));
+        // off clears; a smaller cap evicts down to it now.
+        var done = Number(autoSel.value) > 0
+          ? trimAutoCache(0).then(function () { changed(); })
+          : clearAutoCache();
+        done.then(function () {
+          toast(Number(autoSel.value) > 0
+            ? 'auto-cache cap ' + formatBytes(Number(autoSel.value))
+            : 'automatic caching off, cached tracks cleared');
+        });
       });
     }
   }
@@ -1014,6 +1403,14 @@
     ready: ready,
     refresh: refreshState,
     isDownloaded: function (id) { return !!downloadedPresent[id]; },
+    isCached: function (id) { return !!autoPresent[id]; },
+    notePlayed: notePlayed,
+    removeAuto: function (id) {
+      return removeAuto(id).then(function () { changed(); });
+    },
+    clearAutoCache: clearAutoCache,
+    autoCapBytes: autoCapBytes,
+    setAutoCapBytes: setAutoCapBytes,
     hasDownloadRecord: function (id) { return !!downloadRecords[id]; },
     download: function (track, onProgress) {
       return downloadMany([track], function (p) {

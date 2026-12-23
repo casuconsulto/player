@@ -65,7 +65,7 @@ test('wiring: one primitive, every unbounded surface, no lazy reveal', () => {
   const offline = fs.readFileSync(
     path.join(ROOT, 'assets/offline.js'), 'utf8');
   assert.strictEqual(
-    (offline.match(/__playerApplyPaging\(list\)/g) || []).length, 2);
+    (offline.match(/__playerApplyPaging\(list\)/g) || []).length, 3); // + cached section dec 22
   const build = fs.readFileSync(path.join(ROOT, 'build.py'), 'utf8');
   assert.ok(build.indexOf('/assets/list-pager.js') <
     build.indexOf('/assets/index-player.js'),

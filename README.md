@@ -40,7 +40,10 @@ enter the catalog through
   outbox so offline listens sync on reconnect and attribute to the
   day they happened, a service-worker
   app shell, explicit per-track/playlist/artist downloads for offline
-  playback, and a local-files page that imports device audio into the
+  playback, an automatic cache that keeps tracks listened to at
+  least halfway on the device (capped, least-recently-played
+  eviction; saved downloads are never evicted) so replays download
+  nothing, and a local-files page that imports device audio into the
   browser — files never upload.
 - share pages per track (`/listen/<short-id>/`), now-playing
   heartbeats per device session, and passkey + passcode login for the

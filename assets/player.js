@@ -174,6 +174,19 @@
     }
     maybeLogPlay();
     postListen(false);
+    // automatic cache (dec 22, 2026): same rule as the shell —
+    // a mostly-listened track earns a background copy here.
+    if (window.PlayerOffline && window.PlayerOffline.notePlayed &&
+        trackId) {
+      var h1 = document.querySelector('h1');
+      window.PlayerOffline.notePlayed({
+        id: trackId,
+        title: h1 ? h1.textContent.trim() : trackId,
+        artist: '',
+        audioUrl: audio.currentSrc || audio.src,
+        durationMs: durationMs,
+      }, listened);
+    }
     var links = document.querySelectorAll('#nowbar a[href^="/track/"]');
     var nextUrl = null;
     links.forEach(function (a) {

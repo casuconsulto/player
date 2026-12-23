@@ -711,6 +711,13 @@
     lastTime = null;
     maybeLogPlay();
     postListen(false);
+    // automatic cache (dec 22, 2026): a finished play that was
+    // listened to at least halfway earns a background copy on
+    // this device; a cached track's lru stamp refreshes here.
+    if (window.PlayerOffline && window.PlayerOffline.notePlayed &&
+        tracks[currentId]) {
+      window.PlayerOffline.notePlayed(tracks[currentId], listened);
+    }
   }
 
   // ---- now-playing heartbeat -----------------------------------------
@@ -912,7 +919,9 @@
     if (!t) return false;
     if (t.local) return true;
     return !!(window.PlayerOffline &&
-      window.PlayerOffline.isDownloaded(id));
+      (window.PlayerOffline.isDownloaded(id) ||
+       (window.PlayerOffline.isCached &&
+        window.PlayerOffline.isCached(id))));
   }
 
   function loadTrack(id, autoplay) {

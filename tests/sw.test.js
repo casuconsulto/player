@@ -447,3 +447,35 @@ test('redirected navigation response is cleaned, never cached redirected', async
   assert.strictEqual(r2.response.redirected, false, 'cached replay cleaned');
   assert.strictEqual(await r2.response.text(), 'poisoned');
 });
+
+// automatic cache (dec 22, 2026): auto-cached audio serves with
+// ranges offline, saved wins over cached, activate preserves both.
+test('auto-cached audio: range from auto cache, saved wins', async () => {
+  const { state, dispatch } = loadSW();
+  await dispatch('install');
+  const url = 'https://audio.casuconsulto.click/cached.mp3';
+  state.caches.set('laplaya-audio-auto-v1',
+    new Map([[url, { status: 200, body: '0123456789' }]]));
+  state.online = false;
+  state.fetchLog.length = 0;
+  let r = await dispatch('fetch', rangeReq(url, 'bytes=2-5'));
+  assert.equal(r.response.status, 206);
+  assert.equal(await r.response.text(), '2345');
+  assert.equal(state.fetchLog.length, 0, 'no network for cached audio');
+  // promoted to saved: the saved copy answers
+  state.caches.set('laplaya-audio-v1',
+    new Map([[url, { status: 200, body: 'savedbytes' }]]));
+  r = await dispatch('fetch', rangeReq(url, null));
+  assert.equal(await r.response.text(), 'savedbytes');
+});
+
+test('activate preserves the auto cache', async () => {
+  const { state, dispatch } = loadSW();
+  await dispatch('install');
+  state.caches.set('laplaya-audio-auto-v1', new Map());
+  state.caches.set('laplaya-shell-vstale', new Map());
+  await dispatch('activate');
+  assert.ok(state.caches.has('laplaya-audio-auto-v1'),
+    'auto cache preserved across shell updates');
+  assert.ok(!state.caches.has('laplaya-shell-vstale'));
+});

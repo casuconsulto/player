@@ -91,3 +91,51 @@ test('statics: local files never upload; no autocomplete=off', () => {
   assert.ok(fetches.length <= 3, 'fetch sites: ' + fetches.length);
   assert.ok(!/method:\s*'POST'/.test(src), 'no posts from offline.js');
 });
+
+// automatic cache (dec 22, 2026; spec player-audio-cache.md §1/§3)
+test('shouldAutoCache: half the track and the play threshold', () => {
+  assert.ok(pure.shouldAutoCache(100, 198000)); // median track, past half
+  assert.ok(!pure.shouldAutoCache(90, 198000)); // under half
+  assert.ok(!pure.shouldAutoCache(29, 40000)); // past half, under 30s
+  assert.ok(pure.shouldAutoCache(30, 40000));
+  assert.ok(pure.shouldAutoCache(20, 20000)); // short track, heard whole
+  assert.ok(!pure.shouldAutoCache(9, 20000)); // under half of short
+  assert.ok(!pure.shouldAutoCache(59, 0)); // unknown duration
+  assert.ok(pure.shouldAutoCache(60, 0));
+  assert.ok(!pure.shouldAutoCache(0, 198000));
+});
+
+test('connectionAllowsAuto: data-saver and 2g pause, ios allows', () => {
+  assert.ok(pure.connectionAllowsAuto(null));
+  assert.ok(pure.connectionAllowsAuto(undefined));
+  assert.ok(pure.connectionAllowsAuto({ effectiveType: '4g' }));
+  assert.ok(pure.connectionAllowsAuto({ effectiveType: '3g' }));
+  assert.ok(!pure.connectionAllowsAuto({ saveData: true }));
+  assert.ok(!pure.connectionAllowsAuto({ effectiveType: '2g' }));
+  assert.ok(!pure.connectionAllowsAuto({ effectiveType: 'slow-2g' }));
+});
+
+test('planEviction: lru by last played, saved pool untouched', () => {
+  const recs = [
+    { id: 'old', bytes: 100, last_played_at: '2026-12-01T00:00:00Z' },
+    { id: 'mid', bytes: 100, last_played_at: '2026-12-10T00:00:00Z' },
+    { id: 'new', bytes: 100, last_played_at: '2026-12-20T00:00:00Z' },
+  ];
+  assert.deepEqual(pure.planEviction(recs, 50, 400), []);
+  assert.deepEqual(pure.planEviction(recs, 150, 400), ['old']);
+  assert.deepEqual(pure.planEviction(recs, 250, 400), ['old', 'mid']);
+  assert.deepEqual(pure.planEviction(recs, 0, 150), ['old', 'mid']);
+  // incoming alone over cap / cap off: cache nothing, evict nothing
+  assert.equal(pure.planEviction(recs, 401, 400), null);
+  assert.equal(pure.planEviction(recs, 10, 0), null);
+  // protected id (the track being cached) is never a candidate
+  assert.deepEqual(pure.planEviction(recs, 150, 250, 'old'), ['mid']);
+  // cached_at breaks the tie when never replayed
+  const ties = [
+    { id: 'a', bytes: 100, cached_at: '2026-12-02T00:00:00Z' },
+    { id: 'b', bytes: 100, cached_at: '2026-12-01T00:00:00Z' },
+  ];
+  assert.deepEqual(pure.planEviction(ties, 100, 200), ['b']);
+  assert.equal(pure.DEFAULT_AUTO_CAP, 500 * 1024 * 1024);
+  assert.equal(pure.AUTO_MAX_TRACK, 25 * 1024 * 1024);
+});
