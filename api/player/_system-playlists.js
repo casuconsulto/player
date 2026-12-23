@@ -168,10 +168,20 @@ function allSystemPlaylists(tracks) {
   return out;
 }
 
-// listing view: one playlist per identical track set.
+// listing view: one playlist per identical track set, and
+// (oz dec 22, 2026) auto-generated playlists need at least 5
+// tracks to list -- a mexican-music download must not mint a
+// one-track playlist per artist. exceptions: downloaded source
+// playlists (sys:dl:*) always list, however small -- oz asked
+// for that playlist by name. manual playlists are not system
+// playlists and never pass through here. suppressed ids still
+// resolve in findSystemPlaylist, same as deduped ones.
+const MIN_LISTED_TRACKS = 5;
 function systemPlaylists(tracks) {
   const seenSets = new Set();
   return allSystemPlaylists(tracks).filter((p) => {
+    if (p.tracks.length < MIN_LISTED_TRACKS &&
+        !p.id.startsWith('sys:dl:')) return false;
     const key = [...p.tracks].sort().join('\0');
     if (seenSets.has(key)) return false;
     seenSets.add(key);

@@ -34,10 +34,16 @@ test('live tracks override baked snapshot (post-build ingests count)', () => {
       id: `stems:s${i}`, source: 'stems',
       artist: 'yung innanet instrumental stems',
     })),
-    { id: 'sc:new', source: 'soundcloud', artist: 'newslug' },
-    { id: 'sc:new', source: 'soundcloud', artist: 'newslug' },
-    { id: 'suno:old', source: 'suno', artist: 'ozmos',
-      suno_group: 'v45-originals' },
+    // 5 each: auto playlists under 5 tracks no longer list
+    // (oz dec 22, 2026), and this test asserts listing behavior.
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `sc:new${i}`, source: 'soundcloud', artist: 'newslug',
+    })),
+    { id: 'sc:new0', source: 'soundcloud', artist: 'newslug' },
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `suno:old${i}`, source: 'suno', artist: 'ozmos',
+      suno_group: 'v45-originals',
+    })),
   ];
   const byId = Object.fromEntries(
     systemPlaylists(live).map((p) => [p.id, p.tracks]));
@@ -45,22 +51,24 @@ test('live tracks override baked snapshot (post-build ingests count)', () => {
   // sc-others == sc:newslug here (only other-folks account):
   // the individual account lists (oz dec 17: dedupe never kills
   // hgc/morbid), aggregate id resolves as alias.
-  assert.deepEqual(byId['sys:sc:newslug'], ['sc:new']);
+  assert.deepEqual(byId['sys:sc:newslug'],
+    ['sc:new0', 'sc:new1', 'sc:new2', 'sc:new3', 'sc:new4']);
   assert.equal(byId['sys:sc-others'], undefined);
   assert.deepEqual(
-    findSystemPlaylist('sys:sc-others', live).tracks, ['sc:new']);
+    findSystemPlaylist('sys:sc-others', live).tracks,
+    ['sc:new0', 'sc:new1', 'sc:new2', 'sc:new3', 'sc:new4']);
   // suno == suno-legacy == artist:ożmøs here (one track, raw
   // artist ozmos renamed): listed once as sys:suno, the rest
   // resolve as aliases — including legacy sys:artist:ozmos.
-  assert.deepEqual(byId['sys:suno'], ['suno:old']);
+  assert.equal(byId['sys:suno'].length, 5);
   assert.equal(byId['sys:suno-legacy'], undefined);
   assert.deepEqual(
-    findSystemPlaylist('sys:suno-legacy', live).tracks, ['suno:old']);
+    findSystemPlaylist('sys:suno-legacy', live).tracks.length, 5);
   assert.equal(findSystemPlaylist('sys:artist:ozmos', live).id,
     'sys:artist:ożmøs');
   assert.equal(findSystemPlaylist('sys:artist:ożmøs', live).name,
     'ożmøs');
-  assert.equal(byId['sys:all'].length, 8, 'duplicates counted once');
+  assert.equal(byId['sys:all'].length, 16, 'duplicates counted once');
   assert.equal(findSystemPlaylist('sys:stems', live).tracks.length, 6);
 });
 
@@ -85,10 +93,14 @@ test('identical track sets list once, suppressed id still resolves', () => {
 
   // sets diverge -> both list again (artist gains a youtube track).
   const mixed = [
-    { id: 'sc:1', source: 'soundcloud', artist: 'eraser_pp4l' },
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `sc:e${i}`, source: 'soundcloud', artist: 'eraser_pp4l',
+    })),
     { id: 'yt:1', source: 'youtube', artist: 'eraser_pp4l' },
     { id: 'yt:2', source: 'youtube', artist: 'someone else' },
-    { id: 'sc:2', source: 'soundcloud', artist: 'morbid' },
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `sc:m${i}`, source: 'soundcloud', artist: 'morbid',
+    })),
   ];
   const mixedIds = systemPlaylists(mixed).map((p) => p.id);
   assert.ok(mixedIds.includes('sys:sc:eraser_pp4l'));
@@ -156,28 +168,38 @@ test('individual soundcloud playlists plain-named, not buried', () => {
   const raw = [
     { id: 'sc:1', source: 'soundcloud', artist: '888hgc' },
     { id: 'sc:2', source: 'soundcloud', artist: 'hgc' },
+    { id: 'sc:3', source: 'soundcloud', artist: '888hgc' },
+    { id: 'sc:4', source: 'soundcloud', artist: 'hgc' },
+    { id: 'sc:5', source: 'soundcloud', artist: '888hgc' },
     { id: 'yt:1', source: 'youtube', artist: '888hgc' },
     { id: 'sc:9', source: 'soundcloud', artist: 'morbid' },
   ];
   const rawLists = systemPlaylists(raw);
   const hgc = rawLists.find((p) => p.id === 'sys:sc:hgc');
-  assert.deepEqual(hgc.tracks, ['sc:1', 'sc:2']);
+  assert.deepEqual(hgc.tracks, ['sc:1', 'sc:2', 'sc:3', 'sc:4', 'sc:5']);
   // divergent artist set (youtube track too): the plain 'hgc'
   // name is the artist playlist, sc keeps its prefix — either
   // way a playlist named exactly 'hgc' lists.
   assert.ok(rawLists.some((p) => p.name === 'hgc'));
   assert.deepEqual(
     findSystemPlaylist('sys:artist:888hgc', raw).tracks,
-    ['sc:1', 'sc:2', 'yt:1']);
+    ['sc:1', 'sc:2', 'sc:3', 'sc:4', 'sc:5', 'yt:1']);
 });
 
 test('display-name tracks: ids + mine/others key on account slug', () => {
   // oz dec 18, 2026: artist is the actual account name; the slug
   // in `account` keeps playlist ids and aggregates stable.
   const live = [
-    { id: 'sc:1', source: 'soundcloud', artist: 'Morbid', account: 'morbid' },
-    { id: 'sc:2', source: 'soundcloud', artist: 'A N . K A L \u00d7 B A D', account: 'an-kal-x-bad' },
-    { id: 'sc:3', source: 'soundcloud', artist: 'hgc', account: '888hgc' },
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `sc:m${i}`, source: 'soundcloud', artist: 'Morbid', account: 'morbid',
+    })),
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `sc:a${i}`, source: 'soundcloud',
+      artist: 'A N . K A L \u00d7 B A D', account: 'an-kal-x-bad',
+    })),
+    ...Array.from({ length: 5 }, (_, i) => ({
+      id: `sc:h${i}`, source: 'soundcloud', artist: 'hgc', account: '888hgc',
+    })),
   ];
   const lists = systemPlaylists(live);
   const byId = Object.fromEntries(lists.map((p) => [p.id, p]));
@@ -187,10 +209,12 @@ test('display-name tracks: ids + mine/others key on account slug', () => {
   // aggregates dedupe against identical individual sets in the
   // listing; ids resolve as aliases.
   assert.deepEqual(
-    findSystemPlaylist('sys:sc-mine', live).tracks, ['sc:2']);
+    findSystemPlaylist('sys:sc-mine', live).tracks,
+    ['sc:a0', 'sc:a1', 'sc:a2', 'sc:a3', 'sc:a4']);
   assert.deepEqual(
     findSystemPlaylist('sys:sc-others', live).tracks.sort(),
-    ['sc:1', 'sc:3']);
+    ['sc:h0', 'sc:h1', 'sc:h2', 'sc:h3', 'sc:h4',
+     'sc:m0', 'sc:m1', 'sc:m2', 'sc:m3', 'sc:m4']);
   assert.equal(findSystemPlaylist('sys:artist:morbid', live).name, 'Morbid');
 });
 
@@ -262,4 +286,36 @@ test('downloaded playlists derive from source_playlist facts', () => {
   assert.equal(
     systemPlaylists(bad).filter((p) => p.id.startsWith('sys:dl:'))
       .length, 0);
+});
+
+test('auto playlists under 5 tracks do not list (oz dec 22, 2026)', () => {
+  const mk = (artist, n, sp) => Array.from({ length: n }, (_, i) => ({
+    id: artist + ':' + i, source: 'youtube', artist,
+    ...(sp ? { source_playlist: sp } : {}),
+  }));
+  const live = [
+    ...mk('One Hit', 1),
+    ...mk('Four Pack', 4),
+    ...mk('Five Pack', 5),
+    ...mk('Rucka', 9),
+    // downloaded source playlist: always lists, even at 2 tracks
+    ...mk('Tiny Source', 2, {
+      key: 'youtube:PLtiny', name: 'tiny source', position: 1, total: 2,
+    }),
+  ];
+  const listed = systemPlaylists(live).map((p) => p.id);
+  assert.ok(!listed.includes('sys:artist:One Hit'), '1-track suppressed');
+  assert.ok(!listed.includes('sys:artist:Four Pack'), '4-track suppressed');
+  assert.ok(listed.includes('sys:artist:Five Pack'), '5-track lists');
+  assert.ok(listed.includes('sys:artist:Rucka'), '9-track lists');
+  assert.ok(listed.includes('sys:dl:youtube:PLtiny'),
+    'downloaded source playlist lists under threshold');
+  // suppressed ids still resolve for saved queues / artist clicks
+  assert.ok(findSystemPlaylist('sys:artist:One Hit', live),
+    'suppressed id resolves');
+  // baked library: nothing listed under threshold except sys:dl
+  for (const p of systemPlaylists()) {
+    assert.ok(p.tracks.length >= 5 || p.id.startsWith('sys:dl:'),
+      p.id + ' lists with ' + p.tracks.length);
+  }
 });

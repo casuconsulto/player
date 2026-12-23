@@ -1951,10 +1951,15 @@ def player_chrome():
      page (library, settings, share/listen pages) installs it; /remote/
      has no chrome and deliberately does not register (a control
      surface is useless offline, and its api polls must stay live).
-     no controllerchange reload: a new SW claims the page silently and
-     the next navigation picks up the new shell — reloading would kill
-     playback mid-track. -->
-<script>if('serviceWorker' in navigator){{window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js',{{updateViaCache:'none'}}).then(function(r){{r.update();}}).catch(function(){{}});}});}}</script>
+     controllerchange reload (dec 22, 2026): a new SW claims the page
+     silently, but an spa session opened before a deploy then ran the
+     old shell indefinitely (oz's phone showed the pre-fix playlist
+     layout hours after it shipped). reload once when the new worker
+     takes over -- immediately if nothing is playing, deferred to
+     pause/end if it is, so playback is never killed mid-track.
+     update check also re-runs when the tab/app returns to foreground,
+     since a long-lived mobile session may never navigate. -->
+<script>if('serviceWorker' in navigator){{var hadController=!!navigator.serviceWorker.controller;window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js',{{updateViaCache:'none'}}).then(function(r){{r.update();document.addEventListener('visibilitychange',function(){{if(document.visibilityState==='visible')r.update();}});}}).catch(function(){{}});}});navigator.serviceWorker.addEventListener('controllerchange',function(){{if(!hadController)return;hadController=false;var reload=function(){{try{{if(sessionStorage.getItem('laplaya-sw-reloaded'))return;sessionStorage.setItem('laplaya-sw-reloaded','1');}}catch(e){{}}location.reload();}};var a=document.querySelector('audio');if(a&&!a.paused&&!a.ended){{a.addEventListener('pause',reload,{{once:true}});a.addEventListener('ended',reload,{{once:true}});}}else reload();}});}}</script>
 """
 
 
@@ -2835,6 +2840,10 @@ for _rel in SW_HASH_FILES:
         _sw_hash.update(_rel.encode())
         _sw_hash.update(_f.read())
 _sw_hash.update(SW_TEMPLATE.encode())
+# the registration snippet rides player_chrome() inline in every
+# page; hash it too (dec 22, 2026) or a snippet-only change ships
+# with an unchanged BUILD_ID and no phone ever updates.
+_sw_hash.update(player_chrome().encode())
 SW_BUILD_ID = _sw_hash.hexdigest()[:12]
 _sw_js = (SW_TEMPLATE
           .replace("__BUILD_ID__", SW_BUILD_ID)
