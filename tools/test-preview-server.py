@@ -34,6 +34,9 @@ with tempfile.TemporaryDirectory() as root:
                 "body: 'ssr:' + p});")
     with open(os.path.join(root, "offline", "index.html"), "w") as f:
         f.write("offline page")
+    os.makedirs(os.path.join(root, "playlist"))
+    with open(os.path.join(root, "playlist", "index.html"), "w") as f:
+        f.write("playlist shell")
     # data.json is ssr-served too; no static file
     mod.Preview.root = os.path.abspath(root)
     server = ThreadingHTTPServer(("127.0.0.1", 0), mod.Preview)
@@ -71,6 +74,15 @@ with tempfile.TemporaryDirectory() as root:
     check("traversal refused", s == 404)
     s, h, b = get("/nope/")
     check("unknown route 404", s == 404)
+    # share-shell rewrite (dec 23 2026): system playlist ids arrive
+    # percent-encoded; the shell serves, the page reads the id.
+    s, h, b = get("/playlist/sys%3Aall/")
+    check("playlist share shell for sys id",
+          s == 200 and "playlist shell" in b)
+    s, h, b = get("/playlist/sys%3Aartist%3ARucka%20Rucka%20Ali/")
+    check("playlist share shell for spaced artist id", s == 200)
+    s, h, b = get("/playlist/pl_abc123/")
+    check("playlist share shell for manual id", s == 200)
     server.shutdown()
 
 # persistent worker + stale-while-revalidate (dec 20 2026): the
@@ -104,6 +116,6 @@ with tempfile.TemporaryDirectory() as root2:
     r = mod.render_ssr(root2, "/c/")
     check("cold render failure is None (501 upstream)", r is None)
 
-total = 17
+total = 20
 print(f"{total - len(fails)}/{total} passed")
 sys.exit(1 if fails else 0)

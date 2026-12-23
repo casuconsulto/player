@@ -2771,7 +2771,7 @@
   function copyPlaylistLink(id) {
     // the share target is the /playlist/<id> page: the playlist,
     // full-screen player, no library browsing needed.
-    var url = SITE_ORIGIN + '/playlist/' + id + '/';
+    var url = SITE_ORIGIN + '/playlist/' + encodeURIComponent(id) + '/';
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(url).then(
         function () { showToast('playlist link copied'); },
@@ -2959,7 +2959,7 @@
         // exactly what a recipient sees.
         var name = document.createElement('a');
         name.className = 'pl-name';
-        name.href = '/playlist/' + p.id + '/';
+        name.href = '/playlist/' + encodeURIComponent(p.id) + '/';
         name.textContent = p.name;
         var count = document.createElement('span');
         count.className = 'pl-count';
@@ -3104,7 +3104,12 @@
   // name and no player. playback still needs the tap on the big play
   // button (autoplay needs a gesture); media session is wired by
   // loadTrack, like any other track.
-  var PL_SHARE_ID_RE = /^pl_[a-z0-9]+$/;
+  // manual ids (pl_…) and derived system ids (sys:all, sys:sc:<slug>,
+  // sys:artist:<name with spaces>, sys:dl:youtube:<id>) both open
+  // here — the api resolves both. dec 23 2026: this regex only
+  // allowed pl_, so every system playlist name click (all 50 listed)
+  // landed on "playlist not found" without ever asking the api.
+  var PL_SHARE_ID_RE = /^(?:pl_[a-z0-9]+|sys:[^/\u0000-\u001f]+)$/;
   function initPlaylistShare(id) {
     var nameEl = document.getElementById('pl-share-name');
     var metaEl = document.getElementById('pl-share-meta');
@@ -3129,7 +3134,7 @@
         setTimeout(function () { copyBtn.textContent = 'copy link'; }, 2000);
         copyBtn.textContent = label;
       };
-      var url = SITE_ORIGIN + '/playlist/' + id + '/';
+      var url = SITE_ORIGIN + '/playlist/' + encodeURIComponent(id) + '/';
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(url).then(
           function () { reset('copied'); },
@@ -5628,6 +5633,10 @@
   // the playlist loads by fetch (see initPlaylistShare). the bare
   // /playlist/ url gets the pick-one state instead.
   var playlistShareMatch = window.location.pathname.match(/^\/playlist\/([^/]+)\/?$/);
-  if (playlistShareMatch) initPlaylistShare(playlistShareMatch[1]);
+  if (playlistShareMatch) {
+    var shareId = playlistShareMatch[1];
+    try { shareId = decodeURIComponent(shareId); } catch (e) { /* raw */ }
+    initPlaylistShare(shareId);
+  }
   else if (/^\/playlist\/?$/.test(window.location.pathname)) initPlaylistShare(null);
 })();

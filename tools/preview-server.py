@@ -273,6 +273,15 @@ class Preview(BaseHTTPRequestHandler):
                 return self.send_bytes(501, body, "application/json")
             status, ctype, body = rendered
             return self.send_bytes(status, body, ctype)
+        # share-shell rewrites (vercel.json / player-prod parity):
+        # /playlist/<id>/ and /now/<id>/ serve the one static shell;
+        # the id (sys:… ids arrive percent-encoded, unquoted above)
+        # is read from the pathname by the page. without this the
+        # preview origin 404'd every playlist name click (dec 23).
+        import re
+        m = re.match(r"^/(playlist|now)/[^/]+/?$", path)
+        if m:
+            path = "/" + m.group(1) + "/"
         # static file, directory -> index.html; no traversal
         rel = path.lstrip("/")
         full = os.path.normpath(os.path.join(self.root, rel))
