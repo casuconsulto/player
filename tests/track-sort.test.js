@@ -190,4 +190,11 @@ test('playlist sort: name/count/created, missing created last', () => {
   // expander label carries no duplicated count (oz 2026-12-22)
   assert.match(src, /sum\.textContent = 'tracks';/);
   assert.doesNotMatch(src, /'tracks \(' \+ p\.track_count/);
+  // instant first paint (oz 2026-12-22): cached list paints before
+  // the api revalidates, and renderPlaylists never waits on the
+  // full registry to show names/counts.
+  assert.match(src, /player:playlists-cache-v1/);
+  assert.match(src, /if \(cached && cached\.length\) paintPlaylists\(cached\);/);
+  assert.doesNotMatch(src,
+    /ensureFullRegistry\(\)\.then\(function \(\) \{\s*api\('\/api\/player\/playlists'\)/);
 });

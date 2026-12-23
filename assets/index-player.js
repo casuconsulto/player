@@ -2901,13 +2901,36 @@
     li.appendChild(a);
     return li;
   }
+  // instant first paint (oz 2026-12-22: "why doesn't the playlist
+  // page load up with the playlists prepopulated"): the last api
+  // list paints immediately from localStorage, then revalidates.
+  // names/counts are all the rows need; the registry only backs
+  // the track expanders, so nothing here waits on it.
+  var PL_CACHE_KEY = 'player:playlists-cache-v1';
+  function cachedPlaylists() {
+    try {
+      var raw = localStorage.getItem(PL_CACHE_KEY);
+      var d = raw && JSON.parse(raw);
+      return (d && Array.isArray(d.playlists)) ? d.playlists : null;
+    } catch (e) { return null; }
+  }
   function renderPlaylists() {
     if (!plSec || !plList) return;
     plSec.hidden = false;
-    // the track expanders need the registry; the names render either way.
-    ensureFullRegistry().then(function () {
+    var cached = cachedPlaylists();
+    if (cached && cached.length) paintPlaylists(cached);
+    ensureFullRegistry();
     api('/api/player/playlists').then(function (d) {
       var lists = (d && d.playlists) || [];
+      try {
+        localStorage.setItem(PL_CACHE_KEY,
+          JSON.stringify({ playlists: lists }));
+      } catch (e) {}
+      paintPlaylists(lists);
+    }).catch(function () { /* cached paint stands; library still works */ });
+  }
+  function paintPlaylists(listsIn) {
+      var lists = (listsIn || []).slice();
       lists.forEach(function (p, i) { p._orig = i; });
       if (window.TrackSort) {
         lists = TrackSort.sortPlaylists(lists,
@@ -3039,8 +3062,6 @@
         plList.appendChild(li);
       });
       applyPaging(plList);
-    }).catch(function () { /* playlists are optional; the library still works */ });
-    });
   }
   function playPlaylist(id, shuffleWanted) {
     return api('/api/player/playlist?id=' + encodeURIComponent(id)).then(function (d) {
