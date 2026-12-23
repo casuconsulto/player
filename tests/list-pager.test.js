@@ -70,7 +70,7 @@ test('wiring: one primitive, every unbounded surface, no lazy reveal', () => {
   assert.ok(build.indexOf('/assets/list-pager.js') <
     build.indexOf('/assets/index-player.js'),
     'list-pager loads before index-player');
-  assert.match(build, /"\/assets\/list-pager\.js",/); // sw precache
+  assert.match(build, /f"\/assets\/list-pager\.js\?v=\{ASSET_V\}",/); // sw precache, version-stamped
   const ssr = fs.readFileSync(
     path.join(ROOT, 'api/player/_ssr.js'), 'utf8');
   assert.match(ssr, /data-title="\$\{esc\(a\.toLowerCase\(\)\)\}"/);

@@ -456,6 +456,13 @@
   // load) used to read as a dead play button — no sound, no
   // message (malcom dec 19 2026). icons resync from the element.
   function playDeck() {
+    // resume-on-play, centrally (dec 22, 2026): with crossfade/eq on,
+    // a suspended audiocontext plays silence while the playhead
+    // advances (oz, mente positiva). every play path funnels here,
+    // so ensureDeck (which resumes the context) runs here too —
+    // toggle/loadTrack already did, resumeCurrent/mediasession
+    // didn't.
+    if (window.PlayerAudio) window.PlayerAudio.ensureDeck(audio, 'playDeck');
     var p;
     try { p = audio.play(); } catch (e) { p = Promise.reject(e); }
     if (p && p.catch) p.catch(function () {

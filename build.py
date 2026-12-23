@@ -47,6 +47,28 @@ SITE = os.environ.get("PLAYER_SITE_URL", "https://tunes.casuconsulto.click")  # 
 ADD_SERVICE_URL = os.environ.get("ADD_SERVICE_URL", "https://add.casuconsulto.click")
 ADDED_CACHE = os.path.join(SRC, "added.json")
 
+# shell asset version (dec 22, 2026, oz phone stale layout): html is
+# network-first but asset urls were unversioned, so an old service
+# worker served old js/css cache-first under fresh html indefinitely
+# when its update check never landed (ios pwa resume). stamping
+# ?v=<hash> on shell asset urls makes fresh html miss the old shell
+# cache and fetch current code from network, no sw update needed.
+def _asset_version():
+    h = hashlib.sha256()
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "build.py"), "rb") as f:
+        h.update(f.read())
+    adir = os.path.join(here, "assets")
+    for name in sorted(os.listdir(adir)):
+        if name.endswith((".js", ".css")):
+            h.update(name.encode())
+            with open(os.path.join(adir, name), "rb") as f:
+                h.update(f.read())
+    return h.hexdigest()[:12]
+
+ASSET_V = _asset_version()
+
+
 # the /add interface lives in the tunes-add repo (ui/): the client
 # (add.js) + the page fragment (add.html). build.py syncs both at build
 # time and fails loudly if that checkout is missing — a stale player
@@ -1547,14 +1569,14 @@ def head(title, desc, url, og_img):
 <link rel="manifest" href="/manifest.json" />
 {BOOT_SCRIPT}
 {LEGACY_SCRIPT}
-<link rel="stylesheet" href="/assets/style.css" />
-<link rel="stylesheet" href="/assets/fonts.css" />
-<link rel="stylesheet" href="/assets/themes.css" />
-<link rel="stylesheet" href="/assets/themes-playa.css" />
-<link rel="stylesheet" href="/assets/themes-central.css" />
-<link rel="stylesheet" href="/assets/material.css" />
-<link rel="stylesheet" href="/assets/themes-language.css" />
-<link rel="stylesheet" href="/assets/living-background.css" />
+<link rel="stylesheet" href="/assets/style.css?v={ASSET_V}" />
+<link rel="stylesheet" href="/assets/fonts.css?v={ASSET_V}" />
+<link rel="stylesheet" href="/assets/themes.css?v={ASSET_V}" />
+<link rel="stylesheet" href="/assets/themes-playa.css?v={ASSET_V}" />
+<link rel="stylesheet" href="/assets/themes-central.css?v={ASSET_V}" />
+<link rel="stylesheet" href="/assets/material.css?v={ASSET_V}" />
+<link rel="stylesheet" href="/assets/themes-language.css?v={ASSET_V}" />
+<link rel="stylesheet" href="/assets/living-background.css?v={ASSET_V}" />
 <link rel="stylesheet" href="https://themes.casuconsulto.click/selector.css" />
 <link rel="icon" href="/apple-touch-icon.png" />
 </head>
@@ -1926,25 +1948,25 @@ def player_chrome():
 <button id="sel-cancel" type="button">cancel</button>
 </div>
 <script>window.__addService = {json.dumps(ADD_SERVICE_URL)};</script>
-<script src="/assets/api-base.js"></script>
-<script defer src="/assets/keybinds.js"></script>
+<script src="/assets/api-base.js?v={ASSET_V}"></script>
+<script defer src="/assets/keybinds.js?v={ASSET_V}"></script>
 <script defer src="https://themes.casuconsulto.click/selector.js"></script>
-<script defer src="/assets/appearance.js"></script>
+<script defer src="/assets/appearance.js?v={ASSET_V}"></script>
 <script>window.DIRECTION04_QUIET_SEL = ".topbar, #oz-prompt, #nowbar, ul.tracks, details.group, .artist-row, #fs, #qsheet, .drawer, #appearance, #selbar, .queue";</script>
-<script defer src="/assets/glyph-field.js" data-quiet-sel=".topbar, #oz-prompt, #nowbar, ul.tracks, details.group, .artist-row, #fs, #qsheet, .drawer, #appearance, #selbar, .queue"></script>
-<script defer src="/assets/living-background.js"></script>
-<script defer src="/assets/event-outbox.js"></script>
-<script defer src="/assets/offline.js"></script>
-<script defer src="/assets/audio-engine.js"></script>
-<script defer src="/assets/station.js"></script>
-<script defer src="/assets/track-sort.js"></script>
-<script defer src="/assets/list-pager.js"></script>
-<script defer src="/assets/index-player.js"></script>
-<script defer src="/assets/add.js"></script>
-<script defer src="/assets/passkey.js"></script>
-<script defer src="/assets/settings.js"></script>
-<script defer src="/assets/recaps.js"></script>
-<script defer src="/assets/now.js"></script>
+<script defer src="/assets/glyph-field.js?v={ASSET_V}" data-quiet-sel=".topbar, #oz-prompt, #nowbar, ul.tracks, details.group, .artist-row, #fs, #qsheet, .drawer, #appearance, #selbar, .queue"></script>
+<script defer src="/assets/living-background.js?v={ASSET_V}"></script>
+<script defer src="/assets/event-outbox.js?v={ASSET_V}"></script>
+<script defer src="/assets/offline.js?v={ASSET_V}"></script>
+<script defer src="/assets/audio-engine.js?v={ASSET_V}"></script>
+<script defer src="/assets/station.js?v={ASSET_V}"></script>
+<script defer src="/assets/track-sort.js?v={ASSET_V}"></script>
+<script defer src="/assets/list-pager.js?v={ASSET_V}"></script>
+<script defer src="/assets/index-player.js?v={ASSET_V}"></script>
+<script defer src="/assets/add.js?v={ASSET_V}"></script>
+<script defer src="/assets/passkey.js?v={ASSET_V}"></script>
+<script defer src="/assets/settings.js?v={ASSET_V}"></script>
+<script defer src="/assets/recaps.js?v={ASSET_V}"></script>
+<script defer src="/assets/now.js?v={ASSET_V}"></script>
 <!-- offline shell (stage 2, Dec 11, 2026): register /sw.js after load,
      feature-detected, fail-soft — no SW, no offline, everything else
      works as before. registration rides the chrome, so every shell
@@ -1959,7 +1981,7 @@ def player_chrome():
      pause/end if it is, so playback is never killed mid-track.
      update check also re-runs when the tab/app returns to foreground,
      since a long-lived mobile session may never navigate. -->
-<script>if('serviceWorker' in navigator){{var hadController=!!navigator.serviceWorker.controller;window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js',{{updateViaCache:'none'}}).then(function(r){{r.update();document.addEventListener('visibilitychange',function(){{if(document.visibilityState==='visible')r.update();}});}}).catch(function(){{}});}});navigator.serviceWorker.addEventListener('controllerchange',function(){{if(!hadController)return;hadController=false;var reload=function(){{try{{if(sessionStorage.getItem('laplaya-sw-reloaded'))return;sessionStorage.setItem('laplaya-sw-reloaded','1');}}catch(e){{}}location.reload();}};var a=document.querySelector('audio');if(a&&!a.paused&&!a.ended){{a.addEventListener('pause',reload,{{once:true}});a.addEventListener('ended',reload,{{once:true}});}}else reload();}});}}</script>
+<script>if('serviceWorker' in navigator){{var hadController=!!navigator.serviceWorker.controller;window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js',{{updateViaCache:'none'}}).then(function(r){{r.update();document.addEventListener('visibilitychange',function(){{if(document.visibilityState==='visible')r.update();}});window.addEventListener('pageshow',function(){{r.update();}});}}).catch(function(){{}});}});navigator.serviceWorker.addEventListener('controllerchange',function(){{if(!hadController)return;hadController=false;var reload=function(){{try{{if(sessionStorage.getItem('laplaya-sw-reloaded-{ASSET_V}'))return;sessionStorage.setItem('laplaya-sw-reloaded-{ASSET_V}','1');}}catch(e){{}}location.reload();}};var a=document.querySelector('audio');if(a&&!a.paused&&!a.ended){{a.addEventListener('pause',reload,{{once:true}});a.addEventListener('ended',reload,{{once:true}});}}else reload();}});}}</script>
 """
 
 
@@ -2102,9 +2124,9 @@ remote_html = head("remote — la.playa", "control what's playing from your phon
 </div>
 <noscript><p class="sub">the remote needs javascript — the controls post commands to the playing session.</p></noscript>
 </main>
-<script src="/assets/api-base.js"></script>
-<script defer src="/assets/passkey.js"></script>
-<script defer src="/assets/remote.js"></script>
+<script src="/assets/api-base.js?v={ASSET_V}"></script>
+<script defer src="/assets/passkey.js?v={ASSET_V}"></script>
+<script defer src="/assets/remote.js?v={ASSET_V}"></script>
 </body>
 </html>
 """
@@ -2387,31 +2409,31 @@ SW_PRECACHE = [
     "/apple-touch-icon.png",
     "/assets/icon-192.png",
     "/assets/icon-512.png",
-    "/assets/style.css",
-    "/assets/fonts.css",
-    "/assets/themes.css",
-    "/assets/themes-playa.css",
-    "/assets/themes-central.css",
-    "/assets/material.css",
-    "/assets/themes-language.css",
-    "/assets/living-background.css",
-    "/assets/index-player.js",
-    "/assets/station.js",
-    "/assets/track-sort.js",
-    "/assets/list-pager.js",
-    "/assets/appearance.js",
-    "/assets/event-outbox.js",
-    "/assets/offline.js",
-    "/assets/audio-engine.js",
-    "/assets/keybinds.js",
-    "/assets/glyph-field.js",
-    "/assets/living-background.js",
-    "/assets/add.js",
-    "/assets/passkey.js",
-    "/assets/settings.js",
-    "/assets/recaps.js",
-    "/assets/now.js",
-    "/assets/player.js",
+    f"/assets/style.css?v={ASSET_V}",
+    f"/assets/fonts.css?v={ASSET_V}",
+    f"/assets/themes.css?v={ASSET_V}",
+    f"/assets/themes-playa.css?v={ASSET_V}",
+    f"/assets/themes-central.css?v={ASSET_V}",
+    f"/assets/material.css?v={ASSET_V}",
+    f"/assets/themes-language.css?v={ASSET_V}",
+    f"/assets/living-background.css?v={ASSET_V}",
+    f"/assets/index-player.js?v={ASSET_V}",
+    f"/assets/station.js?v={ASSET_V}",
+    f"/assets/track-sort.js?v={ASSET_V}",
+    f"/assets/list-pager.js?v={ASSET_V}",
+    f"/assets/appearance.js?v={ASSET_V}",
+    f"/assets/event-outbox.js?v={ASSET_V}",
+    f"/assets/offline.js?v={ASSET_V}",
+    f"/assets/audio-engine.js?v={ASSET_V}",
+    f"/assets/keybinds.js?v={ASSET_V}",
+    f"/assets/glyph-field.js?v={ASSET_V}",
+    f"/assets/living-background.js?v={ASSET_V}",
+    f"/assets/add.js?v={ASSET_V}",
+    f"/assets/passkey.js?v={ASSET_V}",
+    f"/assets/settings.js?v={ASSET_V}",
+    f"/assets/recaps.js?v={ASSET_V}",
+    f"/assets/now.js?v={ASSET_V}",
+    f"/assets/player.js?v={ASSET_V}",
 ]
 # default font only; the other 20 families (~1 MB each) runtime-cache
 # into laplaya-fonts-v1 on first use.
@@ -2421,7 +2443,7 @@ SW_FONT_SEED = [
 ]
 # files whose bytes define the shell version. theme-boot.js is inlined
 # into every head, so it counts even though it is never fetched.
-SW_HASH_FILES = [p.lstrip("/") for p in SW_PRECACHE + SW_FONT_SEED] + [
+SW_HASH_FILES = [p.lstrip("/").split("?")[0] for p in SW_PRECACHE + SW_FONT_SEED] + [
     "assets/theme-boot.js",
 ]
 

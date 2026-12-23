@@ -86,7 +86,7 @@ test('material.css vendored, linked after theme css, precached', () => {
   const language = build.indexOf('/assets/themes-language.css');
   assert.ok(central < material && material < language,
     'head link order: central < material < language');
-  assert.ok(build.includes('    "/assets/material.css",'),
+  assert.ok(/f"\/assets\/material\.css\?v=\{ASSET_V\}",/.test(build),
     'sw precache includes material.css');
 });
 

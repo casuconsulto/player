@@ -153,7 +153,7 @@ test('bar wiring: intent buttons, radio.json poll, direct untouched', () => {
     path.join(__dirname, '..', 'build.py'), 'utf8');
   assert.ok(build.indexOf('/assets/station.js') <
     build.indexOf('/assets/index-player.js'));
-  assert.match(build, /"\/assets\/station\.js",/); // sw precache
+  assert.match(build, /f"\/assets\/station\.js\?v=\{ASSET_V\}",/); // sw precache, version-stamped
 });
 
 test('mirrorQueue: local queue syncs station now-playing (oz dec 17)', () => {

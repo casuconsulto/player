@@ -106,7 +106,7 @@ test('sort wiring: bars, persistence, queue sync, date plumbing', () => {
     path.join(__dirname, '..', 'build.py'), 'utf8');
   assert.ok(build.indexOf('/assets/track-sort.js') <
     build.indexOf('/assets/index-player.js'));
-  assert.match(build, /"\/assets\/track-sort\.js",/); // sw precache
+  assert.match(build, /f"\/assets\/track-sort\.js\?v=\{ASSET_V\}",/); // sw precache, version-stamped
   assert.match(build, /data-created=/);
   const ssr = fs.readFileSync(
     path.join(__dirname, '..', 'api/player/_ssr.js'), 'utf8');

@@ -164,7 +164,7 @@ test('precache urls all exist on disk', () => {
   const m = code.match(/var PRECACHE = (\[.*?\]);/);
   assert.ok(m, 'precache list found');
   for (const url of JSON.parse(m[1])) {
-    assert.ok(fs.existsSync(path.join(ROOT, url)), url + ' exists');
+    assert.ok(fs.existsSync(path.join(ROOT, url.split('?')[0])), url + ' exists');
   }
 });
 
@@ -242,7 +242,12 @@ test('shell assets cache-first; data.json network-first (oz dec 18)', async () =
   const { state, dispatch, req, context } = loadSW();
   await dispatch('install');
   state.fetchLog.length = 0;
-  let r = await dispatch('fetch', req('/assets/index-player.js', { destination: 'script' }));
+  // shell urls are version-stamped (?v=<hash>, dec 22 2026): fresh
+  // html must miss an old worker's shell cache. precache holds the
+  // stamped url, so the stamped request is cache-first...
+  const stamped = context.PRECACHE.find((u) => u.startsWith('/assets/index-player.js'));
+  assert.ok(stamped && stamped.includes('?v='), 'precache url is version-stamped');
+  let r = await dispatch('fetch', req(stamped, { destination: 'script' }));
   assert.ok(r.intercepted);
   assert.strictEqual(state.fetchLog.length, 0, 'shell asset from cache, no network');
   // data.json: network copy wins over the stale cache on the FIRST
@@ -478,4 +483,21 @@ test('activate preserves the auto cache', async () => {
   assert.ok(state.caches.has('laplaya-audio-auto-v1'),
     'auto cache preserved across shell updates');
   assert.ok(!state.caches.has('laplaya-shell-vstale'));
+});
+
+test('stale shell: version-stamped asset misses old unversioned cache (oz dec 22)', async () => {
+  const { state, dispatch, req, context } = loadSW();
+  await dispatch('install');
+  // simulate the previous build's shell cache entry under the
+  // unversioned url, then ask for the new stamped url: it must go
+  // to network, never serve the stale copy.
+  const shell = [...state.caches.keys()].find((n) => n.startsWith('laplaya-shell-'));
+  state.caches.get(shell).set(ORIGIN + '/assets/index-player.js',
+    { status: 200, body: 'stale-js' });
+  const stamped = context.PRECACHE.find((u) => u.startsWith('/assets/index-player.js'));
+  state.caches.get(shell).delete(ORIGIN + stamped);
+  state.fetchLog.length = 0;
+  const r = await dispatch('fetch', req(stamped, { destination: 'script' }));
+  assert.strictEqual(await r.response.text(), 'net:' + ORIGIN + stamped,
+    'stamped url fetched fresh, stale unversioned copy not served');
 });
