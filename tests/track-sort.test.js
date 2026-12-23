@@ -158,3 +158,36 @@ test('playcount data: stats counts=1 rollup', () => {
   assert.match(src, /\['added', 'added'\]/);
   assert.match(src, /\['none', 'none'\]/);
 });
+
+test('playlist sort: name/count/created, missing created last', () => {
+  const lists = [
+    { id: 'sys', name: 'suno', track_count: 578 },
+    { id: 'b', name: 'beta', track_count: 5,
+      created_at: '2026-12-02T00:00:00Z' },
+    { id: 'a', name: 'Alpha', track_count: 50,
+      created_at: '2026-12-01T00:00:00Z' },
+  ];
+  const ids = (field, dir) =>
+    TrackSort.sortPlaylists(lists, field, dir).map((p) => p.id);
+  assert.deepStrictEqual(ids('none', 'asc'), ['sys', 'b', 'a']);
+  assert.deepStrictEqual(ids('name', 'asc'), ['a', 'b', 'sys']);
+  assert.deepStrictEqual(ids('name', 'desc'), ['sys', 'b', 'a']);
+  assert.deepStrictEqual(ids('count', 'asc'), ['b', 'a', 'sys']);
+  assert.deepStrictEqual(ids('count', 'desc'), ['sys', 'a', 'b']);
+  // system playlist has no created_at: last in both directions
+  assert.deepStrictEqual(ids('created', 'asc'), ['a', 'b', 'sys']);
+  assert.deepStrictEqual(ids('created', 'desc'), ['b', 'a', 'sys']);
+  // track fields are not playlist fields
+  assert.deepStrictEqual(
+    TrackSort.normalizePlaylist({ field: 'artist', dir: 'desc' }),
+    { field: 'none', dir: 'desc' });
+  // wiring: playlists surface offers only playlist fields
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'assets/index-player.js'), 'utf8');
+  assert.match(src, /\['count', 'track count'\]/);
+  assert.match(src, /\['created', 'created'\]/);
+  assert.match(src, /player:playlistSort/);
+  // expander label carries no duplicated count (oz 2026-12-22)
+  assert.match(src, /sum\.textContent = 'tracks';/);
+  assert.doesNotMatch(src, /'tracks \(' \+ p\.track_count/);
+});

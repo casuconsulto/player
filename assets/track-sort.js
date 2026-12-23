@@ -125,12 +125,76 @@
     };
   }
 
+  // playlists surface (oz 2026-12-22): track fields (artist/album/
+  // duration/playcount) don't apply to playlists themselves. the
+  // playlist list sorts by name, track count, or created date
+  // (manual playlists carry created_at; system ones may not —
+  // missing sorts last in both directions, stable).
+  var PLAYLIST_FIELDS = ['none', 'name', 'count', 'created'];
+
+  function normalizePlaylist(pref) {
+    pref = pref || {};
+    return {
+      field: PLAYLIST_FIELDS.indexOf(pref.field) >= 0
+        ? pref.field : 'none',
+      dir: pref.dir === 'desc' ? 'desc' : 'asc',
+    };
+  }
+
+  function playlistValue(p, field) {
+    if (!p) return null;
+    if (field === 'name') return str(p.name) || null;
+    if (field === 'count') {
+      var n = p.track_count != null ? p.track_count
+        : p.trackCount != null ? p.trackCount
+        : (p.tracks ? p.tracks.length : null);
+      n = n == null ? null : Number(n);
+      return n != null && isFinite(n) && n >= 0 ? n : null;
+    }
+    if (field === 'created') {
+      var raw = String(p.created_at || p.createdAt || '').trim();
+      if (!raw) return null;
+      var ts = Date.parse(raw);
+      return isFinite(ts) ? ts : null;
+    }
+    return null;
+  }
+
+  // returns a sorted copy; input order is the 'none' order and
+  // the stable tiebreak.
+  function sortPlaylists(list, field, dir) {
+    var pref = normalizePlaylist({ field: field, dir: dir });
+    var out = (list || []).map(function (p, i) {
+      return { p: p, orig: i };
+    });
+    if (pref.field === 'none') {
+      return out.map(function (e) { return e.p; });
+    }
+    var sign = pref.dir === 'desc' ? -1 : 1;
+    out.sort(function (a, b) {
+      var va = playlistValue(a.p, pref.field);
+      var vb = playlistValue(b.p, pref.field);
+      if (va === null && vb === null) return a.orig - b.orig;
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      var d = cmpValue(va, vb) * sign;
+      if (d) return d;
+      d = cmpValue(str(a.p && a.p.name), str(b.p && b.p.name));
+      if (d) return d;
+      return a.orig - b.orig;
+    });
+    return out.map(function (e) { return e.p; });
+  }
+
   var TrackSort = {
     FIELDS: FIELDS,
     normalize: normalize,
     valueOf: valueOf,
     sortIds: sortIds,
     sortQueue: sortQueue,
+    PLAYLIST_FIELDS: PLAYLIST_FIELDS,
+    normalizePlaylist: normalizePlaylist,
+    sortPlaylists: sortPlaylists,
   };
   root.TrackSort = TrackSort;
   if (typeof module !== 'undefined' && module.exports) {

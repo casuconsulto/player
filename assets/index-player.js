@@ -337,6 +337,16 @@
   }
   var sortPref = loadSortPref('player:sort');
   var queueSortPref = loadSortPref('player:queueSort');
+  // playlists surface sorts playlists, not tracks (oz 2026-12-22):
+  // name / track count / created, own persisted pref.
+  var playlistSortPref = (function () {
+    try {
+      var raw = window.localStorage.getItem('player:playlistSort');
+      return window.TrackSort
+        ? TrackSort.normalizePlaylist(raw ? JSON.parse(raw) : null)
+        : { field: 'none', dir: 'asc' };
+    } catch (e) { return { field: 'none', dir: 'asc' }; }
+  })();
   // queue multi-select (oz dec 17): shift/ctrl-click queue rows,
   // Delete removes. keys are "idx:id" so a stale selection from
   // before a queue change can't delete the wrong track.
@@ -2239,7 +2249,7 @@
     }
     reorderRegistry();
   }
-  function makeSortBar(kind, pref, onChange) {
+  function makeSortBar(kind, pref, onChange, options) {
     var bar = document.createElement('div');
     bar.className = 'sort-bar';
     bar.setAttribute('data-kind', kind);
@@ -2247,10 +2257,10 @@
     label.textContent = 'sort ';
     var sel = document.createElement('select');
     sel.setAttribute('aria-label', kind + ' sort field');
-    [['none', 'none'], ['title', 'title'],
+    (options || [['none', 'none'], ['title', 'title'],
      ['artist', 'artist'], ['album', 'album'],
      ['duration', 'duration'], ['added', 'added'],
-     ['playcount', 'playcount']].forEach(function (o) {
+     ['playcount', 'playcount']]).forEach(function (o) {
       var opt = document.createElement('option');
       opt.value = o[0];
       opt.textContent = o[1];
@@ -2278,20 +2288,55 @@
     bar.appendChild(dirBtn);
     return bar;
   }
+  // reorder rendered playlist rows in place from their data-*
+  // sort keys; renderPlaylists also sorts before first paint.
+  function applyPlaylistSort() {
+    if (!plList || !window.TrackSort) return;
+    var rows = Array.prototype.slice.call(plList.children);
+    var data = rows.map(function (li) {
+      return {
+        li: li,
+        name: li.getAttribute('data-pl-name') || '',
+        track_count: Number(li.getAttribute('data-pl-count')),
+        created_at: li.getAttribute('data-pl-created') || null,
+        orig: Number(li.getAttribute('data-pl-orig')) || 0,
+      };
+    });
+    // input order = original api order, so 'none' restores it and
+    // ties break the same way render-time sorting did.
+    data.sort(function (a, b) { return a.orig - b.orig; });
+    TrackSort.sortPlaylists(data,
+      playlistSortPref.field, playlistSortPref.dir)
+      .forEach(function (d) { plList.appendChild(d.li); });
+    applyPaging(plList, { resetPage: true });
+  }
   function injectLibrarySortBar() {
     if (!window.TrackSort) return;
     var spa = document.getElementById('spa-content');
-    if (!spa || spa.querySelector('.sort-bar[data-kind="library"]')) {
+    if (!spa) return;
+    var main = spa.querySelector('main') || spa;
+    // playlists page: sort the playlists themselves (name / track
+    // count / created), never the track fields (oz 2026-12-22).
+    if (spa.querySelector('#playlists')) {
+      if (spa.querySelector('.sort-bar[data-kind="playlists"]')) return;
+      var pbar = makeSortBar('playlists', playlistSortPref, function () {
+        saveSortPref('player:playlistSort', playlistSortPref);
+        applyPlaylistSort();
+      }, [['none', 'none'], ['name', 'name'],
+          ['count', 'track count'], ['created', 'created']]);
+      main.insertBefore(pbar, main.firstChild);
+      return;
+    }
+    if (spa.querySelector('.sort-bar[data-kind="library"]')) {
       return;
     }
     var anchorEl = spa.querySelector(
-      'ul.tracks, ul.artist-rows, #playlists');
+      'ul.tracks, ul.artist-rows');
     if (!anchorEl) return;
     var bar = makeSortBar('library', sortPref, function () {
       saveSortPref('player:sort', sortPref);
       applyLibrarySort();
     });
-    var main = spa.querySelector('main') || spa;
     main.insertBefore(bar, main.firstChild);
     if (sortPref.field !== 'none') applyLibrarySort();
   }
@@ -2863,6 +2908,11 @@
     ensureFullRegistry().then(function () {
     api('/api/player/playlists').then(function (d) {
       var lists = (d && d.playlists) || [];
+      lists.forEach(function (p, i) { p._orig = i; });
+      if (window.TrackSort) {
+        lists = TrackSort.sortPlaylists(lists,
+          playlistSortPref.field, playlistSortPref.dir);
+      }
       plList.innerHTML = '';
       if (plEmpty) plEmpty.style.display = lists.length ? 'none' : '';
       lists.forEach(function (p) {
@@ -2874,6 +2924,12 @@
         li.className = 'pl-row';
         li.setAttribute('data-pl-id', p.id);
         li.setAttribute('data-title', String(p.name || '').toLowerCase());
+        li.setAttribute('data-pl-name', p.name || '');
+        li.setAttribute('data-pl-count', String(p.track_count || 0));
+        li.setAttribute('data-pl-orig', String(p._orig || 0));
+        if (p.created_at) {
+          li.setAttribute('data-pl-created', p.created_at);
+        }
         var head = document.createElement('div');
         head.className = 'pl-head';
         // the name is a link to the share page, so the row opens
@@ -2949,7 +3005,9 @@
         var det = document.createElement('details');
         det.className = 'pl-tracks';
         var sum = document.createElement('summary');
-        sum.textContent = 'tracks (' + p.track_count + ')';
+        // count lives inline with the playlist name in the head row;
+        // the expander label stays bare (oz 2026-12-22).
+        sum.textContent = 'tracks';
         det.appendChild(sum);
         var tul = document.createElement('ul');
         tul.className = 'tracks';
