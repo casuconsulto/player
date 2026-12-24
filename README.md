@@ -45,9 +45,14 @@ enter the catalog through
   eviction; saved downloads are never evicted) so replays download
   nothing, and a local-files page that imports device audio into the
   browser — files never upload.
-- share pages per track (`/listen/<short-id>/`), now-playing
+- share pages per track (`/listen/<short-id>/`) and per playlist
+  (including the derived `sys:` playlists below), now-playing
   heartbeats per device session, and passkey + passcode login for the
   owner's devices.
+- radio mode: a stream (`/player/radio.mp3`, playlist at
+  `/player/radio.pls`) that follows the owner's now-playing position
+  and track changes like a station, with a server-side announcer
+  between tracks.
 
 ## how it works
 
@@ -62,7 +67,8 @@ audio host; the site bakes in their urls.
 
 the api (`api/player/`, with the server-side form in `service/`) is a
 small set of endpoints over a key-value store: play/listen logging,
-stats, playlists, now-playing, auth. see the api summary below.
+stats, playlists, now-playing, auth, radio, and remote control. see
+the api summary below.
 
 ## structure
 
@@ -123,9 +129,19 @@ per-deploy token is observed live at `/.deploy-token`.
   retention-pond records source-playlist facts (name/position/total)
   on each track it downloads from a playlist, and la.playa derives
   a `sys:dl:<key>` playlist from them in source order — partial
-  downloads list as present/total and fill in as tracks land
+  downloads list as present/total and fill in as tracks land. derived
+  playlists list once they hold 5+ tracks, and their share pages
+  accept the `sys:` ids.
 - `POST /api/player/events` — batched offline listen events, deduped
   by event id
+- `GET /api/player/radio`, `/api/player/station` — radio stream and
+  station/announcer state
+- `POST /api/player/command` — cross-device remote control (the
+  server-side counterpart of the postMessage channel below)
+- `POST /api/player/remix` — the remix button: files a job to oz's
+  agent wake system (bidipoqo) with the song as context
+- `POST /api/player/handoff` — one-time auto-login handoff for the
+  owner's desktop remote window
 
 an external page can also drive the player with `window.postMessage`
 (`{type:'laplaya', cmd, ...}`; origins restricted to this site and
