@@ -27,8 +27,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const TPL = require('./_ssr-templates');
-const BAKED = require('./_tracks');
-const SC_META = require('./_sc-meta');
+const corpus = require('./_corpus');
 
 const SITE = TPL.site;
 const OG = SITE + '/assets/og-image.png';
@@ -182,6 +181,7 @@ function searchAlias(artist, account) {
 const AUDIO_HOST = 'https://audio.casuconsulto.click';
 function applyScMeta(t) {
   if (t.source !== 'soundcloud') return t;
+  const SC_META = corpus.soundcloudMeta();
   const account = t.account
     || String(t.permalink_url || '').split('/')[3] || null;
   const name = account && SC_META.accounts[account];
@@ -241,23 +241,31 @@ function buildIndexes(tracks) {
     byId.set(t.id, t);
     byShort.set(t.short_id, t);
   }
-  const artistNames = [...new Set(tracks.map((t) => t.artist))].sort(cmpStr);
+  const artistTracks = new Map();
+  const artistAccounts = new Map();
+  for (const t of tracks) {
+    if (!artistTracks.has(t.artist)) artistTracks.set(t.artist, []);
+    artistTracks.get(t.artist).push(t);
+    if (t.account) {
+      if (!artistAccounts.has(t.artist)) {
+        artistAccounts.set(t.artist, new Set());
+      }
+      artistAccounts.get(t.artist).add(t.account);
+    }
+  }
+  const artistNames = [...artistTracks.keys()].sort(cmpStr);
   const artistSlug = new Map(artistNames.map((a) => {
     // ożmøs keeps /artist/ozmos/ (slugify drops ø -> "ozms").
     if (a === 'ożmøs') return [a, 'ozmos'];
     // soundcloud display names keep the account slug as page url
     // (hgc excepted, dec 17 rename); mirrors build.py.
-    const accounts = [...new Set(tracks
-      .filter((t) => t.artist === a && t.account)
-      .map((t) => t.account))];
+    const accounts = [...(artistAccounts.get(a) || [])];
     if (accounts.length === 1) {
       return [a, accounts[0] === '888hgc' ? 'hgc' : accounts[0]];
     }
     return [a, slugify(a)];
   }));
   const artistBySlug = new Map(artistNames.map((a) => [artistSlug.get(a), a]));
-  const artistTracks = new Map(artistNames.map(
-    (a) => [a, tracks.filter((t) => t.artist === a)]));
   const albums = new Map();
   for (const t of tracks) {
     const alb = (t.album || '').trim() || 'Unknown Album';
@@ -280,26 +288,58 @@ function buildIndexes(tracks) {
     rec.slug = slug;
     albumBySlug.set(slug, rec);
   }
+  // search haystack, precomputed once per rebuild (wave 3 cap
+  // work): library search used to lowercase title/artist/album
+  // for every track on every query. parallel to tracks, never a
+  // track field — data.json must not grow a haystack key.
+  const haystacks = tracks.map((t) =>
+    `${t.title || ''} ${t.artist || ''} ${t.album || ''}`.toLowerCase());
   return { tracks, bySlug, byId, byShort, artistNames, artistSlug,
-    artistBySlug, artistTracks, albumKeys, albumBySlug, uuidMap: null };
+    artistBySlug, artistTracks, albumKeys, albumBySlug, uuidMap: null,
+    haystacks };
 }
 
-const SEED = BAKED.filter((t) => !t.added);
-const BAKED_ADDED = BAKED.filter((t) => t.added);
+let seedRows = null; // corpus rows with !added (refs, not copies)
+let bakedAddedRows = null; // corpus rows with added (fallback)
+function bakedRows() {
+  if (!seedRows) {
+    seedRows = corpus.tracks().filter((t) => !t.added);
+    bakedAddedRows = corpus.tracks().filter((t) => t.added);
+  }
+  return { seed: seedRows, added: bakedAddedRows };
+}
 let cache = null; // {at, lib}
 let syncState = null; // {epoch, version, expiresAt, addedById:Map}
 let syncing = null;
 let subscribed = false;
 
 function rebuildLibrary() {
+  const baked = bakedRows();
   const added = syncState
     ? [...syncState.addedById.values()]
-    : BAKED_ADDED;
-  // copy seed rows: assemble mutates prev/next/short_id
-  const lib = buildIndexes(assemble(
-    SEED.map((t) => ({ ...t })), added.map((t) => ({ ...t }))));
+    : baked.added;
+  // no row copies (wave 3 corpus dedupe): assemble's prev/next/
+  // short_id writes are idempotent refreshes on the corpus rows
+  // themselves; renamed/sc-meta rows still copy in assemble.
+  const lib = buildIndexes(assemble(baked.seed, added));
   cache = { at: Date.now(), lib };
   return lib;
+}
+
+// inverse of transformAdded, for the disk cache: the cache
+// stores pond-shaped entries, derived from the transformed rows
+// at persist time instead of holding a second rawById copy of
+// every added track in heap (wave 3 corpus dedupe).
+function entryFromTrack(t) {
+  return {
+    id: t.id, source: t.source, title: t.title, artist: t.artist,
+    album: t.album, cover_url: t.cover_url,
+    duration: t.duration_ms / 1000, audio_url: t.audio_url,
+    origin_url: t.permalink_url, added_at: t.created_at,
+    year: t.year, track_number: t.track_number,
+    lyrics: t.lyrics, synced_lyrics: t.synced_lyrics,
+    source_playlist: t.source_playlist,
+  };
 }
 
 function addedMapFromEntries(entries) {
@@ -327,7 +367,7 @@ function persistLibraryCache() {
     fs.writeFileSync(LIBRARY_CACHE_FILE + '.tmp', JSON.stringify({
       epoch: syncState.epoch, version: syncState.version,
       expiresAt: syncState.expiresAt,
-      entries: [...syncState.rawById.values()],
+      entries: [...syncState.addedById.values()].map(entryFromTrack),
     }));
     fs.renameSync(LIBRARY_CACHE_FILE + '.tmp', LIBRARY_CACHE_FILE);
   } catch (e) { /* cache is an optimization, never fatal */ }
@@ -341,7 +381,6 @@ function loadLibraryCache() {
     syncState = {
       epoch: cached.epoch, version: cached.version,
       expiresAt: cached.expiresAt,
-      rawById: new Map(cached.entries.map((e) => [e.id, e])),
       addedById: addedMapFromEntries(cached.entries),
     };
     rebuildLibrary();
@@ -405,7 +444,6 @@ async function syncSnapshot() {
               version: snap.version,
               expiresAt: Date.now()
                 + (snap.ttl_seconds || 86400) * 1000,
-              rawById: new Map(snap.entries.map((e) => [e.id, e])),
               addedById: addedMapFromEntries(snap.entries),
             };
             persistLibraryCache();
@@ -425,19 +463,15 @@ async function syncSnapshot() {
 function applyDelta(delta) {
   if (!syncState || delta.epoch !== syncState.epoch) return false;
   if (delta.version !== syncState.version + 1) return false;
-  if (!syncState.rawById) syncState.rawById = new Map();
   for (const change of delta.changes || []) {
     if (change.op === 'delete') {
       syncState.addedById.delete(change.id);
-      syncState.rawById.delete(change.id);
     } else if (change.op === 'upsert' && change.entry
         && LIBRARY_SOURCES.includes(change.entry.source)) {
       syncState.addedById.set(change.id,
         transformAdded(change.entry));
-      syncState.rawById.set(change.id, change.entry);
     } else if (change.op === 'upsert') {
       syncState.addedById.delete(change.id);
-      syncState.rawById.delete(change.id);
     }
   }
   syncState.version = delta.version;
@@ -829,6 +863,42 @@ function notFound() {
   };
 }
 
+// /data.json as a chunk stream (wave 3 cap work): byte-identical
+// to JSON.stringify(tracks, null, 1) + '\n', but no whole-body
+// string ever exists — each track stringifies and leaves. the
+// old render stringified 4.2mb per request and V8 kept the pages.
+function* dataJsonChunks(tracks) {
+  if (!tracks.length) { yield '[]\n'; return; }
+  yield '[\n';
+  for (let i = 0; i < tracks.length; i++) {
+    const body = JSON.stringify(tracks[i], null, 1)
+      .replace(/\n/g, '\n ');
+    yield (i ? ',\n' : '') + ' ' + body;
+  }
+  yield '\n]\n';
+}
+
+async function writeDataJson(res, lib) {
+  for (const chunk of dataJsonChunks(lib.tracks)) {
+    if (res.write(chunk) === false && res.once) {
+      await new Promise((resolve) => res.once('drain', resolve));
+    }
+  }
+  res.end();
+}
+
+// library search over the precomputed haystacks (buildIndexes).
+function searchLibrary(lib, q, limit) {
+  const query = String(q || '').toLowerCase().trim();
+  const hits = [];
+  for (let i = 0; i < lib.tracks.length; i++) {
+    if (!query || lib.haystacks[i].includes(query)) {
+      hits.push(lib.tracks[i]);
+    }
+  }
+  return { total: hits.length, tracks: hits.slice(0, limit) };
+}
+
 /**
  * Render one ssr url. pathname is the public path (/, /track/<slug>/,
  * /listen/<id>/, /data.json, ...). returns {status, contentType, body}.
@@ -847,8 +917,10 @@ async function renderPage(pathname) {
     if (seg[0] === 'artists') return html(renderArtists(lib));
     if (seg[0] === 'albums') return html(renderAlbums(lib));
     if (seg[0] === 'data.json') {
+      // joined only for renderPage callers (preview tool, tests);
+      // http surfaces stream via writeDataJson.
       return { status: 200, contentType: 'application/json; charset=utf-8',
-        body: JSON.stringify(lib.tracks, null, 1) + '\n' };
+        body: [...dataJsonChunks(lib.tracks)].join('') };
     }
     return notFound();
   }
@@ -899,6 +971,15 @@ module.exports = async (req, res) => {
       : page === 'data' ? '/data.json'
       : '/' + page + (key ? '/' + key : '') + '/';
   }
+  if (pathname === '/data.json' && typeof res.write === 'function') {
+    const lib = await getLibrary();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control',
+      'public, s-maxage=60, stale-while-revalidate=3600');
+    res.statusCode = 200;
+    if (req.method === 'HEAD') return res.end();
+    return writeDataJson(res, lib);
+  }
   const r = await renderPage(pathname);
   res.setHeader('Content-Type', r.contentType);
   res.setHeader('Cache-Control', r.status === 200
@@ -909,8 +990,11 @@ module.exports = async (req, res) => {
 
 module.exports.renderPage = renderPage;
 module.exports.getLibrary = getLibrary;
+module.exports.dataJsonChunks = dataJsonChunks;
+module.exports.writeDataJson = writeDataJson;
+module.exports.searchLibrary = searchLibrary;
 module.exports._internals = { esc, dur, slugify, shortIdFor, uuidAliasFor,
   transformAdded, assemble, buildIndexes, trackLi, renameArtist,
-  searchAlias, applyDelta, addedMapFromEntries,
+  searchAlias, applyDelta, addedMapFromEntries, entryFromTrack,
   _syncState: () => syncState,
   _setSyncState: (v) => { syncState = v; } };

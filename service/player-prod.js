@@ -155,6 +155,16 @@ async function route(req, res) {
         'application/json; charset=utf-8');
     }
     const ssr = require('../api/player/_ssr');
+    if (pathname === '/data.json') {
+      // streamed (wave 3 cap work), same bytes as renderPage.
+      const lib = await ssr.getLibrary();
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control':
+          'public, s-maxage=60, stale-while-revalidate=3600' });
+      if (req.method === 'HEAD') return res.end();
+      return ssr.writeDataJson(res, lib);
+    }
     const r = await ssr.renderPage(pathname);
     return send(res, r.status, req.method === 'HEAD' ? '' : r.body,
       r.contentType, { 'cache-control': r.status === 200

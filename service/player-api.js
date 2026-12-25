@@ -58,14 +58,12 @@ async function librarySearch(req, res, url) {
   const libData = await ssr.getLibrary();
   const q = (url.searchParams.get('q') || '').toLowerCase().trim();
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
-  const tracks = libData.tracks || [];
-  const hits = q
-    ? tracks.filter((t) => `${t.title || ''} ${t.artist || ''} ${t.album || ''}`
-      .toLowerCase().includes(q))
-    : tracks;
+  // precomputed haystacks (wave 3): no per-query lowercasing
+  // of every track's title/artist/album.
+  const found = ssr.searchLibrary(libData, q, limit);
   return lib.sendJson(res, 200, {
-    ok: true, query: q, total: hits.length,
-    tracks: hits.slice(0, limit).map((t) => ({
+    ok: true, query: q, total: found.total,
+    tracks: found.tracks.map((t) => ({
       id: t.id, title: t.title, artist: t.artist, album: t.album,
       source: t.source, url: t.url || t.audio_url || null,
       duration: t.duration || null, short_id: t.short_id || null,
@@ -136,10 +134,13 @@ async function route(req, res) {
   }
   if (name === 'library' && seg[2] === 'search') return librarySearch(req, res, url);
   if (name === 'library') {
+    // streamed (wave 3): no 4.2mb whole-body stringify per hit.
     const ssr = require('../api/player/_ssr');
-    const r = await ssr.renderPage('/data.json');
-    res.setHeader('Content-Type', r.contentType);
-    return res.status(r.status).send(r.body);
+    const libData = await ssr.getLibrary();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.statusCode = 200;
+    if (req.method === 'HEAD') return res.end();
+    return ssr.writeDataJson(res, libData);
   }
   if (name === 'add') return addProxy(req, res, url);
   // passkey (dec 17, 2026): /player/auth/passkey[/options|/enroll[/options]]

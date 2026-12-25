@@ -35,7 +35,16 @@ test('seed snapshot parity: tracks == data.json == meta == ids', () => {
     assert.strictEqual(data[i].short_id, t.short_id);
     assert.strictEqual(shortIdFor(t.id), t.short_id, t.id);
     assert.ok(meta[t.id], t.id);
-    assert.strictEqual(meta[t.id].short_id, t.short_id, t.id);
+    // wave 3 corpus dedupe: meta entries ARE the track rows
+    // (one heap copy), and every field the old generated _meta
+    // carried is present with the same value on the row.
+    assert.strictEqual(meta[t.id], t, t.id);
+    for (const k of ['title', 'artist', 'source', 'cover_url',
+      'short_id', 'album', 'audio_url', 'duration_ms',
+      'permalink_url', 'suno_clip_id', 'suno_group', 'account']) {
+      assert.strictEqual(meta[t.id][k] ?? null, t[k] ?? null,
+        `${t.id} ${k}`);
+    }
     assert.ok(ids.has(t.id), t.id);
     slugs.add(t.slug); shorts.add(t.short_id); idSet.add(t.id);
   });

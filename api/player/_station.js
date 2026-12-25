@@ -208,7 +208,8 @@ async function defaultGenerateTts(text, voice) {
 // and piping it in is several times faster (measured dec 17 2026:
 // 7.3s url-input build vs ~2s slices). null on any failure; the
 // caller falls back to url inputs.
-const sizeCache = new Map();
+const sizeCache = new Map(); // url -> bytes, LRU-capped below
+const SIZE_CACHE_CAP = 512;
 const nextSliceCache = new Map(); // track_id -> Promise<Buffer|null>
 // prefetch the next track's head slice when it becomes known, so a
 // skip only pays the current-tail slice + encode.
@@ -232,7 +233,12 @@ async function fetchSlice(audio, offsetS, durS, extraBytes) {
         method: 'HEAD', signal: AbortSignal.timeout(6000),
       });
       size = Number(head.headers.get('content-length')) || 0;
-      if (size) sizeCache.set(audio.url, size);
+      if (size) {
+        sizeCache.set(audio.url, size);
+        while (sizeCache.size > SIZE_CACHE_CAP) {
+          sizeCache.delete(sizeCache.keys().next().value);
+        }
+      }
     }
     const dur = audio.durationS || 0;
     const bps = size && dur > 0

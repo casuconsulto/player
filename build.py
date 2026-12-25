@@ -757,10 +757,15 @@ with open(os.path.join(SRC, "api/player/_ids.js"), "w") as f:
 # duration_ms/permalink_url/suno_clip_id ride along for the remix
 # route (dec 11, 2026): the bidipoqo job payload carries the song
 # context server-side, resolved from here, never from the client.
-meta = {t["id"]: {"title": t["title"], "artist": t["artist"], "source": t["source"], "cover_url": t.get("cover_url"), "short_id": t["short_id"], "album": t.get("album"), "audio_url": t.get("audio_url"), "duration_ms": t.get("duration_ms"), "permalink_url": t.get("permalink_url"), "suno_clip_id": t.get("suno_clip_id"), "suno_group": t.get("suno_group"), "account": t.get("account")} for t in tracks}
+# wave 3 corpus dedupe (player cap 35): _meta entries were an
+# exact field subset of the _tracks rows, held as a second copy
+# of the corpus in heap. _meta.js is now a generated shim over
+# _corpus.js, whose meta entries ARE the track rows, loaded
+# lazily on first access. seed-parity test proves the subset.
 with open(os.path.join(SRC, "api/player/_meta.js"), "w") as f:
-    f.write("// track metadata for the play api (generated from the combined index).\n")
-    f.write("module.exports = " + json.dumps(meta) + ";\n")
+    f.write("// track metadata for the play api (generated shim:\n")
+    f.write("// entries are the _tracks rows via _corpus, one copy).\n")
+    f.write("module.exports = require('./_corpus').metaProxy();\n")
 
 # _sc-meta.js — soundcloud account slug -> display name + per-track
 # art file, for the ssr live pond merge (api/player/_ssr.js): a
