@@ -11,12 +11,28 @@ const path = require('path');
 let file = null;
 let data = null; // { key: {v: string|string[], exp: epochMs|null} }
 
+function sweepExpired() {
+  // expired entries are dead weight: canonical store reached
+  // 9.5mb with 9.3mb expired (wave 3b flip audit), and parsing
+  // that under the tenant heap cap OOM-aborted the host.
+  // sweep on init and before every save so the file (and the
+  // resident parsed copy) stays live-sized.
+  if (!data) return 0;
+  const now = Date.now();
+  let dropped = 0;
+  for (const [k, e] of Object.entries(data)) {
+    if (e && e.exp && e.exp <= now) { delete data[k]; dropped += 1; }
+  }
+  return dropped;
+}
+
 function init(storeFile) {
   file = storeFile;
   try {
     data = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!data || typeof data !== 'object') data = {};
   } catch (e) { data = {}; }
+  if (sweepExpired()) save();
   return data;
 }
 
@@ -46,6 +62,7 @@ function flushSave() {
   if (!file || !saveDirty || saveInFlight) return;
   saveDirty = false;
   saveInFlight = true;
+  sweepExpired();
   const tmp = file + '.tmp';
   const snapshot = JSON.stringify(data);
   fs.mkdir(path.dirname(file), { recursive: true }, (mkdirErr) => {
@@ -65,6 +82,7 @@ function flushSave() {
 function flush() {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   if (!file || !saveDirty) return;
+  sweepExpired();
   const tmp = file + '.tmp';
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(tmp, JSON.stringify(data));
@@ -144,4 +162,4 @@ async function pipeline(commands) {
   return commands.map(exec);
 }
 
-module.exports = { init, pipeline, exec, flush, _data: () => data };
+module.exports = { init, pipeline, exec, flush, sweepExpired, _data: () => data };

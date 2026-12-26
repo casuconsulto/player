@@ -85,3 +85,26 @@ test('added entry round-trip: no raw copy needed for disk cache', () => {
   const map = addedMapFromEntries([entryFromTrack(t)]);
   assert.deepStrictEqual(map.get(t.id), t);
 });
+
+test('store sweeps expired on init and before save', async () => {
+  // wave 3b flip audit: canonical store 9.5mb, 9.3mb expired;
+  // parsing it under the tenant heap cap OOM-aborted the host.
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const store = require(path.join(ROOT, 'api/player/_store'));
+  const file = path.join(fs.mkdtempSync(
+    path.join(os.tmpdir(), 'player-store-')), 'store.json');
+  const now = Date.now();
+  fs.writeFileSync(file, JSON.stringify({
+    live: { v: '1', exp: now + 60000 },
+    dead: { v: 'x'.repeat(1000), exp: now - 1000 },
+    forever: { v: '2', exp: null },
+  }));
+  store.init(file);
+  assert.deepStrictEqual(Object.keys(store._data()).sort(),
+    ['forever', 'live']);
+  store.flush();
+  const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual(Object.keys(onDisk).sort(),
+    ['forever', 'live']);
+});
