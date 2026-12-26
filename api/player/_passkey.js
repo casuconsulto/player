@@ -446,9 +446,12 @@ async function enrollOptions(req, res, body) {
   return lib.sendJson(res, 200, {
     ok: true,
     challenge,
-    rp: { id: resolved.rp_id, name: 'la.playa' },
+    rp: { id: resolved.rp_id, name: resolved.rp_id },
     rp_id: resolved.rp_id,
-    user: { id: b64url(Buffer.from('oz', 'utf8')), name: 'oz', display_name: 'oz' },
+    user: { id: b64url(crypto.createHash('sha256')
+      .update('oz:' + resolved.rp_id).digest().subarray(0, 16)),
+      name: 'oz@' + resolved.rp_id,
+      display_name: 'oz@' + resolved.rp_id },
     pub_key_cred_params: PUB_KEY_CRED_PARAMS,
     timeout: TIMEOUT_MS,
     attestation: 'none',
